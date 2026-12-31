@@ -15,7 +15,7 @@ export function LazyScroll({
   name: string;
   total: number;
   className: string;
-  onScrollTop?: (scrollTop: number) => void;
+  onScrollTop?: (scrollTop: number, metrics?: { scrollHeight: number; clientHeight: number }) => void;
   children: (shown: number) => ReactNode;
 }) {
   const [{ shown, top }, keep] = useKept(`list:${name}`, START);
@@ -39,8 +39,9 @@ export function LazyScroll({
     <div
       ref={box}
       onScroll={(e) => {
-        at.current = e.currentTarget.scrollTop;
-        onScrollTop?.(at.current);
+        const el = e.currentTarget;
+        at.current = el.scrollTop;
+        onScrollTop?.(at.current, { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight });
       }}
       className={`ag-scroll overflow-y-auto overscroll-contain ${className}`}
       data-lazy={name}

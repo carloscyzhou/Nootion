@@ -303,7 +303,7 @@ export function TabBar() {
       role="tablist"
       aria-label={t("tabs.label")}
       data-tab-bar
-      className="print:hidden flex h-10 max-w-full min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b border-line bg-canvas px-1.5 md:px-2"
+      className="print:hidden flex h-10 max-w-full min-w-0 shrink-0 items-center gap-1 overflow-hidden border-b border-line bg-canvas px-1.5 md:px-2 [[data-mobile-header-compact=true]_&]:max-md:hidden"
       onDragOver={(e) => {
         if (!accepts(e)) return;
         e.preventDefault();

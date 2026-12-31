@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
 import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
-import { mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
+import { chatTaskList, mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
 import { buildTaskChain } from "../src/agents/CollaborationView";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
 import { nextMobileHeaderState } from "../src/agents/mobileHeader";
@@ -234,6 +234,28 @@ describe("Stage 2 UI helpers", () => {
     expect(
       nextMobileHeaderState({ scrollTop: 0, lastScrollTop: 0, collapsed: false, programmatic: false, keyboardOpen: true, nowMs: 1500, lastToggleMs: 1000 }),
     ).toMatchObject({ collapsed: true, toggled: true });
+
+    // Short content (scrollHeight - clientHeight = 80 < 180) must NOT collapse to prevent collapse/expand oscillation
+    expect(
+      nextMobileHeaderState({
+        scrollTop: 80,
+        lastScrollTop: 20,
+        collapsed: false,
+        programmatic: false,
+        keyboardOpen: false,
+        nowMs: 2000,
+        lastToggleMs: 0,
+        scrollHeight: 780,
+        clientHeight: 700,
+      }),
+    ).toMatchObject({ collapsed: false, toggled: false });
+  });
+
+  it("includes allTasks and older-page tasks in chatTaskList even before older pages load", () => {
+    const tOld = makeTask({ id: "t-old", status: "in_progress", updatedAt: "2026-12-31T01:00:00Z" });
+    const tNew = makeTask({ id: "t-new", status: "todo", updatedAt: "2026-12-31T02:00:00Z" });
+    const list = chatTaskList({ "msg-new": [tNew] }, [], [tOld, tNew]);
+    expect(list.map((x) => x.id)).toEqual(["t-new", "t-old"]);
   });
 
   it("derives thumbnail URLs only for internal attachment URLs", () => {

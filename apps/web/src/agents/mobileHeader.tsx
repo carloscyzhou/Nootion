@@ -15,6 +15,12 @@ export interface MobileScrollDecisionInput {
   downThreshold?: number;
   upThreshold?: number;
   cooldownMs?: number;
+  /** Scroll container total height; when paired with clientHeight, prevents collapsing if remaining scroll margin is too small. */
+  scrollHeight?: number;
+  /** Scroll container viewport height. */
+  clientHeight?: number;
+  /** Minimum scrollable distance (scrollHeight - clientHeight) required before collapsing (default 180px). */
+  minCollapseMargin?: number;
 }
 
 export interface MobileScrollDecisionResult {
@@ -65,7 +71,10 @@ export function nextMobileHeaderState(input: MobileScrollDecisionInput): MobileS
   }
 
   const cumulative = input.scrollTop - anchorScrollTop;
-  if (!input.collapsed && direction === "down" && cumulative >= downThreshold && input.scrollTop > 40) {
+  const minCollapseMargin = input.minCollapseMargin ?? 180;
+  const hasEnoughMargin =
+    input.scrollHeight == null || input.clientHeight == null || input.scrollHeight - input.clientHeight >= minCollapseMargin;
+  if (!input.collapsed && direction === "down" && cumulative >= downThreshold && input.scrollTop > 40 && hasEnoughMargin) {
     return { collapsed: true, toggled: true, anchorScrollTop: input.scrollTop, direction };
   }
   if (input.collapsed && direction === "up" && cumulative <= -upThreshold) {
@@ -78,7 +87,7 @@ interface MobileHeaderContextValue {
   compact: boolean;
   expand: () => void;
   collapse: () => void;
-  reportScroll: (scrollTop: number, opts?: { programmatic?: boolean }) => void;
+  reportScroll: (scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number }) => void;
   resetScroll: () => void;
 }
 
@@ -105,6 +114,7 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
   const directionRef = useRef<"down" | "up" | null>(null);
   const lastToggleMsRef = useRef(0);
   const keyboardOpenRef = useRef(false);
+  const lastClientHeightRef = useRef(0);
 
   useEffect(() => {
     setCompact(false);
@@ -112,7 +122,21 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
     anchorScrollTopRef.current = 0;
     directionRef.current = null;
     lastToggleMsRef.current = 0;
+    lastClientHeightRef.current = 0;
   }, [resetKey]);
+
+  // Collapse the outer app TabBar on mobile when compact mode is active so only a single header row remains.
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (compact) {
+      document.documentElement.dataset.mobileHeaderCompact = "true";
+    } else {
+      delete document.documentElement.dataset.mobileHeaderCompact;
+    }
+    return () => {
+      delete document.documentElement.dataset.mobileHeaderCompact;
+    };
+  }, [compact]);
 
   // Auto-compact when mobile virtual keyboard opens (visualViewport shrinks significantly).
   useEffect(() => {
@@ -153,12 +177,24 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
     lastScrollTopRef.current = 0;
     anchorScrollTopRef.current = 0;
     directionRef.current = null;
+    lastClientHeightRef.current = 0;
   }, []);
 
-  const reportScroll = useCallback((scrollTop: number, opts?: { programmatic?: boolean }) => {
+  const reportScroll = useCallback((scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number }) => {
     if (typeof window !== "undefined" && window.innerWidth >= 768) {
       if (compactRef.current) setCompact(false);
       return;
+    }
+    // Ignore scroll events triggered by container height changes (e.g. header collapse/expand clamping scrollTop).
+    if (opts?.clientHeight != null) {
+      if (lastClientHeightRef.current > 0 && opts.clientHeight !== lastClientHeightRef.current) {
+        lastClientHeightRef.current = opts.clientHeight;
+        lastScrollTopRef.current = scrollTop;
+        anchorScrollTopRef.current = scrollTop;
+        directionRef.current = null;
+        return;
+      }
+      lastClientHeightRef.current = opts.clientHeight;
     }
     const nowMs = Date.now();
     const res = nextMobileHeaderState({
@@ -171,6 +207,8 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
       keyboardOpen: keyboardOpenRef.current,
       nowMs,
       lastToggleMs: lastToggleMsRef.current,
+      scrollHeight: opts?.scrollHeight,
+      clientHeight: opts?.clientHeight,
     });
     if (res.toggled) {
       lastToggleMsRef.current = nowMs;

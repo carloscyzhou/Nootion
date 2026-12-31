@@ -208,7 +208,7 @@ export function Board({
           <LazyScroll
             name={`${place}:${stage}:${inProject ? (projectId ?? tasks[0]?.project?.id ?? "project") : "all"}`}
             total={totalCount}
-            onScrollTop={place === "lane" ? (top) => mobileHeader.reportScroll(top) : undefined}
+            onScrollTop={place === "lane" ? (top, metrics) => mobileHeader.reportScroll(top, metrics) : undefined}
             className={LANE_ROWS}
           >
             {(shown) => (

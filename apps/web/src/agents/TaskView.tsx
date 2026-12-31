@@ -391,7 +391,12 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         {mobileTab === "details" ? (
           <div
             className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4"
-            onScroll={(e) => mobileHeader.reportScroll(e.currentTarget.scrollTop)}
+            onScroll={(e) =>
+              mobileHeader.reportScroll(e.currentTarget.scrollTop, {
+                scrollHeight: e.currentTarget.scrollHeight,
+                clientHeight: e.currentTarget.clientHeight,
+              })
+            }
           >
             {detailsBody}
           </div>
@@ -402,7 +407,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               taskId={task.id}
               sendBack={sendBack}
               onSentBack={() => setSendBack(0)}
-              onScrollTop={(top) => mobileHeader.reportScroll(top)}
+              onScrollTop={(top, metrics) => mobileHeader.reportScroll(top, metrics)}
             />
           </section>
         )}

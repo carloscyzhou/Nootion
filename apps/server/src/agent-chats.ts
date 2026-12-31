@@ -757,6 +757,20 @@ export function createAgentChats(app: FastifyInstance) {
     for (const link of linked) {
       if (link.messageId) (tasks[link.messageId] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
     }
+    const allLinked = db
+      .select({ id: agentTasks.id })
+      .from(agentTasks)
+      .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id)))
+      .orderBy(asc(agentTasks.createdAt))
+      .all();
+    const seenAll = new Set<string>();
+    const allTasks: AgentTaskInfo[] = [];
+    for (const link of allLinked) {
+      if (seenAll.has(link.id)) continue;
+      seenAll.add(link.id);
+      allTasks.push(collab.getTask(chat.spaceId, link.id, caller));
+    }
     const messages = rows.map((m): AgentMessageInfo => {
       const senderName =
         m.fromType === "system"
@@ -801,6 +815,7 @@ export function createAgentChats(app: FastifyInstance) {
     return {
       messages,
       tasks,
+      allTasks,
       hasMore: page.hasMore,
       oldestSeq: page.oldestSeq,
       latestSeq: page.latestSeq,
@@ -1393,6 +1408,7 @@ export function createAgentChats(app: FastifyInstance) {
       usageBy: AgentUsage[];
       messages: AgentMessageInfo[];
       tasks: Record<string, AgentTaskInfo[]>;
+      allTasks: AgentTaskInfo[];
       talks: Record<string, AgentChatTalkInfo[]>;
       liveActivity: AgentChatActivity | null;
       hasMore: boolean;
@@ -1472,15 +1488,28 @@ export function createAgentChats(app: FastifyInstance) {
         : [];
       const tasks: Record<string, AgentTaskInfo[]> = {};
       for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
-      const runningTasksCount = Object.values(tasks)
-        .flat()
-        .filter((x) => x.status === "claimed" || x.status === "in_progress").length;
+      const allLinked = db
+        .select({ id: agentTasks.id })
+        .from(agentTasks)
+        .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+        .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTaskChats.chatId, id)))
+        .orderBy(asc(agentTasks.createdAt))
+        .all();
+      const seenAll = new Set<string>();
+      const allTasks: AgentTaskInfo[] = [];
+      for (const link of allLinked) {
+        if (seenAll.has(link.id)) continue;
+        seenAll.add(link.id);
+        allTasks.push(collab.getTask(spaceId, link.id, caller));
+      }
+      const runningTasksCount = allTasks.filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
       return {
         chat: info,
         usageBy: usageList(chat.usageBy, agentNames),
         messages,
         tasks,
+        allTasks,
         talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer),
         liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null,
         hasMore: page.hasMore,

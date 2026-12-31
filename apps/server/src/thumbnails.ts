@@ -53,11 +53,17 @@ async function runResizer(src: string, out: string, maxDim: number): Promise<boo
           { cmd: "convert", args: [`${src}[0]`, "-auto-orient", "-thumbnail", `${maxDim}x${maxDim}>`, "-quality", "72", out] },
           { cmd: "ffmpeg", args: ["-y", "-i", src, "-vf", `scale='min(${maxDim},iw)':-2`, "-q:v", "5", "-frames:v", "1", out] },
         ]
-      : [
-          { cmd: "magick", args: [`${src}[0]`, "-auto-orient", "-thumbnail", `${maxDim}x${maxDim}>`, "-quality", "72", out] },
-          { cmd: "convert", args: [`${src}[0]`, "-auto-orient", "-thumbnail", `${maxDim}x${maxDim}>`, "-quality", "72", out] },
-          { cmd: "ffmpeg", args: ["-y", "-i", src, "-vf", `scale='min(${maxDim},iw)':-2`, "-q:v", "5", "-frames:v", "1", out] },
-        ];
+      : process.platform === "win32"
+        ? [
+            // Never call `convert` on Windows: it hits System32\convert.exe (the FAT-to-NTFS disk utility).
+            { cmd: "magick", args: [`${src}[0]`, "-auto-orient", "-thumbnail", `${maxDim}x${maxDim}>`, "-quality", "72", out] },
+            { cmd: "ffmpeg", args: ["-y", "-i", src, "-vf", `scale='min(${maxDim},iw)':-2`, "-q:v", "5", "-frames:v", "1", out] },
+          ]
+        : [
+            { cmd: "magick", args: [`${src}[0]`, "-auto-orient", "-thumbnail", `${maxDim}x${maxDim}>`, "-quality", "72", out] },
+            { cmd: "convert", args: [`${src}[0]`, "-auto-orient", "-thumbnail", `${maxDim}x${maxDim}>`, "-quality", "72", out] },
+            { cmd: "ffmpeg", args: ["-y", "-i", src, "-vf", `scale='min(${maxDim},iw)':-2`, "-q:v", "5", "-frames:v", "1", out] },
+          ];
 
   for (const { cmd, args } of candidates) {
     try {

@@ -88,6 +88,11 @@ Invoke-LiveGit @('fetch', '--quiet', 'origin', 'develop')
 Invoke-LiveGit @('merge-base', '--is-ancestor', $Previous, $Target)
 Say "$Service in ${Root}: $Previous -> $Target, checked at $Url"
 
+# Check image thumbnail tool availability (magick or ffmpeg; never Windows' built-in convert.exe).
+if (-not (Get-Command magick -ErrorAction SilentlyContinue) -and -not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+  Write-Warning "Neither 'magick' (ImageMagick) nor 'ffmpeg' was found on PATH. Image attachment thumbnails will return 503 until installed. Install with: winget install ImageMagick.ImageMagick (or winget install Gyan.FFmpeg) and restart the $Service service."
+}
+
 Say 'Installing and building, while Nootion goes on'
 Invoke-In $Source 'pnpm.cmd' @('install', '--frozen-lockfile')
 Invoke-In $Source 'pnpm.cmd' @('build')

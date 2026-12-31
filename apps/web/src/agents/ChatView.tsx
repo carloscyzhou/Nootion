@@ -153,12 +153,21 @@ export function resolveChatAgent(
 }
 
 /** Flattens, deduplicates, overlays live state, and orders tasks dispatched from a conversation (active first, then newest). */
-export function chatTaskList(chatTasks: Record<string, AgentTaskInfo[]> | undefined, liveTasks: AgentTaskInfo[]): AgentTaskInfo[] {
-  if (!chatTasks) return [];
+export function chatTaskList(
+  chatTasks: Record<string, AgentTaskInfo[]> | undefined,
+  liveTasks: AgentTaskInfo[],
+  allTasks?: AgentTaskInfo[],
+): AgentTaskInfo[] {
+  if (!chatTasks && !allTasks?.length) return [];
   const liveById = new Map(liveTasks.map((x) => [x.id, x]));
   const seen = new Set<string>();
   const out: AgentTaskInfo[] = [];
-  for (const list of Object.values(chatTasks)) {
+  for (const item of allTasks ?? []) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    out.push(liveById.get(item.id) ?? item);
+  }
+  for (const list of Object.values(chatTasks ?? {})) {
     for (const item of list) {
       if (seen.has(item.id)) continue;
       seen.add(item.id);
@@ -981,6 +990,7 @@ type Read = {
   usageBy?: AgentUsage[];
   messages: AgentMessageInfo[];
   tasks: Record<string, AgentTaskInfo[]>;
+  allTasks?: AgentTaskInfo[];
   talks?: Record<string, AgentChatTalkInfo[]>;
   liveActivity?: AgentChatActivity | null;
   hasMore?: boolean;
@@ -1553,7 +1563,6 @@ function Conversation({
         });
 
   const approval = useAgentAction(spaceId);
-  const convTasks = chatTaskList(read.data?.tasks, liveTasks);
   const showTasksDesktop = Boolean(chat && !memory && tasksPref === "open");
   const showTasksMobile = Boolean(chat && !memory && tasksPref === "open");
   const toggleTasksPanel = () => {
@@ -1569,6 +1578,15 @@ function Conversation({
     nextBeforeSeq: number | null;
     hasMore: boolean;
   } | null>(null);
+  const mergedTasks = useMemo(
+    () => ({ ...(olderPages?.tasks ?? {}), ...(read.data?.tasks ?? {}) }),
+    [olderPages?.tasks, read.data?.tasks],
+  );
+  const mergedTalks = useMemo(
+    () => ({ ...(olderPages?.talks ?? {}), ...(read.data?.talks ?? {}) }),
+    [olderPages?.talks, read.data?.talks],
+  );
+  const convTasks = chatTaskList(mergedTasks, liveTasks, read.data?.allTasks);
   const loadingOlderRef = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pendingAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
@@ -2150,7 +2168,11 @@ function Conversation({
               const el = e.currentTarget;
               setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
               if (selection) setSelection(null);
-              mobileHeader.reportScroll(el.scrollTop, { programmatic: programmaticScrollRef.current });
+              mobileHeader.reportScroll(el.scrollTop, {
+                programmatic: programmaticScrollRef.current,
+                scrollHeight: el.scrollHeight,
+                clientHeight: el.clientHeight,
+              });
               if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
                 void loadOlder();
               }
@@ -2204,8 +2226,8 @@ function Conversation({
                       <Said
                         message={m}
                         // Made for what was asked: shown under the answer, once there is one.
-                        tasks={(read.data?.tasks[forMessageId ?? ""] ?? NO_TASKS).map((item) => liveTaskById.get(item.id) ?? item)}
-                        talks={read.data?.talks?.[m.id] ?? NO_TALKS}
+                        tasks={(mergedTasks[forMessageId ?? ""] ?? NO_TASKS).map((item) => liveTaskById.get(item.id) ?? item)}
+                        talks={mergedTalks[m.id] ?? NO_TALKS}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
@@ -2260,7 +2282,7 @@ function Conversation({
                               />
                             )
                           )}
-                          <AgentTalks talks={read.data?.talks?.[m.threadId.slice("chat:".length)] ?? NO_TALKS} />
+                          <AgentTalks talks={mergedTalks[m.threadId.slice("chat:".length)] ?? NO_TALKS} />
                         </li>
                       )}
                     </Fragment>
