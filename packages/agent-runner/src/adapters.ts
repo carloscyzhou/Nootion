@@ -1095,15 +1095,25 @@ function errorIn(stdout: string): string | null {
     // Of all that happened, the answer: something may be told after it.
     const parsed = (Array.isArray(whole) ? ((whole as { type?: string }[]).filter((e) => e?.type === "result").at(-1) ?? whole.at(-1)) : whole) as {
       is_error?: boolean;
+      type?: string;
+      subtype?: string;
+      stopReason?: string;
+      stop_reason?: string;
+      message?: unknown;
+      errors?: unknown[];
       result?: unknown;
-      error?: { message?: unknown };
+      error?: string | { message?: unknown };
     };
-    if (!parsed.is_error && !parsed.error) return null;
-    return typeof parsed.result === "string"
-      ? parsed.result
-      : typeof parsed.error?.message === "string"
-        ? parsed.error.message
-        : JSON.stringify(parsed.error ?? parsed);
+    if (!parsed || (!parsed.is_error && !parsed.error && parsed.type !== "error")) return null;
+    // `result` may only be the assistant's unfinished commentary, not the failure.
+    if (typeof parsed.error === "string" && parsed.error) return parsed.error;
+    if (typeof parsed.error === "object" && typeof parsed.error?.message === "string") return parsed.error.message;
+    const errors = parsed.errors?.filter((e): e is string => typeof e === "string" && Boolean(e));
+    if (errors?.length) return errors.join("\n");
+    if (typeof parsed.message === "string" && parsed.message) return parsed.message;
+    const reason = parsed.stopReason ?? parsed.stop_reason ?? parsed.subtype;
+    if (reason) return `CLI reported failure (${reason}).${typeof parsed.result === "string" && parsed.result ? ` Partial output: ${parsed.result}` : ""}`;
+    return typeof parsed.result === "string" ? parsed.result : "CLI reported an error without a message";
   } catch {
     return null;
   }

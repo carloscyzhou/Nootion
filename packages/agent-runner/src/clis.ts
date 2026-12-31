@@ -258,6 +258,8 @@ const CLIS: Record<AgentCliKind, Cli> = {
     work: (prompt) => ({
       args: [
         ...["-p", prompt, "--output-format", "json", "--no-auto-update", "--permission-mode", "acceptEdits"],
+        // Headless MCP calls otherwise ask for approval and cancel the turn.
+        ...each("--allow", [`mcp__${SERVER}`]),
         ...each(
           "--allow",
           commands((c) => `Bash(${c}:*)`),
@@ -265,7 +267,21 @@ const CLIS: Record<AgentCliKind, Cli> = {
         ...each("--deny", ["Bash(git push --force*)", "Bash(git push -f*)"]),
       ],
     }),
-    answer: (prompt) => ({ args: ["-p", prompt, "--output-format", "json", "--no-auto-update", "--permission-mode", "plan"] }),
+    answer: (prompt) => ({
+      args: [
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        "--no-auto-update",
+        "--permission-mode",
+        "plan",
+        ...each(
+          "--allow",
+          READING.map((tool) => `mcp__${SERVER}__${tool}`),
+        ),
+      ],
+    }),
   },
   copilot: {
     binary: "copilot",

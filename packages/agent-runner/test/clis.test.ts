@@ -160,6 +160,42 @@ describe("command lines of several makers", () => {
     }
     expect(signedOutIn("AssertionError: expected the login page to show 401")).toBeNull();
   });
+
+  it("allows Nootion MCP in Grok work but only named read tools in answers", async () => {
+    const answer = buildAnswerInvocation("grok-build", home, "Read a page").args;
+    expect(answer).toContain("--allow=mcp__nootion-agent__read_page");
+    expect(answer).not.toContain("--allow=mcp__nootion-agent");
+    expect(answer).not.toContain("--allow=mcp__nootion-agent__task_create");
+    fs.writeFileSync(
+      install("grok"),
+      `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = '--allow=mcp__nootion-agent' ]; then
+    echo '{"type":"result","is_error":false,"result":"MCP completed"}'
+    exit 0
+  fi
+done
+echo '{"type":"result","is_error":true,"error":"No one can approve this action in a non-interactive session","result":"I will check"}'
+`,
+      { mode: 0o755 },
+    );
+    const result = await defaultCliAnswerer({ kind: "grok-build", cwd: home, prompt: "Use Nootion MCP", fullAccess: true } as Parameters<
+      typeof defaultCliAnswerer
+    >[0]);
+    expect(result.text).toBe("MCP completed");
+    expect(invocation("grok-build", "work", "x", home, home).args).toContain("--deny=Bash(git push --force*)");
+  });
+
+  it.each([
+    [{ is_error: true, error: "Tool approval rejected", result: "I will check" }, "Tool approval rejected"],
+    [{ is_error: true, error: { message: "Tool approval rejected" }, result: "I will check" }, "Tool approval rejected"],
+    [{ is_error: true, errors: ["Tool approval rejected"], result: "I will check" }, "Tool approval rejected"],
+    [{ type: "error", message: "Transport failed" }, "Transport failed"],
+    [{ is_error: true, subtype: "error", stopReason: "cancelled", result: "I will check" }, "CLI reported failure (cancelled). Partial output: I will check"],
+  ])("reports structured CLI failures instead of unfinished commentary: %j", async (output, message) => {
+    fs.writeFileSync(install("grok"), `#!/bin/sh\necho '${JSON.stringify(output)}'\n`, { mode: 0o755 });
+    await expect(defaultCliAnswerer({ kind: "grok-build", cwd: home, prompt: "Hi" } as Parameters<typeof defaultCliAnswerer>[0])).rejects.toThrow(message);
+  });
 });
 
 describe("the account of a command line", () => {
