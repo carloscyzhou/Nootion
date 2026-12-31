@@ -2975,7 +2975,7 @@ export const it: Catalogue = {
   "update.checkedAt": "controllato il {date}",
   "update.current": "Stai usando la versione {version}.",
   "update.dismiss": "Non mostrare più per questa versione",
-  "update.clientStale": "Il server è stato aggiornato. Ricarica per usare la nuova pagina.",
+  "update.clientStale": "Aggiornamento pronto",
   "update.clientRefresh": "Ricarica",
   "update.how": "Come aggiornare",
   "update.off": "Controllo aggiornamenti disattivato (UPDATE_CHECK=false)",

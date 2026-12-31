@@ -202,7 +202,8 @@ export function QuotaView({
 
   const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
   const rows = grouped.allRows;
-  const disconnected = accounts.filter((account) => account.deletedAt);
+  /** Removed CLI records that once had an account. Records with no fingerprint and no handle are dropped. */
+  const disconnected = accounts.filter((account) => account.deletedAt && (account.fingerprint || account.maskedHandle));
   const seenConversations = new Set(grouped.removed.map((row) => row.key));
   const removedConversations = [
     ...grouped.removed,
@@ -353,18 +354,46 @@ export function QuotaView({
               </button>
               {disconnectedOpen && (
                 <ul className="divide-y divide-line border-t border-line">
-                  {disconnected.map((account) => (
-                    <li key={account.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-disconnected-account={account.id}>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-ink" title={account.label}>
-                          {account.agentName || account.label}
-                        </p>
-                        <p className="truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
-                          {account.maskedHandle || account.kind}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
+                  {disconnected.map((account) => {
+                    const agent = account.agentId ? spaces.flatMap((space) => space.allAgents).find((item) => item.id === account.agentId) : null;
+                    return (
+                      <li key={account.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-disconnected-account={account.id}>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium text-ink" title={account.agentName || account.label}>
+                            {account.agentName || account.label}
+                          </p>
+                          <p className="truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
+                            {account.maskedHandle || account.kind}
+                          </p>
+                        </div>
+                        {agent && agent.ownerUserId === userId && (
+                          <RemovedRename
+                            name={agent.name}
+                            busy={renameAccount.isPending}
+                            onRename={(name) =>
+                              renameAccount.mutate({
+                                row: {
+                                  key: agent.identityId,
+                                  name: agent.name,
+                                  kind: agent.kind,
+                                  shown: agent,
+                                  entry: null,
+                                  account,
+                                  runnerId: account.runnerId ?? null,
+                                  machine: account.machine,
+                                  tokens: 0,
+                                  health: "offline",
+                                  threshold: agent.dispatchQuotaThreshold ?? { enabled: false, minRemainingPercent: 15 },
+                                  thresholdReached: false,
+                                },
+                                name,
+                              })
+                            }
+                          />
+                        )}
+                      </li>
+                    );
+                  })}
                   {removedConversations.map((row) => (
                     <li key={row.key} className="flex h-14 min-w-0 items-center gap-3 px-4" data-removed-conversation={row.key}>
                       <div className="min-w-0 flex-1">
@@ -373,6 +402,9 @@ export function QuotaView({
                         </p>
                         <p className="truncate text-xs text-dim">{t("agents.quota.conversationAgent")}</p>
                       </div>
+                      {row.shown && row.shown.ownerUserId === userId && (
+                        <RemovedRename name={row.name} busy={renameAccount.isPending} onRename={(name) => renameAccount.mutate({ row, name })} />
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -695,6 +727,52 @@ function RowMain({
         </span>
       )}
     </>
+  );
+}
+
+/** Compact rename control for a removed agent, so a later login can reuse the old name. */
+function RemovedRename({ name, busy, onRename }: { name: string; busy: boolean; onRename: (name: string) => void }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState(name);
+  if (!editing) {
+    return (
+      <Button
+        size="sm"
+        variant="plain"
+        disabled={busy}
+        className="h-7 shrink-0 px-2"
+        onClick={() => {
+          setDraft(name);
+          setEditing(true);
+        }}
+        data-removed-rename
+      >
+        {t("agents.accounts.rename")}
+      </Button>
+    );
+  }
+  return (
+    <form
+      className="flex h-8 shrink-0 items-center gap-1"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const next = draft.trim();
+        if (next && next !== name) onRename(next);
+        setEditing(false);
+      }}
+    >
+      <input
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        className="h-8 w-28 rounded-lg border border-line bg-canvas px-2 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        maxLength={80}
+        autoFocus
+        data-removed-rename-input
+      />
+      <Button size="sm" type="submit" disabled={busy || !draft.trim()} className="h-7 px-2">
+        {t("common.save")}
+      </Button>
+    </form>
   );
 }
 

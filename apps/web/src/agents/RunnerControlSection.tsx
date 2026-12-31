@@ -196,8 +196,8 @@ export function groupAccountsByRunnerAndCli(
       if (row.shown?.revokedAt || row.shown?.archived || row.shown?.status === "offline") removed.push(row);
       continue;
     }
-    // Revoked global agents that never had a CLI account are dropped. Live ones stay, even before the fingerprint arrives.
-    if (!hasAccount && row.shown?.scope === "global" && (row.shown.revokedAt || row.shown.archived)) continue;
+    // Global agents without a CLI account are dropped once they are gone. A live login still waiting for its fingerprint stays.
+    if (!hasAccount && row.shown?.scope === "global" && (row.shown.revokedAt || row.shown.archived || row.shown.status === "offline")) continue;
     kept.push(row);
     let targetRunnerId: string | null = null;
     if (row.runnerId && runnerIds.has(row.runnerId)) {
@@ -1008,18 +1008,20 @@ export function RunnerAccountBlock({
                 </span>
               )}
               {onRename && shown && !renaming && (
-                <IconButton
-                  label={t("agents.accounts.rename")}
+                <Button
+                  size="sm"
+                  variant="plain"
                   disabled={busy}
                   onClick={() => {
                     setNameDraft(r.name);
                     setRenaming(true);
                   }}
-                  className="size-7"
+                  className="h-7 px-2"
                   data-account-rename={r.key}
                 >
                   <SquarePen size={14} />
-                </IconButton>
+                  <span>{t("agents.accounts.rename")}</span>
+                </Button>
               )}
               <Badge variant={badge.variant}>{t(badge.label)}</Badge>
               {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}
@@ -1703,12 +1705,13 @@ export function ThresholdModal({
       return {
         name: window.name,
         minutes: window.minutes,
-        minRemainingPercent: saved?.minRemainingPercent ?? fallback,
+        minRemainingPercent: row.threshold.enabled ? (saved?.minRemainingPercent ?? fallback) : 0,
       };
     }),
   );
 
-  const clamp = (value: number) => Math.max(1, Math.min(95, Math.round(value) || DEFAULT_DISPATCH_QUOTA_THRESHOLD));
+  /** Keeps a slider value inside 0..95. 0 means that window does not limit dispatch. */
+  const clamp = (value: number) => Math.max(0, Math.min(95, Math.round(Number.isFinite(value) ? value : 0)));
 
   return (
     <Modal title={t("agents.quota.threshold.label")} onClose={onClose}>
@@ -1730,7 +1733,7 @@ export function ThresholdModal({
                 <div className="flex h-9 items-center gap-3">
                   <input
                     type="range"
-                    min={1}
+                    min={0}
                     max={95}
                     step={1}
                     value={clamped}
@@ -1755,7 +1758,7 @@ export function ThresholdModal({
           <Button
             variant="plain"
             disabled={saving}
-            onClick={() => onSave({ enabled: false, minRemainingPercent: fallback, floors: [] })}
+            onClick={() => setFloors((current) => current.map((floor) => ({ ...floor, minRemainingPercent: 0 })))}
             data-threshold-clear-btn
           >
             {t("agents.quota.threshold.clear")}
@@ -1765,16 +1768,22 @@ export function ThresholdModal({
           </Button>
           <Button
             disabled={saving}
-            onClick={() =>
-              onSave({
-                enabled: true,
-                minRemainingPercent: Math.min(...floors.map((floor) => clamp(floor.minRemainingPercent))),
-                floors: floors.map((floor) => ({ ...floor, minRemainingPercent: clamp(floor.minRemainingPercent) })),
-              })
-            }
+            onClick={() => {
+              const next = floors.map((floor) => ({ ...floor, minRemainingPercent: clamp(floor.minRemainingPercent) }));
+              const limited = next.filter((floor) => floor.minRemainingPercent > 0);
+              onSave(
+                limited.length
+                  ? {
+                      enabled: true,
+                      minRemainingPercent: Math.min(...limited.map((floor) => floor.minRemainingPercent)),
+                      floors: next,
+                    }
+                  : { enabled: false, minRemainingPercent: fallback, floors: [] },
+              );
+            }}
             data-threshold-save-btn
           >
-            {t("common.save")}
+            {t("common.confirm")}
           </Button>
         </div>
       </div>

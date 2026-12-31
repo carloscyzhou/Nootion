@@ -2979,7 +2979,7 @@ export const fr: Messages = {
   "update.checkedAt": "vérifié le {date}",
   "update.current": "Vous utilisez la version {version}.",
   "update.dismiss": "Ne plus afficher pour cette version",
-  "update.clientStale": "Le serveur a été mis à jour. Actualisez pour charger la nouvelle page.",
+  "update.clientStale": "Mise à jour prête",
   "update.clientRefresh": "Actualiser",
   "update.how": "Comment mettre à jour",
   "update.off": "Vérification des mises à jour désactivée (UPDATE_CHECK=false)",

@@ -250,9 +250,9 @@ function savedThreshold(input: AgentDispatchQuotaThreshold) {
   const floors = (input.floors ?? []).slice(0, 16).map((floor) => ({
     name: floor.name.trim().slice(0, 40),
     minutes: floor.minutes,
-    minRemainingPercent: Math.max(1, Math.min(95, Math.round(floor.minRemainingPercent))),
+    minRemainingPercent: Math.max(0, Math.min(95, Math.round(floor.minRemainingPercent))),
   }));
-  const pct = Math.max(1, Math.min(95, Math.round(input.minRemainingPercent)));
+  const pct = Math.max(0, Math.min(95, Math.round(input.minRemainingPercent)));
   return {
     dispatchQuotaFloorEnabled: Boolean(input.enabled),
     dispatchQuotaFloorPercent: floors.length ? Math.min(...floors.map((floor) => floor.minRemainingPercent)) : pct,
@@ -8588,7 +8588,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .orderBy(asc(runnerAccounts.createdAt))
       .all()
       // Old runners synced failed, unpaired logins as stopped accounts. Allow later sync to fill them in.
-      .filter((row) => row.deletedAt || row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
+      .filter((row) => {
+        // Removed records without any CLI account are not kept: later logins all report an account.
+        if (row.deletedAt && !row.fingerprint && !row.maskedHandle) return false;
+        return Boolean(row.deletedAt || row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
+      });
 
     const userIdentities = db
       .select()

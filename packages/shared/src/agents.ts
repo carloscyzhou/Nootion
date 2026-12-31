@@ -678,7 +678,7 @@ export interface AgentDispatchQuotaFloor {
   name: string;
   /** Window length in minutes; null for a cap that does not reset (pay-as-you-go). */
   minutes: number | null;
-  /** Integer percentage 1..95. */
+  /** Integer percentage 0..95. 0 means this window does not limit dispatch. */
   minRemainingPercent: number;
 }
 
@@ -694,12 +694,12 @@ export interface AgentDispatchQuotaThreshold {
 export const agentDispatchQuotaFloorInput = z.object({
   name: z.string().trim().max(40).default(""),
   minutes: z.number().int().min(1).max(525_600).nullable(),
-  minRemainingPercent: z.number().int().min(1).max(95),
+  minRemainingPercent: z.number().int().min(0).max(95),
 });
 
 export const agentDispatchQuotaThresholdInput = z.object({
   enabled: z.boolean(),
-  minRemainingPercent: z.number().int().min(1).max(95).default(15),
+  minRemainingPercent: z.number().int().min(0).max(95).default(15),
   floors: z.array(agentDispatchQuotaFloorInput).max(16).optional(),
 });
 export type AgentDispatchQuotaThresholdInput = z.infer<typeof agentDispatchQuotaThresholdInput>;

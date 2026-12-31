@@ -62,7 +62,8 @@ export function isQuotaThresholdReached(
   if (!cfg?.enabled) return { blocked: false, threshold: null, remaining };
   const floors = (cfg.floors ?? []).filter((floor) => Number.isFinite(floor.minRemainingPercent));
   if (!floors.length) {
-    const threshold = Math.max(1, Math.min(95, Math.round(cfg.minRemainingPercent)));
+    const threshold = Math.max(0, Math.min(95, Math.round(cfg.minRemainingPercent)));
+    if (threshold <= 0) return { blocked: false, threshold: null, remaining };
     if (remaining === null) return { blocked: false, threshold, remaining: null };
     return { blocked: remaining <= threshold, threshold, remaining };
   }
@@ -74,7 +75,8 @@ export function isQuotaThresholdReached(
     if (!match) continue;
     const left = leftOf(match, now).percent;
     if (left === null) continue;
-    const pct = Math.max(1, Math.min(95, Math.round(floor.minRemainingPercent)));
+    const pct = Math.max(0, Math.min(95, Math.round(floor.minRemainingPercent)));
+    if (pct <= 0) continue;
     if (tightest === null || left < tightest) tightest = left;
     if (left <= pct) {
       blocked = true;

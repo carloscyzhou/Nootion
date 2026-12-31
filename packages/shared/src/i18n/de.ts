@@ -2981,7 +2981,7 @@ export const de: Catalogue = {
   "update.checkedAt": "geprüft am {date}",
   "update.current": "Du verwendest Version {version}.",
   "update.dismiss": "Für diese Version nicht mehr anzeigen",
-  "update.clientStale": "Der Server wurde aktualisiert. Laden Sie die Seite neu.",
+  "update.clientStale": "Update bereit",
   "update.clientRefresh": "Neu laden",
   "update.how": "So aktualisierst du",
   "update.off": "Update-Prüfung ausgeschaltet (UPDATE_CHECK=false)",

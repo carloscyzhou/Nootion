@@ -2952,7 +2952,7 @@ export const en = {
   "update.checkedAt": "checked {date}",
   "update.current": "You are running version {version}.",
   "update.dismiss": "Don't show again for this version",
-  "update.clientStale": "The server was updated. Refresh to load the new page.",
+  "update.clientStale": "Update ready",
   "update.clientRefresh": "Refresh",
   "update.how": "How to update",
   "update.off": "Update check turned off (UPDATE_CHECK=false)",

@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { groupAccountsByRunnerAndCli, RunnerAccountBlock } from "../src/agents/RunnerControlSection";
+import { groupAccountsByRunnerAndCli, RunnerAccountBlock, ThresholdModal } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -825,6 +825,28 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(grouped.removed).toEqual([]);
   });
 
+  it("drops an offline global agent that never had a CLI account", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const agent = {
+      id: "ag-old",
+      identityId: "id-old",
+      spaceId: "s1",
+      ownerUserId: "u1",
+      name: "old-no-account",
+      kind: "claude-code" as const,
+      scope: "global" as const,
+      status: "offline" as const,
+      paused: false,
+      quota: null,
+      plan: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+    } as unknown as AgentInfo;
+    const grouped = groupAccountsByRunnerAndCli([], [{ id: "id-old", agent, members: [agent], spaces: ["s1"] } as unknown as AgentInSpaces], [], now);
+    expect(grouped.allRows).toEqual([]);
+    expect(grouped.unattached).toEqual([]);
+    expect(grouped.removed).toEqual([]);
+  });
+
   it("drops a revoked agent that never had a CLI account, and keeps inactive conversation agents", () => {
     const now = new Date("2026-12-31T12:00:00Z");
     const mkAgent = (id: string, name: string, extra: Partial<AgentInfo> = {}): AgentInSpaces => {
@@ -932,6 +954,22 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
         now,
       ).blocked,
     ).toBe(true);
+    expect(
+      isQuotaThresholdReached(
+        {
+          plan,
+          dispatchQuotaThreshold: {
+            enabled: true,
+            minRemainingPercent: 15,
+            floors: [
+              { name: "Gemini Models", minutes: 300, minRemainingPercent: 0 },
+              { name: "Claude and GPT models", minutes: 10080, minRemainingPercent: 0 },
+            ],
+          },
+        },
+        now,
+      ).blocked,
+    ).toBe(false);
   });
 
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {
@@ -997,6 +1035,70 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(restartBtn).not.toContain("max-sm:hidden");
     expect(restartBtn).not.toContain("@max-sm:hidden");
     expect(html).toContain("flex-wrap");
+  });
+
+  it("shows a rename control on an expanded account and lets No floor pull every slider to zero", () => {
+    const row = {
+      key: "id-1",
+      name: "carlos-2",
+      kind: "antigravity" as const,
+      shown: {
+        id: "ag-1",
+        identityId: "id-1",
+        spaceId: "s1",
+        ownerUserId: "u1",
+        name: "carlos-2",
+        kind: "antigravity",
+        scope: "global",
+        status: "online",
+        plan: {
+          at: "2026-12-31T12:00:00Z",
+          windows: [
+            { name: "Gemini Models", minutes: 300, usedPercent: 10, resetsAt: null },
+            { name: "Gemini Models", minutes: 10080, usedPercent: 10, resetsAt: null },
+            { name: "Claude and GPT models", minutes: 300, usedPercent: 10, resetsAt: null },
+            { name: "Claude and GPT models", minutes: 10080, usedPercent: 10, resetsAt: null },
+          ],
+        },
+      } as unknown as AgentInfo,
+      entry: null,
+      account: null,
+      runnerId: "r1",
+      machine: "mac-a",
+      tokens: 0,
+      health: "ok" as const,
+      threshold: { enabled: true, minRemainingPercent: 15 },
+      thresholdReached: false,
+    };
+    const none = () => {};
+    const accountHtml = renderToStaticMarkup(
+      createElement(RunnerAccountBlock, {
+        row,
+        busy: false,
+        onOpenAgent: none,
+        onStartStop: none,
+        onDelete: none,
+        onRemove: null,
+        onEditThreshold: none,
+        onRename: none,
+      }),
+    );
+    expect(accountHtml).toContain("data-account-rename=\"id-1\"");
+    expect(accountHtml).toContain("Rename");
+
+    const modalHtml = renderToStaticMarkup(
+      createElement(ThresholdModal, {
+        row,
+        saving: false,
+        error: null,
+        onSave: none,
+        onClose: none,
+      }),
+    );
+    expect(modalHtml).toContain('min="0"');
+    expect(modalHtml).toContain("data-threshold-clear-btn");
+    expect(modalHtml).toContain("Confirm");
+    expect(modalHtml.match(/value="15"/g)?.length).toBe(4);
   });
 });
 

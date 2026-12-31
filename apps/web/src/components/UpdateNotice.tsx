@@ -36,10 +36,10 @@ export function ClientUpdateBanner() {
   if (stamp && !loaded.current) loaded.current = stamp;
   if (!stamp || !loaded.current || stamp === loaded.current) return null;
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-14 z-40 flex justify-center px-4" data-client-update-banner role="status">
-      <div className="pointer-events-auto flex h-9 max-w-full items-center gap-2 rounded-lg border border-line bg-card px-2.5 text-sm shadow-md">
-        <span className="min-w-0 truncate text-ink">{t("update.clientStale")}</span>
-        <Button size="sm" onClick={() => location.reload()} data-client-update-refresh>
+    <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex justify-center px-4" data-client-update-banner role="status">
+      <div className="pointer-events-auto flex h-8 max-w-full items-center gap-1 rounded-lg bg-card px-1.5 text-xs ring-1 ring-line">
+        <span className="min-w-0 truncate px-1.5 text-ink">{t("update.clientStale")}</span>
+        <Button size="sm" variant="plain" className="h-6 px-2 text-xs" onClick={() => location.reload()} data-client-update-refresh>
           {t("update.clientRefresh")}
         </Button>
       </div>
