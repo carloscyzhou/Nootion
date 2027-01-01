@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { chatWorkspaceRoot, cloneRepository } from "./projects.js";
+import { cloneRepository, currentWorkDir } from "./projects.js";
 import { buildTaskRequirementsHeader, CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
 import {
   ACTIVITY_THROTTLE,
@@ -3118,11 +3118,10 @@ export class AgentRunner {
  * Resolves the working directory for a conversation:
  * 1. Project with a linked repository -> that repository checkout.
  * 2. Space-level chat (no project, no repo) with an explicit working directory -> that explicit directory.
- * 3. Space-level chat (no project, no repo, no explicit dir) or project chat without a repo -> deterministic persistent
- *    per-chat isolated working directory under `<dataDir>/chat-workspaces/<hash>` so files persist across turns without colliding.
+ * 3. Otherwise the runner's single working directory, shared by every chat and account on this computer.
  */
 export function chatDirectory(
-  config: Pick<AgentRunnerConfig, "findRepository" | "dataDir" | "repoDir" | "repoOf" | "explicitWorkDir">,
+  config: Pick<AgentRunnerConfig, "findRepository" | "dataDir" | "repoDir" | "repoOf" | "explicitWorkDir"> & { home?: string },
   chat: Pick<AgentChatContext["chat"], "id" | "spaceId" | "projectId">,
   repository?: string | null,
 ): string {
@@ -3133,18 +3132,11 @@ export function chatDirectory(
     }
     return dir;
   }
-  if (!chat.projectId) {
-    const explicit = config.explicitWorkDir?.(chat.spaceId);
-    if (explicit && fs.statSync(explicit, { throwIfNoEntry: false })?.isDirectory()) {
-      return explicit;
-    }
-    const key = createHash("sha256").update(JSON.stringify([chat.spaceId, null, chat.id])).digest("hex");
-    const dir = path.join(chatWorkspaceRoot(os.homedir(), config.dataDir), key);
-    fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-    return dir;
+  const explicit = config.explicitWorkDir?.(chat.spaceId);
+  if (explicit && fs.statSync(explicit, { throwIfNoEntry: false })?.isDirectory()) {
+    return explicit;
   }
-  const key = createHash("sha256").update(JSON.stringify([chat.spaceId, chat.projectId, chat.id])).digest("hex");
-  const dir = path.join(chatWorkspaceRoot(os.homedir(), config.dataDir), key);
+  const dir = currentWorkDir(config.home ?? os.homedir(), config.dataDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }

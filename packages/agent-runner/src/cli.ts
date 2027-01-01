@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
 import { bindPersonalRunner, claimPersonalRunner, readControlConfig } from "./control.js";
-import { chooseProject, explicitSpaceProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
+import { chooseProject, currentWorkDir, explicitSpaceProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
 import { say } from "./say.js";
 import { installService, runningInBackground, startProcess, stopService, trimLog, watch, type Kept, type ServiceProfile } from "./service.js";
 import { AGENT_CLI_KINDS, agentKindOf, isBuiltInCli, type AgentKind } from "@nootion/shared";
@@ -752,9 +752,9 @@ async function main() {
     const projectOf = chooseProject({ home, dataDir: target.dataDir, defaultRepoDir: target.defaultRepoDir, repo: readArg(args, "--repo"), space: space?.id });
     const explicitWorkDir = (spaceId: string) =>
       explicitSpaceProject(home, spaceId, target.dataDir, target.managedAccount ? defaultDataDir(home) : undefined);
-    const isolatedDataDir = target.service?.serviceId ? target.dataDir : undefined;
+    const isolatedDataDir = target.service?.serviceId ? target.dataDir : target.managedAccount ? defaultDataDir(home) : undefined;
     const findRepository = repositoryFinder(home, [projectOf("")], isolatedDataDir);
-    const worktreesRoot = isolatedDataDir ? path.join(isolatedDataDir, "worktrees") : undefined;
+    const worktreesRoot = path.join(currentWorkDir(home, isolatedDataDir ?? target.dataDir), ".worktrees");
     fleet = new Fleet({
       home,
       dataDir: target.dataDir,

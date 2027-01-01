@@ -78,6 +78,7 @@ function sanitizeWorkspaceConfig(cfg: RunnerWorkspaceConfig | null | undefined):
     defaultDirIsGit: Boolean(cfg.defaultDirIsGit),
     reposDirExists: Boolean(cfg.reposDirExists),
     reposDirWritable: Boolean(cfg.reposDirWritable),
+    ...(typeof cfg.sizeBytes === "number" ? { sizeBytes: cfg.sizeBytes } : {}),
     checkedAt: cfg.checkedAt ?? null,
   };
 }

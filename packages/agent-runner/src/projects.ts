@@ -7,11 +7,21 @@ import { say } from "./say.js";
 /** Where agents work: a project for all spaces ("*"), or one of its own for a space. */
 type Projects = Record<string, string>;
 
-const storePath = (home: string, dataDir?: string) => path.join(dataDir ?? path.join(home, ".nootion"), "projects.json");
+const storePath = (home: string, dataDir?: string) => path.join(workStoreDir(home, dataDir), "projects.json");
+/** Account folders isolate CLI logins only; their work files share the machine directory. */
+const isAccountDataDir = (home: string, dataDir?: string) => {
+  if (!dataDir) return false;
+  const accounts = path.resolve(home, ".nootion", "accounts");
+  const resolved = path.resolve(dataDir);
+  return resolved === accounts || resolved.startsWith(`${accounts}${path.sep}`);
+};
 const isIsolatedDataDir = (home: string, dataDir?: string) =>
-  Boolean(dataDir && path.resolve(dataDir) !== path.resolve(path.join(home, ".nootion")));
-const reposDirStorePath = (home: string, dataDir?: string) =>
-  path.join(isIsolatedDataDir(home, dataDir) ? dataDir! : path.join(home, ".nootion"), "repos-dir.json");
+  Boolean(dataDir && path.resolve(dataDir) !== path.resolve(path.join(home, ".nootion")) && !isAccountDataDir(home, dataDir));
+/** Where the single working-directory setting is stored: machine-wide, except a separate Nootion user profile. */
+const workStoreDir = (home: string, dataDir?: string) =>
+  isIsolatedDataDir(home, dataDir) ? dataDir! : path.join(home, ".nootion");
+const reposDirStorePath = (home: string, dataDir?: string) => path.join(workStoreDir(home, dataDir), "repos-dir.json");
+const workDirStorePath = (home: string, dataDir?: string) => path.join(workStoreDir(home, dataDir), "workdir.json");
 
 /** Root directory where GitHub repositories live (machine-wide for default profile, per-dataDir for isolated users). */
 export function savedReposDir(home: string, dataDir?: string): string | null {
@@ -42,11 +52,51 @@ export function saveReposDir(home: string, dir: string | null, dataDir?: string)
   return resolved;
 }
 
-export const chatWorkspaceRoot = (home: string, dataDir?: string) =>
-  path.join(dataDir ?? path.join(home, ".nootion"), "chat-workspaces");
+/** The one working directory: saved path, otherwise ~/GitHub (or the profile data dir for another Nootion user). */
+export function currentWorkDir(home: string, dataDir?: string): string {
+  return savedWorkDir(home, dataDir) ?? defaultCloneRoot(home, dataDir);
+}
+
+export const chatWorkspaceRoot = (home: string, dataDir?: string) => currentWorkDir(home, dataDir);
 
 export const defaultCloneRoot = (home: string, dataDir?: string) =>
   isIsolatedDataDir(home, dataDir) ? path.join(dataDir!, "repos") : path.join(home, "GitHub");
+
+/** Reads the single working directory, falling back to the older repos-dir / projects["*"] settings. */
+export function savedWorkDir(home: string, dataDir?: string): string | null {
+  const isolated = isIsolatedDataDir(home, dataDir);
+  if (!isolated) {
+    const fromEnv = process.env.NOOTION_WORK_DIR?.trim() || process.env.NOOTION_REPOS_DIR?.trim();
+    if (fromEnv) return path.resolve(fromEnv);
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(workDirStorePath(home, dataDir), "utf8")) as { dir?: unknown };
+    if (typeof parsed.dir === "string" && parsed.dir.trim()) return path.resolve(parsed.dir.trim());
+  } catch {
+    // Fall through to older settings.
+  }
+  const repos = savedReposDir(home, dataDir);
+  if (repos) return repos;
+  const project = savedProjects(home, dataDir)["*"]?.trim();
+  return project ? path.resolve(project) : null;
+}
+
+/** Saves the single working directory and keeps the older repos/projects files in sync. */
+export function saveWorkDir(home: string, dir: string | null, dataDir?: string): string | null {
+  const file = workDirStorePath(home, dataDir);
+  if (!dir || !dir.trim()) {
+    fs.rmSync(file, { force: true });
+    saveReposDir(home, null, dataDir);
+    return null;
+  }
+  const resolved = path.resolve(dir.trim());
+  fs.mkdirSync(resolved, { recursive: true });
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ dir: resolved }, null, 2)}\n`);
+  saveReposDir(home, resolved, dataDir);
+  saveProject(home, "*", resolved, dataDir);
+  return resolved;
+}
 
 /** Clones a GitHub repository into the user's isolated repos dir (or ~/GitHub for default profile) without writing tokens to .git/config. */
 export function cloneRepository(
@@ -54,7 +104,7 @@ export function cloneRepository(
   info: { owner: string; repo: string; cloneUrl: string; token?: string | null },
   dataDir?: string,
 ): string {
-  const baseDir = savedReposDir(home, dataDir) ?? defaultCloneRoot(home, dataDir);
+  const baseDir = currentWorkDir(home, dataDir);
   fs.mkdirSync(baseDir, { recursive: true });
   const safeName = info.repo.replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
   const safeOwner = info.owner.replace(/[^A-Za-z0-9._-]/g, "_") || "owner";
@@ -308,35 +358,250 @@ export function inspectWorkDir(rawPath: string, home: string, dataDir?: string):
   };
 }
 
+/** Byte size of a directory tree. Uses `du` when available so a large checkout stays fast. */
+export function directoryBytes(dir: string): number {
+  if (!dir || !fs.existsSync(dir)) return 0;
+  try {
+    const out = execFileSync("du", ["-sk", dir], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
+    const kb = Number(out.trim().split(/\s+/)[0]);
+    if (Number.isFinite(kb) && kb >= 0) return Math.round(kb * 1024);
+  } catch {
+    // Fall through to a bounded walk.
+  }
+  let total = 0;
+  const walk = (current: string) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(current, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const child = path.join(current, entry.name);
+      try {
+        if (entry.isSymbolicLink()) continue;
+        if (entry.isDirectory()) walk(child);
+        else total += fs.statSync(child).size;
+      } catch {
+        // Skip unreadable entries.
+      }
+    }
+  };
+  walk(dir);
+  return total;
+}
+
+/** Roots that currently hold work files and should be merged into the single working directory. */
+export function scatteredWorkRoots(home: string, dataDir?: string): string[] {
+  const roots = new Set<string>();
+  const add = (dir?: string | null) => {
+    if (dir && fs.existsSync(dir)) roots.add(path.resolve(dir));
+  };
+  add(savedWorkDir(home, dataDir));
+  add(savedReposDir(home, dataDir));
+  add(savedProjects(home, dataDir)["*"]);
+  add(defaultCloneRoot(home, dataDir));
+  add(path.join(workStoreDir(home, dataDir), "chat-workspaces"));
+  const accountsRoot = path.join(home, ".nootion", "accounts");
+  if (!isIsolatedDataDir(home, dataDir) && fs.existsSync(accountsRoot)) {
+    for (const name of fs.readdirSync(accountsRoot)) {
+      const accountDir = path.join(accountsRoot, name);
+      add(path.join(accountDir, "repos"));
+      add(path.join(accountDir, "worktrees"));
+      add(path.join(accountDir, "chat-workspaces"));
+    }
+  }
+  if (dataDir && isAccountDataDir(home, dataDir)) {
+    add(path.join(dataDir, "repos"));
+    add(path.join(dataDir, "worktrees"));
+    add(path.join(dataDir, "chat-workspaces"));
+  }
+  return [...roots];
+}
+
+/** Combined size of the current working directory and any leftover per-account copies. */
+export function currentWorkBytes(home: string, dataDir?: string): number {
+  const work = path.resolve(currentWorkDir(home, dataDir));
+  let total = directoryBytes(work);
+  for (const root of scatteredWorkRoots(home, dataDir)) {
+    if (path.resolve(root) === work) continue;
+    if (isSameOrInside(normalizeForCompare(root), normalizeForCompare(work))) continue;
+    total += directoryBytes(root);
+  }
+  return total;
+}
+
+function gitAt(cwd: string, args: string[]): string {
+  return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+}
+
+function isGitDir(dir: string): boolean {
+  return Boolean(repositoryOf(dir));
+}
+
+function dirtyPatch(repo: string): string {
+  try {
+    return execFileSync("git", ["diff", "--binary", "HEAD"], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  } catch {
+    return "";
+  }
+}
+
+function movePath(src: string, dest: string) {
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  try {
+    fs.renameSync(src, dest);
+  } catch {
+    fs.cpSync(src, dest, { recursive: true, force: false, errorOnExist: false });
+    fs.rmSync(src, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Moves one leftover folder into the working directory.
+ * Existing git checkouts are kept; unique branches and dirty files from the leftover copy are preserved, then the copy is removed.
+ */
+function absorbPath(src: string, destDir: string, backupRoot: string) {
+  const resolvedSrc = path.resolve(src);
+  const resolvedDestDir = path.resolve(destDir);
+  if (resolvedSrc === resolvedDestDir) return;
+  if (isSameOrInside(normalizeForCompare(resolvedSrc), normalizeForCompare(resolvedDestDir))) return;
+  if (!fs.existsSync(resolvedSrc)) return;
+  const name = path.basename(resolvedSrc);
+  const dest = path.join(resolvedDestDir, name);
+  if (!fs.existsSync(dest)) {
+    movePath(resolvedSrc, dest);
+    return;
+  }
+  if (isGitDir(resolvedSrc) && isGitDir(dest)) {
+    try {
+      gitAt(dest, ["fetch", resolvedSrc, "+refs/heads/*:refs/heads/merged/*"]);
+    } catch {
+      // Keep going: the leftover copy may have no unique commits.
+    }
+    const patch = dirtyPatch(resolvedSrc);
+    if (patch.trim()) {
+      const backup = path.join(backupRoot, `${name}-${Date.now()}.patch`);
+      fs.mkdirSync(backupRoot, { recursive: true });
+      fs.writeFileSync(backup, patch);
+    }
+    fs.rmSync(resolvedSrc, { recursive: true, force: true });
+    return;
+  }
+  const stamp = path.join(resolvedDestDir, `${name}-merged-${Date.now()}`);
+  movePath(resolvedSrc, stamp);
+}
+
+function absorbWorktrees(root: string, workDir: string, backupRoot: string) {
+  if (!fs.existsSync(root)) return;
+  for (const name of fs.readdirSync(root)) {
+    const wt = path.join(root, name);
+    if (!fs.statSync(wt, { throwIfNoEntry: false })?.isDirectory()) continue;
+    let repoName = "repo";
+    try {
+      const common = gitAt(wt, ["rev-parse", "--git-common-dir"]);
+      const main = path.resolve(wt, common, "..");
+      repoName = path.basename(main);
+      const destRepo = path.join(workDir, repoName);
+      if (fs.existsSync(destRepo) && isGitDir(destRepo)) {
+        gitAt(destRepo, ["fetch", wt, "+HEAD:refs/heads/merged-worktree/" + name]);
+      }
+    } catch {
+      // Keep the worktree files if git metadata is incomplete.
+    }
+    const patch = isGitDir(wt) ? dirtyPatch(wt) : "";
+    if (patch.trim()) {
+      fs.mkdirSync(backupRoot, { recursive: true });
+      fs.writeFileSync(path.join(backupRoot, `${name}-${Date.now()}.patch`), patch);
+    }
+    fs.rmSync(wt, { recursive: true, force: true });
+  }
+  try {
+    if (fs.readdirSync(root).length === 0) fs.rmSync(root, { recursive: true, force: true });
+  } catch {
+    // Leave a non-empty leftover in place.
+  }
+}
+
+/** Merges leftover per-account clones, worktrees and chat folders into the single working directory. */
+export function mergeScatteredWorkDirs(home: string, dataDir?: string): { workDir: string; bytes: number } {
+  const workDir = currentWorkDir(home, dataDir);
+  fs.mkdirSync(workDir, { recursive: true });
+  const backupRoot = path.join(workStoreDir(home, dataDir), "workdir-merge-backup");
+  const roots = scatteredWorkRoots(home, dataDir);
+  for (const root of roots.filter((dir) => path.basename(dir) !== "worktrees")) {
+    if (path.resolve(root) === path.resolve(workDir)) continue;
+    if (!fs.existsSync(root)) continue;
+    const stat = fs.statSync(root, { throwIfNoEntry: false });
+    if (!stat?.isDirectory()) continue;
+    if (isGitDir(root)) {
+      absorbPath(root, workDir, backupRoot);
+      continue;
+    }
+    for (const name of fs.readdirSync(root)) {
+      absorbPath(path.join(root, name), workDir, backupRoot);
+    }
+    try {
+      if (fs.readdirSync(root).length === 0) fs.rmSync(root, { recursive: true, force: true });
+    } catch {
+      // Leave a non-empty leftover in place.
+    }
+  }
+  for (const root of roots.filter((dir) => path.basename(dir) === "worktrees")) {
+    absorbWorktrees(root, workDir, backupRoot);
+  }
+  saveWorkDir(home, workDir, dataDir);
+  return { workDir, bytes: directoryBytes(workDir) };
+}
+
+/** Moves every file of the current working directory into `nextDir`. */
+export function migrateWorkDir(home: string, nextDir: string, dataDir?: string): { from: string; to: string; bytes: number } {
+  mergeScatteredWorkDirs(home, dataDir);
+  const from = currentWorkDir(home, dataDir);
+  const to = path.resolve(nextDir);
+  fs.mkdirSync(to, { recursive: true });
+  const bytes = directoryBytes(from);
+  if (path.resolve(from) !== to && fs.existsSync(from)) {
+    const backupRoot = path.join(workStoreDir(home, dataDir), "workdir-merge-backup");
+    for (const name of fs.readdirSync(from)) {
+      absorbPath(path.join(from, name), to, backupRoot);
+    }
+  }
+  return { from, to, bytes };
+}
+
 /** Returns the current sanitized workspace directory configuration and validation status for this runner. */
 export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWorkspaceConfig {
-  const projects = savedProjects(home, dataDir);
-  const defaultDir = projects["*"]?.trim() || null;
-  const reposDir = savedReposDir(home, dataDir);
-  const defCheck = defaultDir ? inspectWorkDir(defaultDir, home, dataDir) : null;
-  const repoCheck = reposDir ? inspectWorkDir(reposDir, home, dataDir) : null;
+  const workDir = savedWorkDir(home, dataDir);
+  const fallback = defaultCloneRoot(home, dataDir);
+  const shown = workDir || fallback;
+  const check = inspectWorkDir(shown, home, dataDir);
   return {
-    chatRoot: chatWorkspaceRoot(home, dataDir),
-    cloneRoot: defaultCloneRoot(home, dataDir),
-    defaultDir,
-    reposDir,
-    defaultDirExists: Boolean(defCheck?.exists && defCheck.isDirectory),
-    defaultDirWritable: Boolean(defCheck?.writable),
-    defaultDirIsGit: Boolean(defCheck?.isGitRepo),
-    reposDirExists: Boolean(repoCheck?.exists && repoCheck.isDirectory),
-    reposDirWritable: Boolean(repoCheck?.writable),
+    chatRoot: shown,
+    cloneRoot: shown,
+    defaultDir: workDir,
+    reposDir: workDir,
+    defaultDirExists: Boolean(check.exists && check.isDirectory),
+    defaultDirWritable: Boolean(check.writable),
+    defaultDirIsGit: Boolean(check.isGitRepo),
+    reposDirExists: Boolean(check.exists && check.isDirectory),
+    reposDirWritable: Boolean(check.writable),
+    sizeBytes: currentWorkBytes(home, dataDir),
     checkedAt: new Date().toISOString(),
   };
 }
 
-/** Validates, optionally creates, and saves the default working directory or GitHub repos root for this runner. */
+/** Validates, optionally creates, migrates, and saves the single working directory for this runner. */
 export function setWorkDir(opts: {
   rawPath: string;
-  target: "default" | "repos";
+  target?: "default" | "repos";
   home: string;
   dataDir?: string;
   createIfMissing?: boolean;
-}): { ok: true; resolvedPath: string; created: boolean; workspaceConfig: RunnerWorkspaceConfig } | { ok: false; error: string; code: string; workspaceConfig: RunnerWorkspaceConfig } {
+  confirmMigrate?: boolean;
+}):
+  | { ok: true; resolvedPath: string; created: boolean; migrated: boolean; bytes: number; workspaceConfig: RunnerWorkspaceConfig }
+  | { ok: false; error: string; code: string; bytes?: number; workspaceConfig: RunnerWorkspaceConfig } {
   const safe = resolveSafeWorkDir(opts.rawPath, opts.home, opts.dataDir);
   if (!safe.ok) {
     return { ok: false, error: safe.error, code: "invalid_path", workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
@@ -380,12 +645,27 @@ export function setWorkDir(opts: {
       workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
     };
   }
-  if (opts.target === "repos") {
-    saveReposDir(opts.home, resolved, opts.dataDir);
-  } else {
-    saveProject(opts.home, "*", resolved, opts.dataDir);
+  const current = currentWorkDir(opts.home, opts.dataDir);
+  const bytes = currentWorkBytes(opts.home, opts.dataDir);
+  const changing = path.resolve(current) !== resolved;
+  if (changing && bytes > 0 && !opts.confirmMigrate) {
+    return {
+      ok: false,
+      error: `Current working directory is ${bytes} bytes. Confirm migration to move everything.`,
+      code: "confirm_migrate",
+      bytes,
+      workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
+    };
   }
-  return { ok: true, resolvedPath: resolved, created, workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
+  let migrated = false;
+  if (changing) {
+    migrateWorkDir(opts.home, resolved, opts.dataDir);
+    migrated = true;
+  } else {
+    mergeScatteredWorkDirs(opts.home, opts.dataDir);
+  }
+  saveWorkDir(opts.home, resolved, opts.dataDir);
+  return { ok: true, resolvedPath: resolved, created, migrated, bytes, workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
 }
 
 /**
@@ -399,7 +679,10 @@ export function explicitSpaceProject(home: string, spaceId: string, dataDir?: st
     if (chosen && fs.statSync(chosen, { throwIfNoEntry: false })?.isDirectory()) return chosen;
     return null;
   };
-  return check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
+  const found = check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
+  if (found) return found;
+  const work = savedWorkDir(home, dataDir) ?? (fallbackDataDir ? savedWorkDir(home, fallbackDataDir) : null);
+  return work && fs.statSync(work, { throwIfNoEntry: false })?.isDirectory() ? work : null;
 }
 
 /** The git repository a folder is in, if any. */
@@ -433,7 +716,7 @@ export function repositoryFinder(home: string, also: string[] = [], dataDir?: st
   return (address) => {
     const key = repositoryKey(address);
     if (!key) return null;
-    const reposDir = savedReposDir(home, dataDir);
+    const reposDir = currentWorkDir(home, dataDir);
     if (reposDir !== lastReposDir) {
       known.clear();
       for (const dir of also) add(dir);
@@ -518,6 +801,6 @@ export function chooseProject(opts: { home: string; dataDir?: string; defaultRep
   // Re-read projects.json dynamically so web-configured working directories take effect without manual restart.
   return (spaceId) => {
     const saved = Object.fromEntries(Object.entries(savedProjects(home, dataDir)).filter(([, dir]) => fs.existsSync(dir)));
-    return saved[spaceId] ?? saved["*"] ?? emptyProject(home, defaultRepoDir);
+    return saved[spaceId] ?? saved["*"] ?? emptyProject(home, defaultRepoDir ?? currentWorkDir(home, dataDir));
   };
 }

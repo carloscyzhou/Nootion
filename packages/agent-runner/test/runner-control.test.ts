@@ -957,33 +957,36 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     await ctrl.sendHeartbeat([]);
     expect(roots).toEqual([{
       account: "mine",
-      chat: path.join(dataDir, "accounts", "mine", "chat-workspaces"),
-      repos: path.join(dataDir, "accounts", "mine", "repos"),
+      chat: path.join(home, "GitHub"),
+      repos: path.join(home, "GitHub"),
     }]);
   });
 
-  it("reports real fallback roots without creating them or moving existing chats on save", () => {
+  it("uses one working directory, measures it, and migrates everything after confirmation", () => {
     const dataDir = path.join(home, ".nootion", "accounts", "one");
     const ws = currentWorkspaceConfig(home, dataDir);
     expect(ws.defaultDir).toBeNull();
-    expect(ws.cloneRoot).toBe(path.join(dataDir, "repos"));
+    expect(ws.cloneRoot).toBe(path.join(home, "GitHub"));
     expect(currentWorkspaceConfig(home).cloneRoot).toBe(path.join(home, "GitHub"));
-    expect(fs.existsSync(ws.chatRoot!)).toBe(false);
-    const cfg = { dataDir, repoDir: home, explicitWorkDir: () => explicitSpaceProject(home, "s", dataDir) };
+    const leftover = path.join(dataDir, "repos", "Nootion");
+    fs.mkdirSync(leftover, { recursive: true });
+    fs.writeFileSync(path.join(leftover, "note"), "original");
+    const cfg = { home, dataDir, repoDir: home, explicitWorkDir: () => explicitSpaceProject(home, "s", dataDir) };
     const chat = { id: "a", spaceId: "s", projectId: null };
-    const old = chatDirectory(cfg, chat);
-    expect(path.dirname(old)).toBe(ws.chatRoot);
-    fs.writeFileSync(path.join(old, "note"), "original");
     const next = path.join(home, "next");
-    expect(setWorkDir({ home, dataDir, target: "default", rawPath: next, createIfMissing: true }).ok).toBe(true);
+    const blocked = setWorkDir({ home, dataDir, rawPath: next, createIfMissing: true });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.code).toBe("confirm_migrate");
+    expect(setWorkDir({ home, dataDir, rawPath: next, createIfMissing: true, confirmMigrate: true }).ok).toBe(true);
     expect(chatDirectory(cfg, chat)).toBe(next);
-    expect(fs.existsSync(path.join(next, "note"))).toBe(false);
-    expect(fs.readFileSync(path.join(old, "note"), "utf8")).toBe("original");
+    expect(fs.readFileSync(path.join(next, "Nootion", "note"), "utf8")).toBe("original");
+    expect(fs.existsSync(leftover)).toBe(false);
   });
 
-  it("auto-creates and reuses persistent isolated working directories for space-level chats with no project/repo/explicit dir and supports real file read/write", () => {
+  it("shares one working directory across chats and still honours an explicit directory", () => {
     const dataDir = path.join(home, ".nootion");
     const cfg = {
+      home,
       repoDir: path.join(home, "fallback-repo"),
       dataDir,
       explicitWorkDir: () => null,
@@ -993,21 +996,16 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     const dirA2 = chatDirectory(cfg, { id: "chat-space-a", spaceId: "space-1", projectId: null }, null);
     const dirB = chatDirectory(cfg, { id: "chat-space-b", spaceId: "space-1", projectId: null }, null);
 
-    // Deterministic reuse for same chat, strict isolation between different space-level chats
     expect(dirA1).toBe(dirA2);
-    expect(dirA1).not.toBe(dirB);
-    expect(dirA1).not.toBe(cfg.repoDir);
-    expect(dirA1).toContain(path.join(dataDir, "chat-workspaces"));
+    expect(dirA1).toBe(dirB);
+    expect(dirA1).toBe(path.join(home, "GitHub"));
 
-    // Verify real file write, read, and isolation across turns
     const noteFile = path.join(dirA1, "notes.txt");
     fs.writeFileSync(noteFile, "turn-1-data\n", "utf8");
     expect(fs.readFileSync(path.join(dirA2, "notes.txt"), "utf8")).toBe("turn-1-data\n");
     fs.appendFileSync(path.join(dirA2, "notes.txt"), "turn-2-data\n", "utf8");
     expect(fs.readFileSync(noteFile, "utf8")).toBe("turn-1-data\nturn-2-data\n");
-    expect(fs.existsSync(path.join(dirB, "notes.txt"))).toBe(false);
 
-    // When an explicit working directory IS configured, space-level chat respects it
     const explicitDir = path.join(home, "explicit-space-dir");
     fs.mkdirSync(explicitDir, { recursive: true });
     const usedExplicit = chatDirectory(

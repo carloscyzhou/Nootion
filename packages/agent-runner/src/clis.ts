@@ -740,6 +740,7 @@ export function isolatedCliSpawnEnv(
   } catch {
     // Best-effort setup; CLI can still run.
   }
+  Object.assign(env, sharedPackageStoreEnv(realHome, env));
   if (!HOME_ISOLATED_KINDS.has(kind)) return env;
   try {
     const realSsh = path.join(realHome, ".ssh");
@@ -760,7 +761,21 @@ export function isolatedCliSpawnEnv(
     ...(!env.GH_CONFIG_DIR && fs.existsSync(ghConfig) ? { GH_CONFIG_DIR: ghConfig } : {}),
   };
   if (kind === "antigravity") ensureIsolatedMacKeychain(cliDir, nextEnv);
+  Object.assign(nextEnv, sharedPackageStoreEnv(realHome, nextEnv));
   return nextEnv;
+}
+
+/** Points pnpm/npm at the machine package store so isolated CLI homes do not download a second copy. */
+export function sharedPackageStoreEnv(realHome: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const store =
+    env.npm_config_store_dir?.trim() ||
+    (process.platform === "darwin" ? path.join(realHome, "Library", "pnpm", "store") : path.join(realHome, ".local", "share", "pnpm", "store"));
+  const cache = env.npm_config_cache?.trim() || path.join(realHome, ".npm");
+  return {
+    npm_config_store_dir: store,
+    npm_config_cache: cache,
+    PNPM_HOME: process.platform === "darwin" ? path.join(realHome, "Library", "pnpm") : path.join(realHome, ".local", "share", "pnpm"),
+  };
 }
 
 /** Prepends `--no-server` for isolated Antigravity accounts so they never attach to the global shared `agy server`. */

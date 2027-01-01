@@ -532,7 +532,7 @@ export function RunnerControlSection({
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
-        const workdirSummary = ws?.defaultDir || ws?.chatRoot || t("agents.runner.workdirMissing");
+        const workdirSummary = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot || t("agents.runner.workdirMissing");
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
         const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
@@ -1527,19 +1527,21 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-/** Web-managed working directory specification, validation, and creation modal (zero terminal command copying). */
+const formatWorkDirBytes = (bytes: number): string =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+
+/** Web-managed single working directory: measure first, then migrate everything after confirmation. */
 export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; onClose: () => void }) {
-  const [target, setTarget] = useState<"default" | "repos">("default");
   const ws: RunnerWorkspaceConfig | null | undefined = runner.workspaceConfig;
-  const configured = target === "repos" ? ws?.reposDir : ws?.defaultDir;
-  const current = configured || (target === "repos" ? ws?.cloneRoot : ws?.chatRoot);
-  const [dirPath, setDirPath] = useState(ws?.defaultDir ?? "");
+  const current = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot;
+  const [dirPath, setDirPath] = useState(ws?.defaultDir ?? current ?? "");
   const [createIfMissing, setCreateIfMissing] = useState(true);
   const [commandId, setCommandId] = useState<string | null>(null);
+  const [pendingBytes, setPendingBytes] = useState<number | null>(null);
 
   useEffect(() => {
-    setDirPath(target === "repos" ? (ws?.reposDir ?? "") : (ws?.defaultDir ?? ""));
-  }, [target, ws?.defaultDir, ws?.reposDir]);
+    setDirPath(ws?.defaultDir ?? current ?? "");
+  }, [ws?.defaultDir, current]);
 
   const send = useMutation({
     mutationFn: (input: RunnerCommandCreateInput) =>
@@ -1562,63 +1564,48 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
 
   const cmd = cmdQuery.data?.command ?? null;
   const running = Boolean(cmd && (cmd.status === "pending" || cmd.status === "running"));
+  const confirmNeeded = cmd?.result && typeof cmd.result === "object" && (cmd.result as { code?: string }).code === "confirm_migrate";
+  const measuredBytes =
+    pendingBytes ??
+    (typeof (cmd?.result as { bytes?: unknown } | null)?.bytes === "number" ? ((cmd?.result as { bytes: number }).bytes) : null) ??
+    ws?.sizeBytes ??
+    null;
+
+  useEffect(() => {
+    if (confirmNeeded && typeof (cmd?.result as { bytes?: unknown }).bytes === "number") {
+      setPendingBytes((cmd?.result as { bytes: number }).bytes);
+    }
+    if (cmd?.status === "succeeded" && !confirmNeeded) setPendingBytes(null);
+  }, [cmd, confirmNeeded]);
 
   return (
     <Modal title={t("agents.runner.workdirTitle")} onClose={onClose}>
       <div className="flex min-h-0 flex-1 flex-col gap-4" data-workdir-modal>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-1 -m-1">
-          <Segments
-            label={t("agents.runner.workdir")}
-            options={[
-              { value: "default" as const, label: t("agents.runner.workdirDefault") },
-              { value: "repos" as const, label: t("agents.runner.workdirRepos") },
-            ]}
-            value={target}
-            onChange={setTarget}
-          />
-
           <div className="flex h-14 min-w-0 items-center justify-between gap-2 text-xs">
             <span className="min-w-0 flex-1 select-text overflow-y-auto font-mono text-ink [overflow-wrap:anywhere] max-h-14" title={current ?? undefined}>
               {current || t("agents.runner.workdirMissing")}
             </span>
-            {configured && (
-              <Badge
-                variant={
-                  (target === "repos" ? ws?.reposDirExists && ws?.reposDirWritable : ws?.defaultDirExists && ws?.defaultDirWritable)
-                    ? "good"
-                    : "warn"
-                }
-              >
-                {t(
-                  (target === "repos" ? ws?.reposDirExists && ws?.reposDirWritable : ws?.defaultDirExists && ws?.defaultDirWritable)
-                    ? "agents.runner.workdirValid"
-                    : "agents.runner.workdirInvalid",
-                )}
+            {(ws?.defaultDir || current) && (
+              <Badge variant={ws?.defaultDirExists && ws?.defaultDirWritable ? "good" : "warn"}>
+                {t(ws?.defaultDirExists && ws?.defaultDirWritable ? "agents.runner.workdirValid" : "agents.runner.workdirInvalid")}
               </Badge>
             )}
           </div>
 
-          {Boolean(ws?.accountRoots?.length) && (
-            <ul className="max-h-36 min-w-0 divide-y divide-line overflow-y-auto">
-              {ws?.accountRoots?.map(({ account, chat, repos }) => (
-                <li key={account} className="flex h-12 min-w-0 flex-col justify-center gap-1 text-xs">
-                  <span className="truncate font-medium text-ink" title={account}>{account}</span>
-                  <span className="select-text overflow-x-auto whitespace-nowrap font-mono text-dim" dir="ltr">
-                    {target === "repos" ? repos : chat}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-          <p className="text-pretty text-xs text-dim">
-            {t(target === "repos" ? "agents.runner.cloneHint" : "agents.runner.chatHint")}
-          </p>
+          <div className="flex h-8 items-center text-xs text-dim" data-workdir-size>
+            <span className="tabular-nums">{t("agents.runner.workdirSize", { size: measuredBytes == null ? "—" : formatWorkDirBytes(measuredBytes) })}</span>
+          </div>
+
           <label className="block space-y-1.5">
             <span className="block text-xs font-medium text-dim">{t("agents.runner.workdirPath")}</span>
             <input
               value={dirPath}
-              placeholder={current ?? "~/Nootion"}
-              onChange={(e) => setDirPath(e.target.value)}
+              placeholder={current ?? "~/GitHub"}
+              onChange={(e) => {
+                setDirPath(e.target.value);
+                setPendingBytes(null);
+              }}
               className={`${inputClass} font-mono text-xs`}
               data-workdir-path-input
             />
@@ -1639,7 +1626,11 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
               ) : (
                 <AlertCircle size={14} className="shrink-0 text-bad" />
               )}
-              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-ink">{cmd.error || cmd.progress}</span>
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-ink">
+                {confirmNeeded
+                  ? t("agents.runner.workdirConfirm", { size: formatWorkDirBytes(measuredBytes ?? 0) })
+                  : cmd.error || cmd.progress}
+              </span>
             </div>
           )}
 
@@ -1652,19 +1643,29 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
           </Button>
           <Button
             variant="plain"
-            disabled={!dirPath.trim() || send.isPending || running}
-            onClick={() => send.mutate({ type: "workdir_inspect", path: dirPath.trim() })}
+            disabled={send.isPending || running}
+            onClick={() => send.mutate({ type: "workdir_inspect" })}
             data-workdir-validate-btn
           >
-            {t("agents.runner.workdirValidate")}
+            {t("agents.runner.workdirMeasure")}
           </Button>
-          <Button
-            disabled={!dirPath.trim() || send.isPending || running}
-            onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target, createIfMissing })}
-            data-workdir-save-btn
-          >
-            {t("agents.runner.workdirSave")}
-          </Button>
+          {confirmNeeded || pendingBytes != null ? (
+            <Button
+              disabled={!dirPath.trim() || send.isPending || running}
+              onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target: "default", createIfMissing, confirmMigrate: true })}
+              data-workdir-confirm-btn
+            >
+              {t("agents.runner.workdirMigrate")}
+            </Button>
+          ) : (
+            <Button
+              disabled={!dirPath.trim() || send.isPending || running}
+              onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target: "default", createIfMissing })}
+              data-workdir-save-btn
+            >
+              {t("agents.runner.workdirSave")}
+            </Button>
+          )}
         </div>
       </div>
     </Modal>

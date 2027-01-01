@@ -1535,7 +1535,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List runner accounts",
       description:
-        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Never includes keys, tokens, passwords, or local paths. API-key and gateway accounts have no ChatGPT or Claude subscription windows. Login, API-key and gateway login, workdir, runner update receipts, pause, delete, and quota floors stay with the person in Accounts & Quota.",
+        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Never includes keys, tokens, passwords, or local paths. API-key and gateway accounts have no ChatGPT or Claude subscription windows. Login, API-key and gateway login, the single working directory and its measured migration, runner update receipts, pause, delete, and quota floors stay with the person in Accounts & Quota.",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },

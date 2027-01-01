@@ -389,6 +389,7 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
 
     expect(spawnEnv.HOME).toBe(acct.cliConfigDir);
     expect(spawnEnv.GIT_CONFIG_GLOBAL).toBe(path.join(home, ".gitconfig"));
+    expect(spawnEnv.npm_config_store_dir).toBe(path.join(home, process.platform === "darwin" ? "Library/pnpm/store" : ".local/share/pnpm/store"));
     expect(antigravityIsolationArgs(["usage", "--json"], spawnEnv)).toEqual(["--no-server", "usage", "--json"]);
     expect(antigravityIsolationArgs(["--no-server", "login"], spawnEnv)).toEqual(["--no-server", "login"]);
 

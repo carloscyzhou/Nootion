@@ -41,7 +41,7 @@ import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type Vers
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
-import { chatWorkspaceRoot, currentWorkspaceConfig, defaultCloneRoot, explicitSpaceProject, inspectWorkDir, savedReposDir, setWorkDir } from "./projects.js";
+import { currentWorkDir, currentWorkspaceConfig, inspectWorkDir, mergeScatteredWorkDirs, setWorkDir } from "./projects.js";
 import { readRemoteFile } from "./remote-file.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
@@ -412,8 +412,8 @@ export class PersonalRunnerControl {
       .slice(0, 100)
       .map((a) => ({
         account: a.accountId.slice(0, 120),
-        chat: (explicitSpaceProject(home, "", a.dataDir, path.join(home, ".nootion")) ?? chatWorkspaceRoot(home, a.dataDir)).slice(0, 500),
-        repos: (savedReposDir(home, a.dataDir) ?? defaultCloneRoot(home, a.dataDir)).slice(0, 500),
+        chat: currentWorkDir(home, a.dataDir).slice(0, 500),
+        repos: currentWorkDir(home, a.dataDir).slice(0, 500),
       }));
     const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {
       machine: this.opts.config.machine || os.hostname(),
@@ -436,6 +436,11 @@ export class PersonalRunnerControl {
 
   async start(): Promise<void> {
     this.stopped = false;
+    try {
+      mergeScatteredWorkDirs(this.opts.home, this.opts.dataDir);
+    } catch (err) {
+      this.log(`Working directory merge skipped: ${err instanceof Error ? err.message : String(err)}`);
+    }
     const tools = await this.refreshCliTools(true).catch(() => [] as RunnerCliToolInfo[]);
     const initial = await this.sendHeartbeat(tools).catch(() => [] as RunnerCommandInfo[]);
     for (const cmd of initial) void this.dispatchCommand(cmd);
@@ -654,15 +659,16 @@ export class PersonalRunnerControl {
       const requestedPath = typeof payload.path === "string" && payload.path.trim() ? payload.path.trim() : null;
       const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
       const inspection = requestedPath ? inspectWorkDir(requestedPath, this.opts.home, this.opts.dataDir) : null;
+      const sizeBytes = workspaceConfig.sizeBytes ?? 0;
       await this.updateCommand(cmd.id, {
         status: "succeeded",
         progress: inspection
           ? inspection.ok
             ? `Directory verified: ${inspection.resolvedPath}`
             : inspection.error ?? "Directory check completed"
-          : "Workspace directories inspected",
+          : `Working directory is ${sizeBytes} bytes`,
         workspaceConfig,
-        result: { inspection, workspaceConfig },
+        result: { inspection, workspaceConfig, sizeBytes },
       });
       return;
     }
@@ -671,28 +677,35 @@ export class PersonalRunnerControl {
       const rawPath = String(payload.path ?? "");
       const target = payload.target === "repos" ? "repos" : "default";
       const createIfMissing = Boolean(payload.createIfMissing);
-      await this.updateCommand(cmd.id, { status: "running", progress: "Validating working directory..." });
+      const confirmMigrate = Boolean(payload.confirmMigrate);
+      await this.updateCommand(cmd.id, { status: "running", progress: "Measuring working directory..." });
       const res = setWorkDir({
         rawPath,
         target,
         home: this.opts.home,
         dataDir: this.opts.dataDir,
         createIfMissing,
+        confirmMigrate,
       });
       if (!res.ok) {
         await this.updateCommand(cmd.id, {
-          status: "failed",
+          status: res.code === "confirm_migrate" ? "succeeded" : "failed",
           workspaceConfig: res.workspaceConfig,
-          result: { code: res.code, target, workspaceConfig: res.workspaceConfig },
-          error: res.error,
+          result: { code: res.code, target, bytes: res.bytes, workspaceConfig: res.workspaceConfig },
+          progress: res.code === "confirm_migrate" ? `Current working directory is ${res.bytes ?? 0} bytes` : undefined,
+          error: res.code === "confirm_migrate" ? undefined : res.error,
         });
         return;
       }
       await this.updateCommand(cmd.id, {
         status: "succeeded",
-        progress: res.created ? `Created and saved directory: ${res.resolvedPath}` : `Saved directory: ${res.resolvedPath}`,
+        progress: res.migrated
+          ? `Migrated ${res.bytes} bytes to ${res.resolvedPath}`
+          : res.created
+            ? `Created and saved directory: ${res.resolvedPath}`
+            : `Saved directory: ${res.resolvedPath}`,
         workspaceConfig: res.workspaceConfig,
-        result: { resolvedPath: res.resolvedPath, created: res.created, target, workspaceConfig: res.workspaceConfig },
+        result: { resolvedPath: res.resolvedPath, created: res.created, migrated: res.migrated, bytes: res.bytes, target, workspaceConfig: res.workspaceConfig },
       });
       return;
     }

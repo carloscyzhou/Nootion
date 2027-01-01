@@ -158,6 +158,7 @@ export const runnerWorkspaceConfigSchema = z.object({
   defaultDirIsGit: z.boolean().default(false),
   reposDirExists: z.boolean().default(false),
   reposDirWritable: z.boolean().default(false),
+  sizeBytes: z.number().nonnegative().optional(),
   checkedAt: isoDateOpt.transform((v) => v ?? null),
 });
 export type RunnerWorkspaceConfig = z.infer<typeof runnerWorkspaceConfigSchema>;
@@ -308,8 +309,9 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("workdir_set"),
     path: safeWorkdirPath,
-    target: z.enum(["default", "repos"]).default("default"),
+    target: z.enum(["default", "repos"]).optional().default("default"),
     createIfMissing: z.boolean().optional(),
+    confirmMigrate: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("account_login_start"),
