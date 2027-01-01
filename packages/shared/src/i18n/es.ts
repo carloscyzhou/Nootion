@@ -2422,6 +2422,7 @@ export const es: Catalogue = {
   "sidebar.edgeClose": "Cerrar: clic o {keys}",
   "sidebar.edgeDock": "Mantener abierta: clic",
   "sidebar.edgeResize": "Redimensionar: arrastrar",
+  "sidebar.more": "Más",
   "sidebar.label": "Barra lateral",
   "sidebar.open": "Abrir el menú",
   "sidebar.resize": "Redimensionar la barra lateral",

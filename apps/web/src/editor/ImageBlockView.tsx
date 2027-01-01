@@ -32,6 +32,7 @@ import { copyImage, openImageViewer } from "./imageViewer";
 import { tell } from "../lib/confirm";
 import { ImageCropDialog } from "./ImageCropDialog";
 import { cropStyles, parseAlign, parseCrop, parseWidth, resizedWidth, roundCrop, widthAfterCrop, type Crop, type ImageAlign } from "./imageGeometry";
+import { clearSelectionOverImage } from "./imageSelection";
 
 const ALIGN_ICONS: Record<ImageAlign, ReactNode> = {
   left: <AlignLeft size={16} />,
@@ -197,12 +198,10 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
           onMouseDown={(e) => touch && e.preventDefault()}
           onClick={() => {
             const pos = getPos();
-            // Clicking the image picks it alone: a text selection made over it goes away, in the browser and in the
-            // editor, so the words under (or around) the image stay unselected.
-            const picked = window.getSelection();
-            if (picked && !picked.isCollapsed && (frame.current?.contains(picked.anchorNode) || frame.current?.contains(picked.focusNode))) {
-              picked.removeAllRanges();
-            }
+            // Clicking the image picks it alone: any text selection touching the page goes away, in the browser
+            // and in the editor, so the words under, around or beyond the image stay unselected — even when the
+            // selection reaches from one side of the image to the other and neither end is inside the frame.
+            clearSelectionOverImage(window.getSelection(), editor.view.dom, frame.current);
             const sel = editor.state.selection;
             const overImage =
               editable && typeof pos === "number" && !(sel instanceof NodeSelection) && !sel.empty && sel.from < pos + (editor.state.doc.nodeAt(pos)?.nodeSize ?? 0) && sel.to > pos;

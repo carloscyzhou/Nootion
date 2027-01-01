@@ -2425,6 +2425,7 @@ export const fr: Messages = {
   "sidebar.edgeClose": "Fermer : clic ou {keys}",
   "sidebar.edgeDock": "Garder ouverte : clic",
   "sidebar.edgeResize": "Redimensionner : glisser",
+  "sidebar.more": "Plus",
   "sidebar.label": "Barre latérale",
   "sidebar.open": "Ouvrir le menu",
   "sidebar.resize": "Redimensionner la barre latérale",

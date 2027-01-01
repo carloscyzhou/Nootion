@@ -2040,6 +2040,7 @@ export const zh: Catalogue = {
   "sidebar.edgeClose": "关闭：点击或 {keys}",
   "sidebar.edgeDock": "保持打开：点击",
   "sidebar.edgeResize": "调整宽度：拖动",
+  "sidebar.more": "更多",
   "sidebar.label": "侧边栏",
   "sidebar.open": "打开菜单",
   "sidebar.resize": "调整侧边栏宽度",

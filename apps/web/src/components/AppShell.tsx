@@ -37,6 +37,7 @@ import {
   FolderPlus,
   ArrowLeftRight,
   Bot,
+  MoreHorizontal,
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { listenForPhonePush, switchServerAction } from "../lib/nativeApp";
@@ -80,6 +81,9 @@ import {
   useCaptureShortcut,
 } from "./QuickCapture";
 import { MobileBar, SidebarLayout } from "./SidebarLayout";
+import { MoreMenu } from "./MoreMenu";
+import { foldedSpaces, keepSpaceFolded, visibleWorkspaces } from "../lib/spaces";
+import { sidebarMoreEntries, workspaceMoreEntries } from "../lib/sidebar";
 import { HalfLayout, useSplitMessages } from "./SplitView";
 import { ThemeSwitch } from "./ThemeSwitch";
 import { IN_SPLIT } from "../lib/split";
@@ -205,7 +209,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </button>
       {!guest && <button
         onClick={() => setCapturing(true)}
-        className="mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
+        className="mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60 md:hidden"
         data-quick-capture-button
       >
         <Inbox size={16} className="shrink-0" /> <span className="truncate">{t("inbox.capture")}</span>
@@ -217,7 +221,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       </button>}
       {dailyNotes && <button
         onClick={() => void openDailyNote()}
-        className="mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
+        className="mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60 md:hidden"
         data-daily-note-button
       >
         <CalendarDays size={16} className="shrink-0" /> <span className="truncate">{t("journal.today")}</span>
@@ -236,10 +240,36 @@ export function AppShell({ children }: { children: ReactNode }) {
       >
         {guest ? <Share2 size={16} className="shrink-0" /> : <Home size={16} className="shrink-0" />} <span className="truncate">{guest ? t("sidebar.shared") : t("home.title")}</span>
       </NavLink>
+      {/* Wide screens: the sidebar's middle is the page tree, so what is not a daily driver (a quick note,
+          today's note, notifications, tasks, all pages, the graph) waits behind this button, whose pop-up
+          opens to the right. Search, the home page and Agent stay in plain sight; phones keep every entry. */}
+      <MoreMenu
+        label={t("sidebar.more")}
+        placement="right"
+        className="mx-2 mb-1 hidden min-w-0 md:block"
+        buttonClass="flex w-full min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm text-neutral-600 hover:bg-neutral-200/50 dark:text-neutral-400 dark:hover:bg-neutral-800/60"
+        items={sidebarMoreEntries({ guest, dailyNotes, due }).map((entry) => ({
+          key: entry.key,
+          label: entry.label,
+          to: entry.to,
+          badge: entry.badge,
+          icon:
+            entry.key === "capture" ? <Inbox size={16} className="shrink-0" /> :
+            entry.key === "daily" ? <CalendarDays size={16} className="shrink-0" /> :
+            entry.key === "reminders" ? <Bell size={16} className="shrink-0" /> :
+            entry.key === "tasks" ? <ListChecks size={16} className="shrink-0" /> :
+            entry.key === "pages" ? <Library size={16} className="shrink-0" /> :
+            <Waypoints size={16} className="shrink-0" />,
+          onClick:
+            entry.key === "capture" ? () => setCapturing(true) :
+            entry.key === "daily" ? () => void openDailyNote() :
+            undefined,
+        }))}
+      />
       <NavLink
         to="/reminders"
         className={({ isActive }) =>
-          `mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
+          `mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 md:hidden ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
         }
       >
         <Bell size={16} className="shrink-0" /> <span className="truncate">{t("reminders.title")}</span>
@@ -254,17 +284,17 @@ export function AppShell({ children }: { children: ReactNode }) {
       </NavLink>
       {!guest && (
         [
-          ["/tasks", <ListChecks size={16} className="shrink-0" key="i" />, t("tasks.title")],
-          ["/agents", <Bot size={16} className="shrink-0" key="i" />, t("agents.title")],
-          ["/pages", <Library size={16} className="shrink-0" key="i" />, t("library.title")],
-          ["/graph", <Waypoints size={16} className="shrink-0" key="i" />, t("graph.title")],
+          ["/tasks", <ListChecks size={16} className="shrink-0" key="i" />, t("tasks.title"), "md:hidden"],
+          ["/agents", <Bot size={16} className="shrink-0" key="i" />, t("agents.title"), ""],
+          ["/pages", <Library size={16} className="shrink-0" key="i" />, t("library.title"), "md:hidden"],
+          ["/graph", <Waypoints size={16} className="shrink-0" key="i" />, t("graph.title"), "md:hidden"],
         ] as const
-      ).map(([to, icon, label]) => (
+      ).map(([to, icon, label, cls]) => (
         <NavLink
           key={to}
           to={to}
           className={({ isActive }) =>
-            `mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
+            `mx-2 mb-1 flex min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-sm hover:bg-neutral-200/50 dark:hover:bg-neutral-800/60 ${cls} ${isActive ? "bg-neutral-200/70 font-medium text-neutral-900 dark:bg-neutral-800 dark:text-neutral-100" : "text-neutral-600 dark:text-neutral-400"}`
           }
         >
           {icon} <span className="truncate">{label}</span>
@@ -272,7 +302,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       ))}
       <nav className="flex-1 space-y-5 px-2 py-2 md:overflow-y-auto">
         <FavoritesSection />
-        {workspaces.data?.filter((ws) => !ws.archivedByMe).map((ws) => (
+        {visibleWorkspaces(workspaces.data).map((ws) => (
           <WorkspaceSection key={ws.id} workspace={ws} />
         ))}
         <SharedSection />
@@ -439,20 +469,6 @@ function SectionHeader({
   );
 }
 
-/** Space sections folded away, across reloads. */
-const SPACES_FOLDED = "nootion.foldedSpaces";
-const foldedSpaces = (): string[] => {
-  try {
-    return JSON.parse(localStorage.getItem(SPACES_FOLDED) ?? "[]") as string[];
-  } catch {
-    return [];
-  }
-};
-const keepSpaceFolded = (id: string, folded: boolean) => {
-  const ids = foldedSpaces().filter((x) => x !== id);
-  localStorage.setItem(SPACES_FOLDED, JSON.stringify(folded ? [...ids, id] : ids));
-};
-
 function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
   const pages = useWorkspacePages(workspace.id);
   const navigate = useNavigate();
@@ -550,38 +566,31 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
         collapsed={folded}
         onToggle={toggleFolded}
       >
-        {workspace.kind === "shared" && (
-          <Link
-            to={`/workspace/${workspace.id}`}
-            className={iconBtn}
-            title={t("workspace.settings")}
-          >
-            <Settings size={13} />
-          </Link>
-        )}
-        {workspace.kind === "shared" && (
-          <button onClick={() => void archiveSpace()} className={iconBtn} title={t("workspace.archive")} aria-label={t("workspace.archive")} data-space-archive={workspace.id}>
-            <Archive size={13} />
-          </button>
-        )}
-        <a
-          href={`/api/workspaces/${workspace.id}/export`}
-          download
-          className={iconBtn}
-          title={t("workspace.export")}
-        >
-          <Download size={13} />
-        </a>
-        {canEdit && (
-          <button onClick={() => setImporting(true)} className={iconBtn} title={t("fileImport.menu")} aria-label={t("fileImport.menu")} data-space-import>
-            <FileUp size={13} />
-          </button>
-        )}
-        {canEdit && (
-          <button onClick={() => void addFolder()} className={iconBtn} title={t("tree.newFolder")} aria-label={t("tree.newFolder")} data-new-folder>
-            <FolderPlus size={13} />
-          </button>
-        )}
+        {/* The row's low-frequency actions (settings, archive, export, import, a new folder) wait behind ⋯;
+            creating a page — the everyday one — stays on the row. */}
+        <MoreMenu
+          label={t("sidebar.more")}
+          placement="below"
+          icon={<MoreHorizontal size={13} />}
+          buttonClass={iconBtn}
+          items={workspaceMoreEntries({ shared: workspace.kind === "shared", canEdit, id: workspace.id }).map((entry) => ({
+            key: entry.key,
+            label: entry.label,
+            href: entry.href,
+            icon:
+              entry.key === "settings" ? <Settings size={13} /> :
+              entry.key === "archive" ? <Archive size={13} /> :
+              entry.key === "export" ? <Download size={13} /> :
+              entry.key === "import" ? <FileUp size={13} /> :
+              <FolderPlus size={13} />,
+            onClick:
+              entry.key === "settings" ? () => navigate(`/workspace/${workspace.id}`) :
+              entry.key === "archive" ? () => void archiveSpace() :
+              entry.key === "import" ? () => setImporting(true) :
+              entry.key === "folder" ? () => void addFolder() :
+              undefined,
+          }))}
+        />
         {canEdit && (
           <button onClick={addPage} className={iconBtn} title={t("page.new")}>
             <Plus size={14} />

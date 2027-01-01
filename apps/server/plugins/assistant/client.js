@@ -26,6 +26,9 @@ const TEXTS = {
     insertBelow: "Insert below",
     insert: "Insert",
     retry: "Try again",
+    editMessage: "Edit",
+    resend: "Save & ask again",
+    cancel: "Cancel",
     discard: "Discard",
     close: "Close",
     stopped: "Stopped.",
@@ -152,6 +155,9 @@ createSubpage: "Save as subpage",
     insertBelow: "Insérer en dessous",
     insert: "Insérer",
     retry: "Réessayer",
+    editMessage: "Modifier",
+    resend: "Relancer la question",
+    cancel: "Annuler",
     discard: "Ignorer",
     close: "Fermer",
     stopped: "Arrêté.",
@@ -278,6 +284,9 @@ createSubpage: "Enregistrer en sous-page",
     insertBelow: "Darunter einfügen",
     insert: "Einfügen",
     retry: "Erneut versuchen",
+    editMessage: "Bearbeiten",
+    resend: "Speichern & neu fragen",
+    cancel: "Abbrechen",
     discard: "Verwerfen",
     close: "Schließen",
     stopped: "Gestoppt.",
@@ -404,6 +413,9 @@ createSubpage: "Als Unterseite speichern",
     insertBelow: "Insertar debajo",
     insert: "Insertar",
     retry: "Reintentar",
+    editMessage: "Editar",
+    resend: "Guardar y volver a preguntar",
+    cancel: "Cancelar",
     discard: "Descartar",
     close: "Cerrar",
     stopped: "Detenido.",
@@ -530,6 +542,9 @@ createSubpage: "Guardar como subpágina",
     insertBelow: "Inserisci sotto",
     insert: "Inserisci",
     retry: "Riprova",
+    editMessage: "Modifica",
+    resend: "Salva e chiedi di nuovo",
+    cancel: "Annulla",
     discard: "Scarta",
     close: "Chiudi",
     stopped: "Interrotto.",
@@ -656,6 +671,9 @@ createSubpage: "Salva come sottopagina",
     insertBelow: "插入到下方",
     insert: "插入",
     retry: "重试",
+    editMessage: "编辑",
+    resend: "保存并重问",
+    cancel: "取消",
     discard: "放弃",
     close: "关闭",
     stopped: "已停止。",
@@ -897,6 +915,14 @@ const CSS = `
 .dark .ai-suggestion-icon { color: #c4c4c4; }
 .ai-spark { display: inline-flex; }
 .ai-msg-user { align-self: flex-end; max-width: 85%; background: rgba(128,128,128,.12); border-radius: 12px; padding: 6px 11px; white-space: pre-wrap; word-break: break-word; }
+.ai-msg-edit { display: none; vertical-align: -2px; margin-left: 6px; border: 0; background: transparent; color: #737373; cursor: pointer; padding: 1px; border-radius: 4px; }
+.ai-msg-user:hover .ai-msg-edit, .ai-msg-edit:focus-visible { display: inline-flex; }
+@media (hover: none) { .ai-msg-user .ai-msg-edit { display: inline-flex; } }
+.ai-msg-edit:hover { color: #2383e2; }
+.ai-msg-edit-box { display: flex; flex-direction: column; gap: 6px; min-width: min(320px, 62vw); }
+.ai-msg-edit-box textarea { min-width: 0; white-space: pre-wrap; }
+.ai-msg-edit-actions { display: flex; justify-content: flex-end; gap: 6px; }
+.ai-retry-box { align-items: center; }
 .ai-pics { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .ai-pic { position: relative; display: inline-flex; }
 .ai-pic img { display: block; height: 56px; max-width: 120px; object-fit: cover; border-radius: 6px; border: 1px solid rgba(128,128,128,.3); }
@@ -2245,6 +2271,9 @@ export async function activate(nootion) {
     const messages = chat.messages;
     const [draft, setDraft] = React.useState(() => draftOf(ctx.pageId));
     const [copied, setCopied] = React.useState(-1);
+    // A message already sent, being edited and asked again; or a failed answer, retried with another model.
+    const [editing, setEditing] = React.useState(null); // { index, text }
+    const [retrying, setRetrying] = React.useState(-1); // the failed answer's index
     // Choosing the language to translate the quote into.
     const [picking, setPicking] = React.useState(false);
     const [menu, setMenu] = React.useState(null); // "history" | "pages"
@@ -2390,6 +2419,39 @@ export async function activate(nootion) {
           patchMessage(chatId, index, { ...keep, error: e instanceof Error ? e.message : String(e) });
         }
       }
+    };
+    /**
+     * Asks message i again, with new words if given: everything said after it goes away. Used both for editing a
+     * message already sent and for asking a failed answer again (with the model chosen now — the chip beside the
+     * retry counts as "change the model and try again").
+     */
+    const rerun = async (i, content, images) => {
+      const q = String(content ?? "").trim();
+      if (!q || live.running) return;
+      const m = messages[i] ?? {};
+      const imgs = Array.isArray(images) ? images : (Array.isArray(m.images) ? m.images : []);
+      const qText = q;
+      const history = [...historyOf(messages.slice(0, i)), { role: "user", content: q, images: imgs }];
+      setEditing(null);
+      setRetrying(-1);
+      setLive({ chat: { ...live.chat, messages: messages.slice(0, i) } });
+      await answerInto(
+        qText,
+        { page: m.page, ...(m.quote ? { quote: m.quote } : {}), ...(imgs.length ? { images: imgs } : {}) },
+        {
+          pageId: ctx.pageId,
+          title: ctx.title(),
+          text: pageText().slice(0, MAX_PAGE),
+          content: ctx.content(),
+          selection: m.quote ?? null,
+          where: ctx.where ? ctx.where() : "",
+          refs: refs.map((r) => r.id),
+          timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+          model: chosenModel(),
+          language: replyLanguage() || undefined,
+          messages: withImages(history),
+        },
+      );
     };
     /** Puts an answer's <page-edit> in place of the page, for review. */
     const applyEdit = async (edit, chatId, index, before) => {
@@ -2727,7 +2789,58 @@ export async function activate(nootion) {
                   ),
                 m.images?.length > 0 &&
                   h("div", { className: "ai-pics" }, m.images.map((src, k) => h("span", { key: k, className: "ai-pic" }, h("img", { src, alt: "" })))),
-                m.content,
+                editing?.index === i
+                  ? h(
+                      "div",
+                      { className: "ai-msg-edit-box" },
+                      h("textarea", {
+                        className: "ai-input",
+                        value: editing.text,
+                        rows: 3,
+                        autoFocus: true,
+                        "aria-label": T.editMessage,
+                        "data-msg-edit-input": i,
+                        onChange: (e) => setEditing({ index: i, text: e.target.value }),
+                        onKeyDown: (e) => {
+                          if (e.key === "Escape") (e.stopPropagation(), setEditing(null));
+                          else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void rerun(i, editing.text, m.images);
+                        },
+                      }),
+                      h(
+                        "div",
+                        { className: "ai-msg-edit-actions" },
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "ai-btn ai-primary",
+                            disabled: !editing.text.trim() || live.running,
+                            "data-msg-resend": i,
+                            onClick: () => void rerun(i, editing.text, m.images),
+                          },
+                          T.resend,
+                        ),
+                        h("button", { type: "button", className: "ai-btn", onClick: () => setEditing(null) }, T.cancel),
+                      ),
+                    )
+                  : h(
+                      React.Fragment,
+                      null,
+                      m.content,
+                      !live.running &&
+                        h(
+                          "button",
+                          {
+                            type: "button",
+                            className: "ai-msg-edit",
+                            title: T.editMessage,
+                            "aria-label": T.editMessage,
+                            "data-msg-edit": i,
+                            onClick: () => setEditing({ index: i, text: m.content }),
+                          },
+                          icon("pencil", 14),
+                        ),
+                    ),
               )
             : h(
                 "div",
@@ -2888,6 +3001,36 @@ export async function activate(nootion) {
                   })(),
                 m.stopped && h("div", { className: "ai-state" }, T.stopped),
                 m.error && h("div", { className: "ai-error", role: "alert" }, m.error),
+                m.error &&
+                  !live.running &&
+                  (() => {
+                    const prev = messages.slice(0, i).findLastIndex((x) => x.role === "user");
+                    if (prev < 0) return null;
+                    const q = messages[prev];
+                    return retrying === i
+                      ? h(
+                          "div",
+                          { className: "ai-msg-tools ai-retry-box" },
+                          h(ModelSelect),
+                          h(
+                            "button",
+                            { type: "button", className: "ai-btn ai-primary", "data-retry-confirm": i, onClick: () => void rerun(prev, q.content, q.images) },
+                            icon("redo", 14),
+                            T.retry,
+                          ),
+                          h("button", { type: "button", className: "ai-btn", onClick: () => setRetrying(-1) }, T.cancel),
+                        )
+                      : h(
+                          "div",
+                          { className: "ai-msg-tools" },
+                          h(
+                            "button",
+                            { type: "button", className: "ai-btn", "data-retry": i, onClick: () => setRetrying(i) },
+                            icon("redo", 14),
+                            T.retry,
+                          ),
+                        );
+                  })(),
                 !m.pending &&
                   !m.edited &&
                   !m.others &&

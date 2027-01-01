@@ -2429,6 +2429,7 @@ export const de: Catalogue = {
   "sidebar.edgeClose": "Schließen: klicken oder {keys}",
   "sidebar.edgeDock": "Offen halten: klicken",
   "sidebar.edgeResize": "Größe ändern: ziehen",
+  "sidebar.more": "Mehr",
   "sidebar.label": "Seitenleiste",
   "sidebar.open": "Menü öffnen",
   "sidebar.resize": "Größe der Seitenleiste ändern",

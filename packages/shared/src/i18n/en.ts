@@ -2406,6 +2406,7 @@ export const en = {
   "sidebar.edgeClose": "Close: click or {keys}",
   "sidebar.edgeDock": "Keep open: click",
   "sidebar.edgeResize": "Resize: drag",
+  "sidebar.more": "More",
   "sidebar.label": "Sidebar",
   "sidebar.open": "Open the menu",
   "sidebar.resize": "Resize the sidebar",
