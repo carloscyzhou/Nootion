@@ -109,6 +109,19 @@ function oneOf(known: readonly string[], what: string, list?: string): string[] 
 /** `?others=1`: also what is other people's, asked for on purpose. */
 const others = (query: { others?: string }) => query.others === "1";
 
+/**
+ * Commits this task recorded, without duplicates.
+ * @param task Task whose activity, rounds and handoff may name commits.
+ */
+function taskLinkedCommits(task: {
+  activity?: { commits?: { id: string; title: string }[] } | null;
+  rounds?: { commits: { id: string; title: string }[] }[] | null;
+  handoff?: { commits?: { id: string; title: string }[] } | null;
+}) {
+  const linked = [...(task.activity?.commits ?? []), ...(task.rounds ?? []).flatMap((round) => round.commits), ...(task.handoff?.commits ?? [])];
+  return linked.filter((commit, i) => linked.findIndex((other) => other.id === commit.id || other.id.startsWith(commit.id) || commit.id.startsWith(other.id)) === i);
+}
+
 /** Every space asked for is one the person can edit. */
 function requireMemberSpaces(app: FastifyInstance, userId: string, spaceIds: string[]) {
   for (const id of spaceIds)
@@ -705,9 +718,10 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return listWorkspaceChanges(rootDir, {
       commit: req.query.commit,
       fallbackFiles: task.activity?.files ?? task.handoff?.files ?? [],
-      fallbackCommits: task.activity?.commits ?? task.handoff?.commits ?? [],
+      fallbackCommits: taskLinkedCommits(task),
       fallbackBranch: task.branch ?? task.handoff?.branch ?? null,
       preferFallbackCommit: true,
+      taskCommitsOnly: true,
     });
   });
 
@@ -740,12 +754,15 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         handoffWorktree: task.handoff?.worktree ?? null,
         repository: task.project?.repository ?? null,
       });
+      const linked = taskLinkedCommits(task);
+      const asked = req.query.commit?.trim();
+      const commit = asked && linked.some((item) => item.id === asked || item.id.startsWith(asked) || asked.startsWith(item.id)) ? asked : undefined;
       return {
         file: await openWorkspaceOrRemoteFile(app, {
           viewerId: requireUser(req).id,
           rootDir,
           filePath,
-          commit: req.query.commit,
+          commit,
           agentId: task.assigneeAgentId ?? null,
         }),
       };

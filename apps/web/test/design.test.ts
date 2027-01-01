@@ -31,6 +31,16 @@ describe("DESIGN.md", () => {
     expect(css).toContain(`--nt-ease-out: cubic-bezier(${EASE_OUT.join(", ")});`);
   });
 
+  it("keeps collaboration messages off the process, and one expandable round list", () => {
+    const pane = read("agents/TaskCollabPane.tsx");
+    const view = read("agents/TaskView.tsx");
+    expect(pane).not.toContain("data-collab-process");
+    expect(pane).not.toContain("hideLatestProcess");
+    expect(view).toContain('data="rounds"');
+    expect(view.split('data="rounds"').length).toBe(2);
+    expect(view).toContain("toolsForRound");
+  });
+
   it("keeps remaining task-list status columns reserved, and no longer lists estimated quota tasks", () => {
     const quota = read("agents/QuotaView.tsx");
     expect(quota).not.toContain("data-quota-tasks");

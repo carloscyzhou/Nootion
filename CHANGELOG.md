@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI agents: a task's details keep the live steps and the one expandable round list on the left; the right pane is the
+  collaboration messages only. Changing the assignee, model or thinking effort of a running task hands it on at once, and a
+  refusal leaves the card as it was. File changes show added and removed lines, and the commit list keeps only the commits
+  that task recorded.
 - AI agents: a project opens on its conversations, which come before the board. Long lists scroll in place and load more by
   themselves, without "Show all"; what they were narrowed down to is kept.
 

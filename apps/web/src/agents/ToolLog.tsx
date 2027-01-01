@@ -163,6 +163,21 @@ export function toolsInWindow(tools: AgentToolUse[], start: string, end?: string
 }
 
 /**
+ * Thoughts and tools that belong to one execution round.
+ * @param tools Task process records.
+ * @param round The round to open.
+ * @param rounds All rounds of the task, used to close the window at the next start.
+ */
+export function toolsForRound(
+  tools: AgentToolUse[],
+  round: NonNullable<AgentTaskInfo["rounds"]>[number],
+  rounds: NonNullable<AgentTaskInfo["rounds"]>,
+): AgentToolUse[] {
+  const next = rounds.find((item) => item.round === round.round + 1);
+  return toolsInWindow(tools, round.startedAt, next?.startedAt ?? round.finishedAt ?? round.submittedAt);
+}
+
+/**
  * Thoughts stand alone. Consecutive tool calls share one segment so thinking can sit
  * between tool bursts: 思考, then tools, then 思考, then tools.
  * @param tools Visible process items, already without the plan and private Grok thoughts.

@@ -250,6 +250,25 @@ async function resolveCommitInfo(rootDir: string, ref: string): Promise<TaskComm
   return raw ? parseCommitLine(raw.split("\n")[0] ?? "") : null;
 }
 
+/**
+ * Line counts of an untracked file, when it is text.
+ * @param rootDir Repository root.
+ * @param relPath Path relative to the root.
+ */
+function untrackedCounts(rootDir: string, relPath: string): { additions: number | null; deletions: number | null } {
+  try {
+    const full = path.join(rootDir, relPath);
+    const stat = fs.lstatSync(full, { throwIfNoEntry: false });
+    if (!stat?.isFile() || stat.size > 1_000_000) return { additions: null, deletions: null };
+    const text = fs.readFileSync(full, "utf8");
+    if (text.includes("\0")) return { additions: null, deletions: null };
+    const additions = text.length === 0 ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
+    return { additions, deletions: 0 };
+  } catch {
+    return { additions: null, deletions: null };
+  }
+}
+
 function sameCommitId(a: string, b: string): boolean {
   const la = a.toLowerCase();
   const lb = b.toLowerCase();
@@ -265,6 +284,8 @@ export async function listWorkspaceChanges(
     fallbackBranch?: string | null;
     linkedOnly?: boolean;
     preferFallbackCommit?: boolean;
+    /** Only the commits this task recorded: unrelated repository history stays off the list. */
+    taskCommitsOnly?: boolean;
   } = {},
 ): Promise<WorkspaceChangesResponse> {
   let commit = validateCommit(opts.commit);
@@ -321,6 +342,11 @@ export async function listWorkspaceChanges(
     const linked = validFallbackCommits[0];
     if (!linked) return { available: true, rootLabel, branch, commits: [], files: [] };
     commit = linked.id;
+  }
+  // A task lists only the commits it recorded; a commit outside that list is ignored.
+  const asked = commit;
+  if (opts.taskCommitsOnly && asked && !validFallbackCommits.some((c) => sameCommitId(c.id, asked))) {
+    commit = null;
   }
 
   const fileMap = new Map<string, WorkspaceChangedFile>();
@@ -388,14 +414,16 @@ export async function listWorkspaceChanges(
       .map((s) => s.trim())
       .filter(Boolean)) {
       if (!fileMap.has(filePath)) {
-        fileMap.set(filePath, { path: filePath, status: "untracked", additions: null, deletions: null });
+        fileMap.set(filePath, { path: filePath, status: "untracked", ...untrackedCounts(resolvedRoot, filePath) });
       }
     }
     if (fileMap.size > 0) {
       diffMode = base && !hasUncommitted ? "branch" : "working";
     } else {
       // Working tree is clean and branch is even with base: fall back to the associated task commit or latest HEAD commit.
-      const fallback = (opts.preferFallbackCommit ? validFallbackCommits[0] : null) ?? gitCommits[0] ?? validFallbackCommits[0] ?? null;
+      const fallback = opts.taskCommitsOnly
+        ? (validFallbackCommits[0] ?? null)
+        : (opts.preferFallbackCommit ? validFallbackCommits[0] : null) ?? gitCommits[0] ?? validFallbackCommits[0] ?? null;
       if (fallback) {
         await loadCommitFiles(fallback.id);
         if (fileMap.size > 0) {
@@ -410,7 +438,7 @@ export async function listWorkspaceChanges(
     available: true,
     rootLabel,
     branch,
-    commits: opts.linkedOnly ? validFallbackCommits : mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
+    commits: opts.linkedOnly || opts.taskCommitsOnly ? validFallbackCommits : mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
     files: [...fileMap.values()].slice(0, MAX_FILES),
     diffMode,
     resolvedCommit,
