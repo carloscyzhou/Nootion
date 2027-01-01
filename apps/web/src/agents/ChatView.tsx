@@ -1826,7 +1826,7 @@ function Conversation({
               data-open-chat-tasks=""
             >
               <ListTodo size={16} aria-hidden />
-              <span className="inline-block w-5 shrink-0 text-right tabular-nums">{convTasks.length > 0 ? convTasks.length : ""}</span>
+              {convTasks.length > 0 && <span className="tabular-nums">{convTasks.length}</span>}
             </button>
           )}
           {!chat?.readOnly && (chat || tree.data?.available) && (
@@ -1924,12 +1924,6 @@ function Conversation({
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
-          {chat && !memory && !showTasksDesktop && (outputPanel || convTasks.some((task) => !["done", "cancelled"].includes(task.status))) && (
-            <div className="flex shrink-0 flex-col gap-2 border-b border-line px-3 py-2 @max-5xl:hidden">
-              <ChatTasksOverlay tasks={convTasks} />
-              {outputPanel}
-            </div>
-          )}
           <div
             ref={scroller}
             data-chat-scroller=""
@@ -3259,65 +3253,6 @@ export const Said = memo(function Said({
   Boolean(a.onRecallProcessing) === Boolean(b.onRecallProcessing) &&
   Boolean(a.onRetryOptimistic) === Boolean(b.onRetryOptimistic) &&
   Boolean(a.onRefillOptimistic) === Boolean(b.onRefillOptimistic));
-
-/** Floating top-right task card shown when the conversation has unfinished tasks; expands to include completed ones. */
-export function ChatTasksOverlay({ tasks }: { tasks: AgentTaskInfo[] }) {
-  const { openTask, allAgents } = useAgentSpace();
-  const [showDone, setShowDone] = useState(false);
-  const pending = tasks.filter((x) => !["done", "cancelled"].includes(x.status));
-  if (pending.length === 0) return null;
-  const doneCount = tasks.length - pending.length;
-  const visible = showDone ? tasks : pending;
-  return (
-    <div
-      className="flex max-h-96 min-h-10 flex-col overflow-hidden rounded-xl border border-line bg-card"
-      data-chat-tasks-overlay=""
-    >
-      <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs">
-        <ListTodo size={14} className="shrink-0 text-dim" aria-hidden />
-        <span className="min-w-0 flex-1 truncate font-medium text-ink">{t("agents.chat.tasksPanel")}</span>
-        <span className="shrink-0 text-dim tabular-nums">{pending.length}</span>
-        {doneCount > 0 && (
-          <button
-            type="button"
-            onClick={() => setShowDone((v) => !v)}
-            aria-expanded={showDone}
-            data-chat-tasks-overlay-toggle=""
-            className="inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-0.5 text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-          >
-            <span className="tabular-nums">
-              {t("agents.status.done")} {doneCount}
-            </span>
-            <ChevronRight size={12} className={`transition-transform ${showDone ? "rotate-90" : ""}`} aria-hidden />
-          </button>
-        )}
-      </div>
-      <ul className="ag-scroll min-h-0 flex-1 divide-y divide-line overflow-y-auto overscroll-contain" data-chat-tasks-overlay-list="">
-        {visible.map((x) => {
-          const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
-          return (
-            <li key={x.id} data-chat-task-overlay-row={x.id}>
-              <button
-                type="button"
-                onClick={() => openTask(x.id)}
-                className="flex w-full flex-col gap-1 px-3 py-2 text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-              >
-                <div className="flex w-full min-w-0 items-center gap-1.5">
-                  {who && <AgentMark kind={who.kind} size={15} agent={who} />}
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-ink" title={x.title}>
-                    {x.title}
-                  </span>
-                  <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
-                </div>
-                <TaskProgress task={x} />
-              </button>
-            </li>
-          );
-        })}
-      </ul>
-    </div>
-  );
-}
 
 /** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
 function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode; tasks: AgentTaskInfo[]; onClose: () => void }) {

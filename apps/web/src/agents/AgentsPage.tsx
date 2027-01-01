@@ -635,23 +635,19 @@ export function AgentsPage() {
   const boardLabel = (
     <span className="inline-flex items-center gap-1.5 tabular-nums" data-board-tab-counts>
       <span>{t("agents.board")}</span>
-      <span className="inline-block w-6 shrink-0 text-right" data-board-in-progress={boardCounts.inProgress}>
-        {boardCounts.inProgress > 0 ? boardCounts.inProgress : ""}
-      </span>
-      <span
-        className={`inline-flex w-10 shrink-0 items-center justify-end gap-0.5 ${boardCounts.blocked > 0 ? "text-bad" : "invisible"}`}
-        data-board-blocked={boardCounts.blocked}
-        aria-hidden={boardCounts.blocked > 0 ? undefined : true}
-      >
-        <TriangleAlert size={13} className="shrink-0" aria-hidden />
-        <span>{boardCounts.blocked}</span>
-      </span>
+      {boardCounts.inProgress > 0 && <span data-board-in-progress={boardCounts.inProgress}>{boardCounts.inProgress}</span>}
+      {boardCounts.blocked > 0 && (
+        <span className="inline-flex items-center gap-0.5 text-bad" data-board-blocked={boardCounts.blocked}>
+          <TriangleAlert size={13} className="shrink-0" aria-hidden />
+          <span>{boardCounts.blocked}</span>
+        </span>
+      )}
     </span>
   );
   const closedLabel = (
     <span className="inline-flex items-center gap-1.5 tabular-nums">
       <span>{t("agents.group.closed")}</span>
-      <span className="inline-block w-8 shrink-0 text-right">{closed.length > 0 ? closed.length : ""}</span>
+      {closed.length > 0 && <span>{closed.length}</span>}
     </span>
   );
   const viewSegments = (className?: string) => (

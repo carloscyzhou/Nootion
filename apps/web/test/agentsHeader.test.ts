@@ -18,16 +18,22 @@ describe("project header layout", () => {
     expect(titleAt).toBeGreaterThan(tabsAt);
   });
 
-  it("keeps tab counts and alerts from changing the button width", () => {
+  it("puts tab counts next to the label and leaves the conversation clear", () => {
     const page = read("AgentsPage.tsx");
-    expect(page).toContain('className="inline-block w-6 shrink-0 text-right"');
-    expect(page).toContain("w-10 shrink-0 items-center justify-end");
-    expect(page).toContain('className="inline-block w-8 shrink-0 text-right"');
+    expect(page).toContain("boardCounts.inProgress > 0");
+    expect(page).toContain("boardCounts.blocked > 0");
+    expect(page).not.toContain('className="inline-block w-6 shrink-0 text-right"');
+    expect(page).not.toContain("w-10 shrink-0 items-center justify-end");
+    expect(page).not.toContain('className="inline-block w-8 shrink-0 text-right"');
     const chat = read("ChatView.tsx");
-    expect(chat).toContain('className="inline-block w-5 shrink-0 text-right tabular-nums"');
+    expect(chat).toContain("convTasks.length > 0 && <span className=\"tabular-nums\">{convTasks.length}</span>");
+    expect(chat).not.toContain('className="inline-block w-5 shrink-0 text-right tabular-nums"');
+    expect(chat).not.toContain("<ChatTasksOverlay");
     expect(chat).toContain('data-chat-files=""');
     expect(chat).toContain('data-chat-memory=""');
     expect(read("ChatTransfer.tsx")).not.toContain("data-chat-files-menu");
     expect(read("ChatTransfer.tsx")).not.toContain("data-chat-memory-menu");
+    expect(read("ChatOutputs.tsx")).not.toContain("outputsOlder");
+    expect(read("ChatOutputs.tsx")).toContain("loadOlderOutputs");
   });
 });

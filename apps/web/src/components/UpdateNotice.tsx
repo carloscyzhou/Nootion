@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AlertTriangle, ExternalLink, RefreshCw } from "lucide-react";
 import { intlLocale, t, type SourceUpdate, type UpdateStatus } from "@nootion/shared";
@@ -26,25 +27,67 @@ const useHealth = () =>
     queryFn: () => api<{ version: string; build?: string; desktop?: boolean }>("/health"),
     staleTime: 30_000,
     refetchInterval: 30_000,
+    refetchOnWindowFocus: true,
   });
 
 /** Banner when this tab is still running an older client than the server now serves. */
 export function ClientUpdateBanner() {
-  const health = useHealth().data;
-  const stamp = health?.build || health?.version || null;
+  const { data, refetch } = useHealth();
+  const stamp = data?.build || data?.version || null;
   const loaded = useRef<string | null>(null);
+  const [viewportTop, setViewportTop] = useState(0);
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") void refetch();
+    };
+    document.addEventListener("visibilitychange", refresh);
+    window.addEventListener("pageshow", refresh);
+    return () => {
+      document.removeEventListener("visibilitychange", refresh);
+      window.removeEventListener("pageshow", refresh);
+    };
+  }, [refetch]);
+  useEffect(() => {
+    const viewport = window.visualViewport;
+    if (!viewport) return;
+    const sync = () => setViewportTop(viewport.offsetTop);
+    sync();
+    viewport.addEventListener("resize", sync);
+    viewport.addEventListener("scroll", sync);
+    return () => {
+      viewport.removeEventListener("resize", sync);
+      viewport.removeEventListener("scroll", sync);
+    };
+  }, []);
   if (stamp && !loaded.current) loaded.current = stamp;
   if (!stamp || !loaded.current || stamp === loaded.current) return null;
-  return (
-    <div className="pointer-events-none fixed inset-x-0 top-3 z-40 flex justify-center px-4" data-client-update-banner role="status">
-      <div className="pointer-events-auto flex h-8 max-w-full items-center gap-1 rounded-lg bg-card px-1.5 text-xs ring-1 ring-line">
-        <span className="min-w-0 truncate px-1.5 text-ink">{t("update.clientStale")}</span>
-        <Button size="sm" variant="plain" className="h-6 px-2 text-xs" onClick={() => location.reload()} data-client-update-refresh>
-          {t("update.clientRefresh")}
-        </Button>
+  const banner = (
+    <div
+      className="pointer-events-none fixed inset-x-0 z-50 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]"
+      style={{ top: viewportTop }}
+      data-client-update-banner
+      role="status"
+    >
+      <div className="pointer-events-auto mx-auto flex max-w-xl flex-col gap-2 rounded-xl border border-line bg-card px-3 py-2.5">
+        <div className="flex min-w-0 items-center gap-2">
+          <p className="min-w-0 flex-1 text-sm font-medium text-ink">{t("update.clientStale")}</p>
+          <Button
+            size="sm"
+            onClick={() => {
+              void ask(t("update.clientRefreshWarn")).then((ok) => {
+                if (ok) location.reload();
+              });
+            }}
+            data-client-update-refresh
+          >
+            {t("update.clientRefresh")}
+          </Button>
+        </div>
+        <p className="text-xs text-dim">{t("update.clientRefreshWarn")}</p>
       </div>
     </div>
   );
+  return typeof document === "undefined" ? banner : createPortal(banner, document.body);
 }
 
 export function useVersion(): string | null {
