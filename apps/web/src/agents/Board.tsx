@@ -23,7 +23,7 @@ const LANE_DOT: Record<Stage, string> = { todo: "bg-dim/55", active: "bg-accent"
 type OpenStage = Exclude<Stage, "closed">;
 const OPEN_STAGES = STAGES.filter((s): s is OpenStage => s !== "closed");
 
-const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden p-3 @3xl:p-6";
+const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden px-3 pt-1.5 pb-3 @3xl:px-6 @3xl:pt-2 @3xl:pb-6";
 /** Rows of the same height whatever is in them: all lanes end at the same line, empty ones too. */
 const LANES = "hidden min-h-0 flex-1 gap-4 @2xl:grid @2xl:grid-cols-2 @2xl:grid-rows-2 @4xl:grid-cols-4 @4xl:grid-rows-1";
 const LANE_ROWS = "min-h-0 flex-1 space-y-2 px-2 pb-2";
@@ -244,7 +244,7 @@ export function Board({
       {/* User filter bar: All / Mine / Multi-select owner avatars / Clear */}
       {owners.length > 0 && (
         <div
-          className={`mb-3 flex h-9 shrink-0 items-center gap-1.5 overflow-x-auto [scrollbar-width:none] ${mobileHeader.compact ? "max-md:hidden" : ""}`}
+          className={`mb-1.5 flex h-8 shrink-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] ${mobileHeader.compact ? "max-md:hidden" : ""}`}
           data-board-user-filter
         >
           <button
@@ -252,7 +252,7 @@ export function Board({
             aria-pressed={activeFilter.mode === "all"}
             onClick={() => setFilter(DEFAULT_BOARD_USER_FILTER)}
             data-filter-mode="all"
-            className={`inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+            className={`inline-flex h-7 max-md:h-8 shrink-0 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
               activeFilter.mode === "all" ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
             }`}
           >
@@ -264,7 +264,7 @@ export function Board({
               aria-pressed={activeFilter.mode === "mine"}
               onClick={() => setFilter({ mode: "mine", userIds: [] })}
               data-filter-mode="mine"
-              className={`inline-flex h-8 shrink-0 items-center rounded-full px-3 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+              className={`inline-flex h-7 max-md:h-8 shrink-0 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                 activeFilter.mode === "mine" ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
               }`}
             >
@@ -283,11 +283,11 @@ export function Board({
                 aria-label={owner.name}
                 onClick={() => toggleOwner(owner.id)}
                 data-filter-user={owner.id}
-                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-full pr-2.5 pl-1 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                className={`inline-flex h-7 max-md:h-8 shrink-0 items-center gap-1 rounded-full pr-2 pl-0.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
                   selected ? "bg-accent text-white" : "bg-fill text-ink hover:bg-fill-hover"
                 }`}
               >
-                <Avatar name={owner.name} url={owner.avatarUrl} size={22} />
+                <Avatar name={owner.name} url={owner.avatarUrl} size={18} />
                 <span className="max-w-24 truncate">{owner.name}</span>
               </button>
             );
@@ -299,7 +299,7 @@ export function Board({
               title={t("agents.board.filter.clear")}
               aria-label={t("agents.board.filter.clear")}
               data-filter-clear=""
-              className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-fill text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+              className="inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center rounded-full bg-fill text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
             >
               <X size={14} />
             </button>

@@ -1002,10 +1002,30 @@ export function reconcileChatWindow(
   return { messages, tasks, talks, hasMore, oldestSeq, latestSeq, nextBeforeSeq };
 }
 
+/** Conversations in the current chat view: one project's, or those with no project. Archived projects stay out of the unscoped list. */
+export function chatsForView(chats: AgentChatInfo[], projectId: string | null, agentIds?: string[], wanted?: string | null): AgentChatInfo[] {
+  // An agent's own page without a project lists its conversations of every project.
+  if (agentIds) return chats.filter((c) => (!projectId || c.projectId === projectId) && (c.id === wanted || agentIds.includes(c.agentId ?? "")));
+  return chats.filter((c) => (projectId ? c.projectId === projectId : !c.projectId));
+}
+
+/**
+ * When a URL names a chat that belongs to another scope, the project to open it in.
+ * `undefined` means stay; `null` means the unscoped chat list.
+ */
+export function chatScopeRedirect(
+  chat: Pick<AgentChatInfo, "projectId"> | undefined,
+  currentProjectId: string | null,
+): string | null | undefined {
+  if (!chat) return undefined;
+  const target = chat.projectId ?? null;
+  return target === currentProjectId ? undefined : target;
+}
+
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = usePaneSearchParams();
-  const separateList = !project || !!project.archivedAt;
+  const separateList = true;
   const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
   const within = project ? spaces.filter((s) => s.spaceId === project.spaceId) : spaces;
   const lists = useQueries({
@@ -1026,13 +1046,32 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
       enabled: away,
     })),
   });
-  const archivedChat = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted && (!project || c.projectId === project.id)) : undefined;
-  const loading = !failed && (!listed || (away && !archivedChat && archives.some((q) => q.isFetching)));
-  const chats = lists
-    .flatMap((q) => q.data ?? [])
-    .filter((c) => (!project || c.projectId === project.id) && (!agentIds || c.id === wanted || agentIds.includes(c.agentId ?? "")))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? chats[0]);
+  const listedChats = lists.flatMap((q) => q.data ?? []);
+  const wantedListed = wanted && wanted !== NEW ? listedChats.find((c) => c.id === wanted) : undefined;
+  const archivedFound = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted) : undefined;
+  const found = wantedListed ?? archivedFound;
+  // An agent's page keeps its own scope; a project that is not among those shown cannot be led to.
+  const reachable = !agentIds && (!found?.projectId || spaces.some((s) => s.projects.some((p) => p.id === found.projectId)));
+  const scopeRedirect = chatScopeRedirect(reachable ? found : undefined, project?.id ?? null);
+  const archivedChat =
+    archivedFound && (!project || archivedFound.projectId === project.id) ? archivedFound : undefined;
+  const loading = !failed && (!listed || (away && !archivedFound && archives.some((q) => q.isFetching)) || scopeRedirect !== undefined);
+  const chats = chatsForView(listedChats, project?.id ?? null, agentIds, wanted).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? (!project ? wantedListed : undefined) ?? (scopeRedirect !== undefined ? undefined : chats[0]));
+  useEffect(() => {
+    if (scopeRedirect === undefined) return;
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (scopeRedirect) next.set("project", scopeRedirect);
+        else next.delete("project");
+        if (wanted) next.set("chat", wanted);
+        next.set("task", "chat");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [scopeRedirect, wanted, setParams]);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
   const open = (id: string, from?: { spaceId: string; projectId: string | null }) => {

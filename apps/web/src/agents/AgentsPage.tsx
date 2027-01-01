@@ -74,7 +74,6 @@ import {
   agentsOf,
   AgentSpaceProvider,
   heldUp,
-  isReviewing,
   presentFirst,
   spacePath,
   stageOf,
@@ -84,7 +83,7 @@ import {
   type AgentSpace,
 } from "./data";
 import { buildAgentsPath, nextProjectRailClick, nextRailOpen, PaneResizeHandle, RailSheet, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, StatusText, TASK_STATUS_COL, loadOf, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { MobileHeaderProvider, useMobileHeader } from "./mobileHeader";
 import { ProjectDialog } from "./ProjectDialog";
@@ -171,7 +170,7 @@ export function AgentsPage() {
   const select = (task: string | null, to: { space?: string; project?: string | null; closeRail?: boolean } = {}) => {
     const space = list.length > 1 ? (to.space === undefined ? explicitSpace : to.space || undefined) : undefined;
     const inProject = to.project === undefined ? project?.id : to.project;
-    const normalizedTask = task === CHAT ? null : task;
+    const normalizedTask = task === BOARD ? null : task;
     setRailOpen((was) => nextRailOpen(was, to.closeRail));
     if (!task || isView(task)) setLastView(task === QUOTA ? null : normalizedTask);
     const parentChat = task === CHAT && selected && !isView(selected) ? params.get("chat") : null;
@@ -290,17 +289,16 @@ export function AgentsPage() {
       </div>
     );
   };
-  const activeProjectIds = new Set(spaces.flatMap((s) => s.projects.filter((p) => !p.archivedAt).map((p) => p.id)));
   const cli = top.filter((a) => a.agent.scope !== "conversation");
   const archivedCli = cli.filter((a) => a.agent.archived);
   const global = cli.filter((a) => !a.agent.archived).sort(presentFirst);
   const loose = top
-    .filter((a) => a.agent.scope === "conversation" && (!a.agent.projectId || !activeProjectIds.has(a.agent.projectId)))
+    .filter((a) => a.agent.scope === "conversation")
     .sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = isView(selected) ? selected! : CHAT;
+  const view = isView(selected) ? selected! : params.get("chat") ? CHAT : BOARD;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const conversations = chats.flatMap((q) => q.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const openConversation = (projectId: string | null, chat: string, child?: string) => {
@@ -411,28 +409,21 @@ export function AgentsPage() {
           .filter(({ project: p }) => !p.archivedAt)
           .map(({ project: p, tasks: its }) => {
             const here = p.id === project?.id;
-            const open = opened[p.id] ?? (here || agent?.agent.projectId === p.id);
             const threads = conversations.filter((c) => c.projectId === p.id);
             const projectAgents = top.filter((a) => a.agent.scope === "conversation" && a.agent.projectId === p.id).sort(presentFirst);
-            const current = here && !agent && !task && view === CHAT ? params.get("chat") ?? threads[0]?.id : null;
-            const query = chats[wanted.findIndex((w) => w.id === p.spaceId)];
-            const children = new Map(its.filter((x) => stageOf(x) !== "closed").map((x) => [x.id, x]));
             return (
               <div key={p.id}>
                 <div className="flex min-w-0 items-center">
                   <div className="min-w-0 flex-1">
                     <RailRow
-                      active={here && !agent && !task && view !== CHAT}
-                      expanded={open}
+                      active={here && !agent && !task}
                       tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
                       onClick={() => {
                         const next = nextProjectRailClick({
                           here,
                           inside: !!agent || !!task,
-                          onChat: view === CHAT,
-                          open,
+                          onBoard: view === BOARD,
                         });
-                        setOpened((o) => ({ ...o, [p.id]: next.open }));
                         if (next.navigate) select(null, { project: p.id, closeRail: next.closeRail });
                       }}
                       data={{ "data-project": p.name }}
@@ -451,7 +442,6 @@ export function AgentsPage() {
                         />
                         <HeldUp tasks={its} />
                         <Open tasks={its} userId={null} />
-                        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
                       </span>
                     </RailRow>
                   </div>
@@ -460,69 +450,12 @@ export function AgentsPage() {
                       label={t("agents.chat.new")}
                       className="size-8 shrink-0 rounded-lg"
                       data-chat-new={p.id}
-                      onClick={() => {
-                        setOpened((o) => ({ ...o, [p.id]: true }));
-                        openConversation(p.id, "new");
-                      }}
+                      onClick={() => openConversation(p.id, "new")}
                     >
                       <Plus size={16} />
                     </IconButton>
                   )}
                 </div>
-                {open && (
-                  <div className="my-1 ml-5 space-y-1 border-l border-line pl-2" data-project-chats={p.name}>
-                    {query?.isLoading && <SkeletonLines count={2} className="p-2" />}
-                    {query?.isError && !query.data && (
-                      <RailRow onClick={() => void query.refetch()} data={{ "data-retry-chats": p.id }}>
-                        <CircleAlert size={16} className="shrink-0 text-bad" />
-                        <span className="truncate">{t("connectors.retry")}</span>
-                      </RailRow>
-                    )}
-                    {threads.map((c) => (
-                      <div key={c.id}>
-                        <RailRow
-                          active={current === c.id}
-                          tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: CHAT, chat: c.id })}
-                          onClick={() => openConversation(p.id, c.id)}
-                          data={{ "data-chat": c.id }}
-                        >
-                          <ChatOwnerAvatar chat={c} size={18} />
-                          <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
-                          {isChatActive(c) && <ChatRunningIcon active />}
-                        </RailRow>
-                        {c.openTaskIds?.map((id) => {
-                          const child = children.get(id);
-                          return child && (
-                            <div key={id} className="ml-4 border-l border-line pl-1">
-                              <RailRow
-                                active={selected === id}
-                                tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: id, chat: c.id })}
-                                onClick={() => openConversation(p.id, c.id, id)}
-                                data={{ "data-chat-task": id }}
-                              >
-                                <span className="min-w-0 flex-1 truncate text-xs" title={child.title}>{child.title}</span>
-                                <StatusText
-                                  status={child.status}
-                                  reviewing={isReviewing(child, spaces.find((sp) => sp.spaceId === p.spaceId)?.allAgents ?? [])}
-                                  className={`${TASK_STATUS_COL} text-xs`}
-                                />
-                              </RailRow>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    ))}
-                    {projectAgents.map((a) =>
-                      row(
-                        a,
-                        team,
-                        mostTelling(a),
-                        a.members.find((m) => m.status === "busy" && m.currentTaskTitle && !quotaOut(m.quota))?.currentTaskTitle,
-                        p.id,
-                      ),
-                    )}
-                  </div>
-                )}
               </div>
             );
           })}
@@ -576,6 +509,29 @@ export function AgentsPage() {
         ))}
       </RailSection>
       <RailSection
+        title={t("agents.chats")}
+        add={canEdit ? { label: t("agents.chat.new"), onClick: () => openConversation(null, "new"), data: "new-loose-chat" } : null}
+      >
+        {conversations
+          .filter((c) => !c.projectId)
+          .map((c) => (
+            <RailRow
+              key={c.id}
+              active={!project && !agent && !task && view === CHAT && (params.get("chat") ?? "") === c.id}
+              tabPath={buildAgentsPath({ space: explicitSpace, task: CHAT, chat: c.id })}
+              onClick={() => openConversation(null, c.id)}
+              data={{ "data-chat": c.id }}
+            >
+              <ChatOwnerAvatar chat={c} size={18} />
+              <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
+              {isChatActive(c) && <ChatRunningIcon active />}
+            </RailRow>
+          ))}
+        {!conversations.some((c) => !c.projectId) && (
+          <p className="px-2 py-1 text-xs text-dim">{t("agents.chat.none")}</p>
+        )}
+      </RailSection>
+      <RailSection
         title={t("agents.team.global")}
         add={canEdit ? { label: t("agents.runner.bind"), onClick: () => select(QUOTA), data: "open-connect" } : null}
       >
@@ -605,7 +561,7 @@ export function AgentsPage() {
           title={t("agents.team.loose")}
           add={canEdit ? { label: t("agents.connect.title"), onClick: () => connect("chat"), data: "open-chat" } : null}
         >
-          {loose.map((a) => row(a, team))}
+          {loose.map((a) => row(a, team, undefined, undefined, a.agent.projectId))}
           {!loose.length && (
             <RailRow onClick={() => connect("chat")} data={{ "data-first-chat": "" }}>
               <Plus size={16} className="shrink-0 text-link" />

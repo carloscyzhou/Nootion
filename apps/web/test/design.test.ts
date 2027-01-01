@@ -47,10 +47,6 @@ describe("DESIGN.md", () => {
     expect(chat).toContain("TASK_STATUS_COL");
     expect(chat.match(/TASK_STATUS_COL/g)?.length).toBeGreaterThanOrEqual(2);
 
-    const rail = read("agents/AgentsPage.tsx");
-    expect(rail).toContain('data-chat-task');
-    expect(rail).toContain("TASK_STATUS_COL");
-
     const parts = read("agents/parts.tsx");
     expect(parts).toContain('export const TASK_STATUS_COL = "w-24 shrink-0 truncate text-right"');
   });
