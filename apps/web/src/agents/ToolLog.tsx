@@ -48,9 +48,12 @@ const formatToolReason = (reason: string | null | undefined): string => {
 
 const LONG_RUNNING_MS = 5 * 60 * 1000;
 
-/** Grok's private reasoning (`grok-think-*`) is too long for the process list; public progress stays as `said-*`. */
-export function isInternalGrokThought(use: Pick<AgentToolUse, "name" | "id">): boolean {
-  return use.name === "Thinking" && !!use.id?.startsWith("grok-think");
+/**
+ * The model's private reasoning stream stays out of the process list; only the public progress sentences (`said-*`)
+ * show as thoughts. Covers records older than the Runner that stopped reporting raw reasoning.
+ */
+export function isInternalThought(use: Pick<AgentToolUse, "name" | "id">): boolean {
+  return use.name === "Thinking" && !!use.id && (use.id.startsWith("think") || use.id.startsWith("grok-think"));
 }
 
 /**
@@ -303,7 +306,7 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
   });
 
   const rawTools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
-  const tools = rawTools.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalGrokThought(u));
+  const tools = rawTools.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
   const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -617,7 +620,7 @@ export function ChatProcessLog({
   defaultOpen?: boolean;
 }) {
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
-  const tools = all.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalGrokThought(u));
+  const tools = all.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
   // While it works, thinking and tools stay in view one after another; once the reply is out, all of it folds away.
   const [open, setOpen] = useState(defaultOpen || active);
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);

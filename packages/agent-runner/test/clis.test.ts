@@ -72,9 +72,10 @@ describe("command lines of several makers", () => {
       // Never "approve everything", except CLIs that refuse every tool in a headless session without it.
       if (kind === "antigravity") expect(work).toContain("--dangerously-skip-permissions");
       else if (kind === "grok-build") expect(work).toContain("--always-approve");
+      else if (kind === "codex") expect(work).toContain("danger-full-access");
       else expect(work).not.toMatch(/yolo|always-approve|allow-all|bypass|"--auto"|dangerously/);
       const answer = buildAnswerInvocation(kind, "/wt", "Say");
-      expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|allow-tool=write|allow-tool=shell/);
+      expect(answer.args.join(" ")).not.toMatch(/auto.edit|acceptEdits|workspace-write|danger-full-access|allow-tool=write|allow-tool=shell/);
     }
     // All of Nootion's own tools: its server checks what an agent may do.
     expect(invocation("claude-code", "work", "x", "/wt", home).args.at(-1)!.split(",")).toContain("mcp__nootion-agent");

@@ -788,6 +788,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const grokTools = [
     ...tools,
     { id: "grok-think-s1-0", at, name: "Thinking", what: "Private", output: "A long private Grok reasoning dump.", status: "success" as const },
+    { id: "think-rs_1", at, name: "Thinking", what: "Private", output: "A long private Codex reasoning stream that should stay hidden.", status: "success" as const },
   ];
   qc.setQueryData(["agents", "s", "task-tools", "task-1"], { tools: grokTools });
   const grokHtml = renderToStaticMarkup(
@@ -795,6 +796,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   );
   expect(grokHtml).toContain("Inspecting layout details");
   expect(grokHtml).not.toContain("long private Grok reasoning dump");
+  expect(grokHtml).not.toContain("long private Codex reasoning stream");
 });
 
 describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplification", () => {

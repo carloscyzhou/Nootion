@@ -142,9 +142,11 @@ describe("a conversation", () => {
     expect(expandedHtml.indexOf("Bash")).toBeLessThan(expandedHtml.indexOf("Verify fix"));
 
     const grokThought: AgentToolUse = { id: "grok-think-s1-0", at, name: "Thinking", what: "The user wants", output: "The user wants a long private reasoning dump that should stay hidden.", status: "success" };
-    const grokHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, grokThought, tool], active: true, defaultOpen: true }));
+    const codexReason: AgentToolUse = { id: "think-rs_1", at, name: "Thinking", what: "The user wants", output: "A raw Codex reasoning stream that should stay hidden.", status: "success" };
+    const grokHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, grokThought, codexReason, tool], active: true, defaultOpen: true }));
     expect(grokHtml).toContain("Analyze bug");
     expect(grokHtml).not.toContain("long private reasoning dump");
+    expect(grokHtml).not.toContain("raw Codex reasoning stream");
     expect(grokHtml).toContain("Bash");
   });
 
@@ -357,10 +359,14 @@ describe("three-tier sidebars & message quoting", () => {
     expect(formatMessageQuote("claude", "use polling", "switch to SSE")).toBe("> claude: use polling\nswitch to SSE\n\n");
     const clipped = formatMessageQuote("claude", "a".repeat(1300));
     expect(clipped.endsWith("…\n\n")).toBe(true);
-    const html = renderToStaticMarkup(createElement(RichText, { text: "> claude: quoted text\nfollow up" }));
+    const html = renderToStaticMarkup(createElement(RichText, { text: "> short quote" }));
     expect(html).toContain("<blockquote");
-    expect(html).toContain("claude: quoted text");
-    expect(html).toContain("follow up");
+    expect(html).toContain("short quote");
+    const folded = renderToStaticMarkup(createElement(RichText, { text: "> claude: quoted text\n> second line\nfollow up" }));
+    expect(folded).toContain("data-quote-toggle");
+    expect(folded).toContain("claude: quoted text");
+    expect(folded).not.toContain("<blockquote");
+    expect(folded).toContain("follow up");
   });
 
   it("shows fixed-size loading indicator for active chats (waiting or running tasks) and clears when idle", () => {

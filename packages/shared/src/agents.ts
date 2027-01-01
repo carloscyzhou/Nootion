@@ -1028,14 +1028,14 @@ export const PLAN_TOOL_ID = "plan";
 
 /**
  * Whether a trace item must stay when older tools are dropped: the plan, and public thoughts.
- * Grok's private `grok-think-*` dumps are not pinned.
+ * The model's private reasoning records (`think-*`, `grok-think*`) are not pinned.
  * @param use Trace item with optional id and name.
  * @returns True when the item should survive trimming.
  */
 export function keepTraceItem(use: { id?: string; name?: string }): boolean {
   if (use.id === PLAN_TOOL_ID) return true;
   if (use.id?.startsWith("said-")) return true;
-  return use.name === "Thinking" && !use.id?.startsWith("grok-think");
+  return use.name === "Thinking" && !use.id?.startsWith("think") && !use.id?.startsWith("grok-think");
 }
 
 /**

@@ -18,7 +18,7 @@ import {
   type TaskHandoff,
 } from "@nootion/shared";
 import { accountHasBoundApiKey, planUsage, readCodexSessionContext } from "./account.js";
-import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
+import { asOneAnswer, lineReader, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, readLocalCodexModelContextLimit, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
@@ -894,16 +894,6 @@ export async function askPlan(kind: AgentKind, home: string, env: Record<string,
   }
 }
 
-function resumedConversationId(args: string[]): string | undefined {
-  for (let i = 0; i < args.length - 1; i++) {
-    if (args[i] === "--conversation" || args[i] === "--resume" || args[i] === "-r") {
-      const next = args[i + 1]?.trim();
-      if (next) return next;
-    }
-  }
-  return undefined;
-}
-
 /** Runs a command line to its end, and gives what it printed. */
 async function runCli(
   kind: AgentKind,
@@ -966,20 +956,6 @@ async function runCli(
   let timedOut = false;
   try {
     exitCode = await new Promise<number | null>((resolve, reject) => {
-      const seenStreamIds = new Set<string>();
-      const transcriptWatcher =
-        kind === "antigravity" && streams && onActivity
-          ? createAntigravityTranscriptWatcher({
-              home: spawnEnv.HOME || os.homedir(),
-              cwd,
-              onActivity,
-              logDir,
-              resumeConversationId: resumedConversationId(spawnArgs),
-              seenStreamIds,
-            })
-          : null;
-      const pollTimer = transcriptWatcher ? setInterval(() => transcriptWatcher.poll(), 500) : null;
-      pollTimer?.unref();
       let forceKillTimer: ReturnType<typeof setTimeout> | null = null;
       let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
       let toolWatcher: ReturnType<typeof watchToolStream> | null = null;
@@ -997,12 +973,10 @@ async function runCli(
         : null;
       const finishWatchers = () => {
         planWatcher?.flush();
-        if (pollTimer) clearInterval(pollTimer);
         if (forceKillTimer) clearTimeout(forceKillTimer);
         if (timeoutTimer) clearTimeout(timeoutTimer);
         toolWatcher?.flush();
         runWatcher?.flush();
-        transcriptWatcher?.flush();
       };
       const child = spawn(binary, spawnArgs, {
         cwd,
@@ -1043,22 +1017,11 @@ async function runCli(
       }
       if (onActivity) {
         if (streams) {
-          toolWatcher = watchToolStream(
-            cwd,
-            onActivity,
-            logDir,
-            transcriptWatcher
-              ? {
-                  onEvent: (ev) => transcriptWatcher.observeEvent(ev),
-                  onThinkingId: (id) => seenStreamIds.add(id),
-                }
-              : undefined,
-          );
+          toolWatcher = watchToolStream(cwd, onActivity, logDir);
           child.stdout.on("data", toolWatcher);
           child.stdout.on("end", () => {
             toolWatcher?.flush();
             runWatcher?.flush();
-            transcriptWatcher?.poll();
           });
         }
         for (const out of [child.stdout, child.stderr]) out.on("data", () => onActivity(null));

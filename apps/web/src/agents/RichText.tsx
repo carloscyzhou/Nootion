@@ -1,6 +1,6 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
-import { Braces, Check, Copy, Database, FileCode2, FileImage, FileText, Hash, ListTodo, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
+import { Braces, Check, ChevronDown, Copy, Database, FileCode2, FileImage, FileText, Hash, ListTodo, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { parseChatMentionRef, parseTaskMentionHref, t, type ChatMentionRef } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { open, updateTabs } from "../lib/tabs";
@@ -474,6 +474,38 @@ function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
   );
 }
 
+/**
+ * A quoted block stays one line until asked for: long quotes open on click instead of pushing the message down.
+ * @param text Quote body, which may span several lines.
+ * @param onOpenFile Opens a linked file when the expanded quote contains one.
+ * @param files Files the quote may link to.
+ */
+function QuoteBlock({ text, onOpenFile, files }: { text: string; onOpenFile: ((target: FileLinkTarget) => void) | null; files: LinkedFiles }) {
+  const long = text.includes("\n") || text.length > 100;
+  const [open, setOpen] = useState(false);
+  if (!long || open)
+    return (
+      <blockquote className="border-l-2 border-line pl-3 whitespace-pre-wrap text-dim">
+        {inline(text, onOpenFile, files)}
+      </blockquote>
+    );
+  const first = text.split("\n")[0] ?? "";
+  return (
+    <button
+      type="button"
+      onClick={() => setOpen(true)}
+      aria-expanded={false}
+      aria-label={t("toggle.expand")}
+      title={t("toggle.expand")}
+      data-quote-toggle=""
+      className="flex h-6 w-full items-center gap-1.5 border-l-2 border-line pl-3 text-left text-dim outline-none focus-visible:ring-2 focus-visible:ring-accent"
+    >
+      <span className="min-w-0 flex-1 truncate">{first}</span>
+      <ChevronDown size={16} className="shrink-0" aria-hidden />
+    </button>
+  );
+}
+
 /** What agents write, drawn: headings, lists, tables, code, links; anything else stays plain text. Not anew with each key typed below it. */
 export const RichText = memo(function RichText({
   text,
@@ -519,11 +551,7 @@ export const RichText = memo(function RichText({
           );
         }
         if (block.type === "quote")
-          return (
-            <blockquote key={i} className="border-l-2 border-line pl-3 whitespace-pre-wrap text-dim">
-              {inline(block.text, onOpenFile, files)}
-            </blockquote>
-          );
+          return <QuoteBlock key={i} text={block.text} onOpenFile={onOpenFile} files={files} />;
         if (block.type === "list")
           return (
             <ul key={i} className="space-y-1">

@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { readCodexSessionContext } from "../src/account.js";
 import { resolveCliContext } from "../src/adapters.js";
-import { asOneAnswer, createAntigravityTranscriptWatcher, effectiveContextWindow, lineReader, readContextLimit, readContextTokens, toolEventsIn, toolsIn, watchRun, watchStream, watchToolStream, type RunProgress, type ToolActivityUpdate } from "../src/activity.js";
+import { asOneAnswer, effectiveContextWindow, lineReader, readContextLimit, readContextTokens, toolEventsIn, toolsIn, watchRun, watchStream, watchToolStream, type RunProgress, type ToolActivityUpdate } from "../src/activity.js";
 import { codexModels, readLocalCodexModelContextLimit } from "../src/clis.js";
 import { AgentRunner, invocation, extractSessionId, parseCliUsageAndOutput } from "../src/index.js";
 
@@ -36,10 +36,8 @@ describe("what a command line does", () => {
     expect(seen).toEqual([{ name: "Glob", what: "" }]);
   });
 
-  it("reads Grok Build thinking deltas and started/completed tool_call events", () => {
-    expect(toolEventsIn({ choices: [{ delta: { thought: "Checking the runner state" } }] }, "/w")).toMatchObject([
-      { name: "Thinking", status: "running", output: "Checking the runner state" },
-    ]);
+  it("reads Grok Build plan and started/completed tool_call events, keeping thought deltas out", () => {
+    expect(toolEventsIn({ choices: [{ delta: { thought: "Checking the runner state" } }] }, "/w")).toEqual([]);
     expect(toolEventsIn({ choices: [{ delta: { plan: [{ content: "Read runner.ts", status: "in_progress" }] } }] }, "/w")).toMatchObject([
       { name: "Plan", status: "running", steps: [{ title: "Read runner.ts", status: "running" }] },
     ]);
@@ -218,7 +216,7 @@ describe("what a command line does", () => {
     expect(seen[1]).toMatchObject({ id: "step-10", status: "success", exitCode: 0, outputState: "empty" });
   });
 
-  it("captures Claude Code thinking blocks and Antigravity thought step_updates", () => {
+  it("keeps Claude thinking blocks and Antigravity thought steps out of the log", () => {
     const claudeEvents = toolEventsIn(
       {
         type: "assistant",
@@ -232,15 +230,8 @@ describe("what a command line does", () => {
       },
       "/w",
     );
-    expect(claudeEvents).toHaveLength(2);
-    expect(claudeEvents[0]).toMatchObject({
-      id: "think-msg_1-0",
-      name: "Thinking",
-      what: "Let's inspect mcp.ts first.",
-      status: "success",
-      outputState: "captured",
-    });
-    expect(claudeEvents[1]).toMatchObject({ id: "tu_1", name: "Read", status: "running" });
+    expect(claudeEvents).toHaveLength(1);
+    expect(claudeEvents[0]).toMatchObject({ id: "tu_1", name: "Read", status: "running" });
 
     const agyEvents = toolEventsIn(
       {
@@ -254,14 +245,7 @@ describe("what a command line does", () => {
       },
       "/w",
     );
-    expect(agyEvents).toHaveLength(1);
-    expect(agyEvents[0]).toMatchObject({
-      id: "think-step-2",
-      name: "Thinking",
-      what: "Checking chat streaming pipeline",
-      status: "running",
-      outputState: "captured",
-    });
+    expect(agyEvents).toEqual([]);
   });
 
   it("publishes explicit Codex commentary immediately and identifies wrapped commands", () => {
@@ -322,7 +306,7 @@ describe("what a command line does", () => {
     expect(out[0]?.output).toBe("Checking tests");
   });
 
-  it("streams Antigravity and Claude Code thinking deltas and parses Codex --json reasoning and tool events", () => {
+  it("keeps thinking deltas and Codex reasoning out while parsing Codex --json tool events", () => {
     const out: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && out.push(u));
     reader(
@@ -344,20 +328,14 @@ describe("what a command line does", () => {
         ].join("\n") + "\n",
       ),
     );
-    const agyDone = out.filter((u) => u.id === "think-step-5").at(-1);
-    expect(agyDone).toMatchObject({ name: "Thinking", status: "success", output: "Step 1: inspect adapters.ts" });
-    const claudeDone = out.filter((u) => u.id === "think-stream-0").at(-1);
-    expect(claudeDone).toMatchObject({ name: "Thinking", status: "success", output: "Checking SSE broadcast." });
-    const codexReason = out.filter((u) => u.id === "think-rs_1").at(-1);
-    expect(codexReason).toMatchObject({ name: "Thinking", status: "success", what: "Check git diff first", output: "Check git diff first\nThen run tests" });
+    expect(out.some((u) => u.name === "Thinking" || u.id?.startsWith("think"))).toBe(false);
     const codexCmd = out.filter((u) => u.id === "cmd_1").at(-1);
     expect(codexCmd).toMatchObject({ name: "Bash", status: "success", exitCode: 0, output: "All passed" });
     const codexEdit = out.find((u) => u.id === "fc_1");
     expect(codexEdit).toMatchObject({ name: "Edit", what: "src/a.ts", status: "success" });
   });
 
-  it("parses Antigravity reasoning/top-level thinking events and tails transcript_full.jsonl without replaying prior turns", () => {
-    // 1. Stream-json reasoning_delta & top-level thinking event
+  it("keeps Antigravity reasoning deltas and top-level thinking events out of the log", () => {
     const streamed: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && streamed.push(u));
     reader(
@@ -365,102 +343,12 @@ describe("what a command line does", () => {
         [
           JSON.stringify({ event: "step_update", step_update: { step_index: 4, step_type: "agent_response", state: "ACTIVE", reasoning_delta: "Checking diff " } }),
           JSON.stringify({ event: "step_update", step_update: { step_index: 4, step_type: "agent_response", state: "DONE", reasoning_delta: "fallback" } }),
-          JSON.stringify({ event: "thinking", id: "think-top-1", state: "DONE", reasoning: "Top-level thought text" }),
+          JSON.stringify({ type: "thinking", id: "think-top-1", state: "DONE", reasoning: "Top-level thought text" }),
         ].join("\n") + "\n",
       ),
     );
-    expect(streamed.filter((u) => u.id === "think-step-4").at(-1)).toMatchObject({
-      name: "Thinking",
-      what: "Checking diff fallback",
-      status: "success",
-      output: "Checking diff fallback",
-    });
-    expect(streamed.find((u) => u.id === "think-top-1")).toMatchObject({
-      name: "Thinking",
-      what: "Top-level thought text",
-      status: "success",
-    });
-
-    // 2. Real agy transcript_full.jsonl tailing (fresh conversation + secret redaction + dedupe + resumed conversation)
-    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agy-think-"));
-    try {
-      const convId = "c055e7c8-6bd7-48ba-bae1-9d0dd0c4d899";
-      const logDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
-      fs.mkdirSync(logDir, { recursive: true });
-      const transcriptFile = path.join(logDir, "transcript_full.jsonl");
-
-      const seenStreamIds = new Set<string>(["think-step-2"]);
-      const freshOut: ToolActivityUpdate[] = [];
-      const watcher = createAntigravityTranscriptWatcher({
-        home: fakeHome,
-        cwd: "/w",
-        onActivity: (u) => u && freshOut.push(u),
-        seenStreamIds,
-      });
-      const streamWatcher = watchToolStream("/w", (u) => u && freshOut.push(u), undefined, {
-        onEvent: (ev) => watcher.observeEvent(ev),
-        onThinkingId: (id) => seenStreamIds.add(id),
-      });
-
-      streamWatcher(
-        Buffer.from(
-          [
-            JSON.stringify({ event: "init", conversation_id: convId, init: { cwd: "/w" } }),
-            JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 0, state: "DONE", step_type: "user_input" } }),
-          ].join("\n") + "\n",
-        ),
-      );
-
-      // agy writes step 1 thinking (with a secret to redact), step 2 (already emitted via stream-json), and step 3 without trailing newline yet
-      fs.writeFileSync(
-        transcriptFile,
-        [
-          JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "hi" }),
-          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Inspect adapters.ts\nBearer nta_secret123456" }),
-          JSON.stringify({ step_index: 2, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Already streamed" }),
-        ].join("\n") +
-          "\n" +
-          JSON.stringify({ step_index: 3, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Final verification step" }),
-      );
-
-      // Trigger poll via step_update DONE -> picks up complete lines (step 1), skips deduped step 2
-      streamWatcher(Buffer.from(JSON.stringify({ event: "step_update", step_update: { conversation_id: convId, step_index: 1, state: "DONE", step_type: "agent_response" } }) + "\n"));
-      expect(freshOut).toHaveLength(1);
-      expect(freshOut[0]).toMatchObject({ id: "think-step-1", name: "Thinking", what: "Inspect adapters.ts", status: "success", outputState: "captured" });
-      expect(freshOut[0]!.output).toContain("Bearer [REDACTED]");
-      expect(freshOut[0]!.output).not.toContain("nta_secret123456");
-
-      // flush() on process exit picks up trailing line without \n (step 3)
-      watcher.flush();
-      expect(freshOut.map((u) => u.id)).toEqual(["think-step-1", "think-step-3"]);
-      expect(freshOut[1]).toMatchObject({ id: "think-step-3", name: "Thinking", what: "Final verification step", status: "success" });
-
-      // 3. Resumed conversation: prior turns in transcript_full.jsonl MUST NOT be replayed
-      fs.appendFileSync(transcriptFile, "\n");
-      const resumedOut: ToolActivityUpdate[] = [];
-      const resumedWatcher = createAntigravityTranscriptWatcher({
-        home: fakeHome,
-        cwd: "/w",
-        onActivity: (u) => u && resumedOut.push(u),
-        resumeConversationId: convId,
-      });
-      resumedWatcher.observeEvent({ event: "step_update", step_update: { conversation_id: convId, step_index: 4, state: "DONE", step_type: "user_input" } });
-      resumedWatcher.poll();
-      expect(resumedOut).toHaveLength(0);
-
-      fs.appendFileSync(
-        transcriptFile,
-        JSON.stringify({ step_index: 4, type: "USER_INPUT", status: "DONE", content: "next" }) +
-          "\n" +
-          JSON.stringify({ step_index: 5, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Turn 2 thought" }) +
-          "\n",
-      );
-      resumedWatcher.poll();
-      expect(resumedOut).toHaveLength(1);
-      expect(resumedOut[0]).toMatchObject({ id: "think-step-5", name: "Thinking", what: "Turn 2 thought", status: "success" });
-    } finally {
-      fs.rmSync(fakeHome, { recursive: true, force: true });
-    }
+    reader.flush();
+    expect(streamed).toEqual([]);
   });
 });
 
@@ -488,8 +376,7 @@ describe("the plan of a run", () => {
     expect(out.filter((u) => u.id !== "plan")).toMatchObject([{ name: "Thinking", output: "先看代码" }, { name: "run_command", status: "running" }]);
   });
 
-  it("finalizes streamed agy reasoning_delta on DONE without trailing delta, normalizes tool_call, and polls transcript immediately on ACTIVE tool start", () => {
-    // 1. reasoning_delta on agent_response finishes when DONE arrives without another delta
+  it("normalizes agy tool_call steps and keeps reasoning deltas out", () => {
     const out: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && out.push(u));
     reader(
@@ -501,65 +388,8 @@ describe("the plan of a run", () => {
         ].join("\n") + "\n",
       ),
     );
-    expect(out.filter((u) => u.id === "think-step-6").map((u) => u.status)).toEqual(["running", "success"]);
+    expect(out.some((u) => u.id === "think-step-6")).toBe(false);
     expect(out.find((u) => u.id === "step-7")).toMatchObject({ name: "read_file", what: "a.ts", status: "running" });
-
-    // 2. Transcript watcher polls immediately on tool ACTIVE before emitting the tool, preserving Thinking -> Tool order
-    const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-agy-active-"));
-    try {
-      const convId = "a1b2c3d4-e5f6-4789-abcd-1234567890ab";
-      const logDir = path.join(fakeHome, ".gemini", "antigravity-cli", "brain", convId, ".system_generated", "logs");
-      fs.mkdirSync(logDir, { recursive: true });
-      const transcriptFile = path.join(logDir, "transcript_full.jsonl");
-
-      const seenStreamIds = new Set<string>();
-      const timeline: ToolActivityUpdate[] = [];
-      const watcher = createAntigravityTranscriptWatcher({
-        home: fakeHome,
-        cwd: "/w",
-        onActivity: (u) => u && timeline.push(u),
-        seenStreamIds,
-      });
-      const streamWatcher = watchToolStream("/w", (u) => u && timeline.push(u), undefined, {
-        onEvent: (ev) => watcher.observeEvent(ev),
-        onThinkingId: (id) => seenStreamIds.add(id),
-      });
-
-      streamWatcher(
-        Buffer.from(
-          [
-            JSON.stringify({ event: "init", init: { conversation_id: convId, cwd: "/w" } }),
-            JSON.stringify({ event: "step_update", step_update: { step_index: 0, state: "DONE", step_type: "user_input" } }),
-          ].join("\n") + "\n",
-        ),
-      );
-
-      // Model finishes thinking and writes PLANNER_RESPONSE right before starting tool step 2
-      fs.writeFileSync(
-        transcriptFile,
-        [
-          JSON.stringify({ step_index: 0, type: "USER_INPUT", status: "DONE", content: "fix agy" }),
-          JSON.stringify({ step_index: 1, type: "PLANNER_RESPONSE", status: "DONE", thinking: "Inspect activity.ts first" }),
-        ].join("\n") + "\n",
-      );
-
-      // Only ACTIVE arrives (tool still running) — transcript must be polled immediately and emitted before the tool
-      streamWatcher(
-        Buffer.from(
-          JSON.stringify({
-            event: "step_update",
-            step_update: { step_index: 2, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { parameters: { Path: "/w/src/activity.ts" } } },
-          }) + "\n",
-        ),
-      );
-
-      expect(timeline.map((u) => [u.id, u.name, u.status])).toEqual([
-        ["think-step-1", "Thinking", "success"],
-        ["step-2", "read_file", "running"],
-      ]);
-    } finally {
-      fs.rmSync(fakeHome, { recursive: true, force: true });
-    }
   });
 });
 

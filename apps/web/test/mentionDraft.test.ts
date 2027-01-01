@@ -40,3 +40,14 @@ it("handles project conversation mentions alongside pages, keeps duplicate title
   expect(partialDraft.value).toBe("看 @Auth Review · 仅摘要 和 @Auth Review · 2 条消息");
   expect(partialDraft.edit("请" + partialDraft.value, 1).text).toBe(`请看 ${summaryRef} 和 ${msgsRef}`);
 });
+
+it("shows task mentions as chips without exposing markdown, and keeps task views as typed", () => {
+  const task = "[复测 修复问题](/agents?space=s1&project=p1&task=9deaa4e1-7b01-4569-a398-6d7fb73d6613)";
+  const draft = mentionDraft(`跟进 ${task}`);
+  expect(draft.value).toBe("跟进 @复测 修复问题");
+  expect(draft.ranges.map((r) => draft.value.slice(r.start, r.end))).toEqual(["@复测 修复问题"]);
+  expect(draft.edit("请" + draft.value, 1).text).toBe(`请跟进 ${task}`);
+  // board/chat views are not task references and stay as typed
+  const view = "[Board](/agents?space=s1&task=board)";
+  expect(mentionDraft(view).value).toBe(view);
+});

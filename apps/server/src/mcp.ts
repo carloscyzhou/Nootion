@@ -1549,7 +1549,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_tools",
     {
       title: "List task tool calls",
-      description: "Lists the sanitized CLI tool calls recorded during a task's execution, or fetches a single tool record by tool_id.",
+      description: "Lists the sanitized CLI tool calls recorded during a task's execution, or fetches a single tool record by tool_id. Public progress thoughts stay in the trace; the model's raw reasoning stream is left out.",
       inputSchema: {
         task_id: id("task"),
         tool_id: z.string().max(128).optional().describe("Optional specific tool record id."),
@@ -1699,7 +1699,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Read a conversation's messages",
       description:
-        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Messages include files and page links; a linked task's result files are on task_get. Chat metadata includes auto-compact mode and thresholds to read, plus the live tool count while a reply is in progress; changing compact limits stays with the person. Plan-tool completions without a name are left out of that live trace so later tools keep showing. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
+        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Messages include files and page links; a linked task's result files are on task_get. Chat metadata includes auto-compact mode and thresholds to read, plus the live tool count while a reply is in progress; changing compact limits stays with the person. Plan-tool completions without a name are left out of that live trace so later tools keep showing. The live trace keeps public progress thoughts and leaves out the model's raw reasoning stream. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
       inputSchema: {
         chat_id: id("conversation"),
         limit: z.number().int().min(1).max(100).optional().describe("Maximum messages per page (default 30)."),

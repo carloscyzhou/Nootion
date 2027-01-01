@@ -1,4 +1,4 @@
-import { parseChatMentionHref } from "@nootion/shared";
+import { parseChatMentionHref, parseTaskMentionHref } from "@nootion/shared";
 
 const STRUCTURED_MENTION = /(?<!!)\[([^[\]\r\n]+)\]\((\/page\/[\w-]+|\/agents\?[^()\r\n\s]+)\)/g;
 
@@ -9,7 +9,7 @@ export function mentionDraft(body: string, agents: readonly { name: string }[] =
   let last = 0;
   for (const match of body.matchAll(STRUCTURED_MENTION)) {
     const href = match[2]!;
-    if (href.startsWith("/agents?") && !parseChatMentionHref(href)) continue;
+    if (href.startsWith("/agents?") && !parseChatMentionHref(href) && !parseTaskMentionHref(href)) continue;
     value += body.slice(last, match.index);
     const start = value.length;
     value += "@" + match[1];
