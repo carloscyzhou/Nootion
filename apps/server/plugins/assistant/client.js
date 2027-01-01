@@ -2364,6 +2364,14 @@ export async function activate(nootion) {
           messages: withImages(history),
         },
       );
+      await finishAnswer(images, before, chatId);
+    };
+    /**
+     * What an answer leaves behind: its page edit put in place for review, edits of other pages and deletions
+     * listed on it, new pages made. Both ask() and rerun() go through here, so asking again after editing a
+     * sent message — or retrying a failed answer — lands page changes exactly like the first ask.
+     */
+    const finishAnswer = async (images, before, chatId) => {
       // The answer rewrote the page: it is put in place of the page, which can be had back.
       const index = live.chat.messages.length - 1;
       let answer = live.chat.id === chatId ? live.chat.messages[index] : null;
@@ -2394,31 +2402,30 @@ export async function activate(nootion) {
           ...(edit ? {} : { content: content || T.pageEdited }),
           others,
         });
-      if (news.length) await makePages(news, edit || others.length ? null : content, !!edit);
+      if (news.length) await makePages(chatId, index, news, edit || others.length ? null : content, !!edit);
       else if (edit && !ctx.canEdit) patchMessage(chatId, index, { content: edit.said });
-      return;
+    };
 
-      async function makePages(pages, said, reviewing) {
-        const keep = said === null ? {} : { content: said || T.pagesMade };
-        if (!ctx.canEdit) return patchMessage(chatId, index, keep);
-        if (pages.some((p) => !p.whole)) return patchMessage(chatId, index, { ...keep, error: T.editCut });
-        try {
-          // While the page's edit is under review, their links are put in by the editor itself: written by the server,
-          // they would come as a change from elsewhere, and the review (its "keep all / undo all") would be lost.
-          const made = await nootion.api("/new-pages", {
-            method: "POST",
-            body: { pageId: ctx.pageId, link: !reviewing, pages: pages.map(({ title, text }) => ({ title, text })) },
-          });
-          if (reviewing)
-            ctx.insertAt(
-              made.pages.map((p) => ({ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: p.id, title: p.title } }] })),
-              "end",
-            );
-          patchMessage(chatId, index, { ...keep, made: made.pages });
-        } catch (e) {
-          patchMessage(chatId, index, { ...keep, error: e instanceof Error ? e.message : String(e) });
+    const makePages = async (chatId, index, pages, said, reviewing) => {
+      const keep = said === null ? {} : { content: said || T.pagesMade };
+      if (!ctx.canEdit) return patchMessage(chatId, index, keep);
+      if (pages.some((p) => !p.whole)) return patchMessage(chatId, index, { ...keep, error: T.editCut });
+      try {
+        // While the page's edit is under review, their links are put in by the editor itself: written by the server,
+        // they would come as a change from elsewhere, and the review (its "keep all / undo all") would be lost.
+        const made = await nootion.api("/new-pages", {
+          method: "POST",
+          body: { pageId: ctx.pageId, link: !reviewing, pages: pages.map(({ title, text }) => ({ title, text })) },
+        });
+        if (reviewing)
+          ctx.insertAt(
+            made.pages.map((p) => ({ type: "paragraph", content: [{ type: "pageLink", attrs: { pageId: p.id, title: p.title } }] })),
+            "end",
+          );
+        patchMessage(chatId, index, { ...keep, made: made.pages });
+      } catch (e) {
+        patchMessage(chatId, index, { ...keep, error: e instanceof Error ? e.message : String(e) });
         }
-      }
     };
     /**
      * Asks message i again, with new words if given: everything said after it goes away. Used both for editing a
@@ -2435,6 +2442,8 @@ export async function activate(nootion) {
       setEditing(null);
       setRetrying(-1);
       setLive({ chat: { ...live.chat, messages: messages.slice(0, i) } });
+      const before = ctx.content();
+      const chatId = live.chat.id;
       await answerInto(
         qText,
         { page: m.page, ...(m.quote ? { quote: m.quote } : {}), ...(imgs.length ? { images: imgs } : {}) },
@@ -2442,7 +2451,7 @@ export async function activate(nootion) {
           pageId: ctx.pageId,
           title: ctx.title(),
           text: pageText().slice(0, MAX_PAGE),
-          content: ctx.content(),
+          content: before,
           selection: m.quote ?? null,
           where: ctx.where ? ctx.where() : "",
           refs: refs.map((r) => r.id),
@@ -2452,6 +2461,7 @@ export async function activate(nootion) {
           messages: withImages(history),
         },
       );
+      await finishAnswer(imgs, before, chatId);
     };
     /** Puts an answer's <page-edit> in place of the page, for review. */
     const applyEdit = async (edit, chatId, index, before) => {

@@ -2,7 +2,7 @@ import { createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MoreMenu } from "../src/components/MoreMenu";
+import { MoreMenu, morePopupPlacement, MORE_POPUP_GAP, MORE_POPUP_MARGIN } from "../src/components/MoreMenu";
 import { sidebarMoreEntries, workspaceMoreEntries } from "../src/lib/sidebar";
 import { foldedSpaces, keepSpaceFolded, visibleWorkspaces } from "../src/lib/spaces";
 
@@ -96,29 +96,59 @@ describe("the more pop-up", () => {
     { key: "capture", label: "快速记录", onClick: () => {} },
   ];
 
-  it("holds every entry, hidden until opened; the trigger is a menu button", () => {
+  it("holds nothing of the pop-up in the markup until opened; the trigger is a menu button", () => {
     const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(MoreMenu, { label: "更多", items })));
     expect(html).toContain("data-more-trigger");
     expect(html).toContain('aria-haspopup="menu"');
     expect(html).toContain('aria-expanded="false"');
-    for (const key of ["reminders", "export", "capture"]) expect(html).toContain(`data-more-item="${key}"`);
-    expect(html).toContain("快速记录");
-    // the badge travels with its entry
-    expect(html).toMatch(/data-more-badge="reminders"[^>]*>2</);
-    // closed: the pop-up is in the markup but hidden
-    const popup = html.slice(html.indexOf("data-more-popup"));
-    expect(popup).toContain("hidden");
+    // The pop-up is drawn in a portal on the body only while open: a closed menu has none of it here,
+    // so no scrolling container can clip it.
+    expect(html).not.toContain("data-more-popup");
   });
 
-  it("the sidebar's own more opens to the right of the button", () => {
-    const html = renderToStaticMarkup(
-      createElement(MemoryRouter, null, createElement(MoreMenu, { label: "更多", items, placement: "right" })),
-    );
-    expect(html).toContain("left-full");
-  });
-
-  it("a route entry is a link to it", () => {
+  it("shows the entries' badges counted on the button itself", () => {
     const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(MoreMenu, { label: "更多", items })));
-    expect(html).toContain('href="/reminders"');
+    expect(html).toMatch(/data-more-count="2"[^>]*>2</);
+    const more = renderToStaticMarkup(
+      createElement(MemoryRouter, null, createElement(MoreMenu, { label: "更多", items: [...items, { key: "mentions", label: "提及", badge: 1 }] })),
+    );
+    expect(more).toMatch(/data-more-count="3"[^>]*>3</);
+  });
+
+  it("with nothing due, the button carries no count", () => {
+    const html = renderToStaticMarkup(createElement(MemoryRouter, null, createElement(MoreMenu, { label: "更多", items: [{ key: "export", label: "导出" }] })));
+    expect(html).not.toContain("data-more-count");
+  });
+});
+
+describe("where the pop-up goes", () => {
+  const trigger = { top: 700, bottom: 732, left: 8, right: 232 };
+  const popup = { width: 200, height: 220 };
+  const viewport = { width: 390, height: 800 };
+
+  it("opens below the button while it fits, against its right edge", () => {
+    const high = { top: 100, bottom: 132, left: 8, right: 232 };
+    expect(morePopupPlacement(high, popup, viewport, "below")).toEqual({ left: 32, top: 136 });
+  });
+
+  it("near the bottom it flips above the button, still fully inside the window", () => {
+    // Below would end at 736+220=956, past the window: it opens above instead.
+    expect(morePopupPlacement(trigger, popup, viewport, "below")).toEqual({ left: 32, top: 700 - MORE_POPUP_GAP - 220 });
+  });
+
+  it("beside the button on wide screens, flipping left when the window is too narrow", () => {
+    const wide = { width: 1440, height: 900 };
+    expect(morePopupPlacement(trigger, popup, wide, "right")).toEqual({ left: 236, top: 672 });
+    // A 390 px window: right of the button would run past it, so it opens on the button's left.
+    const placed = morePopupPlacement(trigger, popup, viewport, "right");
+    expect(placed.left).toBeGreaterThanOrEqual(MORE_POPUP_MARGIN);
+    expect(placed.top + popup.height).toBeLessThanOrEqual(viewport.height - MORE_POPUP_MARGIN);
+  });
+
+  it("never lets the pop-up leave the window", () => {
+    const low = { top: 40, bottom: 72, left: 8, right: 232 };
+    const placed = morePopupPlacement(low, { width: 400, height: 900 }, viewport, "below");
+    expect(placed.top).toBeGreaterThanOrEqual(MORE_POPUP_MARGIN);
+    expect(placed.left).toBeGreaterThanOrEqual(MORE_POPUP_MARGIN);
   });
 });
