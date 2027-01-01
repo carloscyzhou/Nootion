@@ -2205,8 +2205,8 @@ function Conversation({
             )}
           </div>
           {canEdit && (
-            // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-2 @3xl:pb-3" data-chat-composer-dock="">
+            // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar. Its top padding is the row of the button to the bottom, kept free so that it never covers text.
+            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-8 pb-2 @3xl:pb-3" data-chat-composer-dock="">
               <div className="relative mx-auto max-w-3xl">
                 {!nearBottom && chat && (
                   <button
@@ -2218,7 +2218,7 @@ function Conversation({
                       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
                       updateBottomDistance(0);
                     }}
-                    className="absolute top-0 right-0 z-20 flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                    className="absolute right-0 bottom-full z-20 mb-0.5 flex size-7 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                     data-chat-bottom
                   >
                     <ArrowDown size={16} />
@@ -2227,7 +2227,7 @@ function Conversation({
                 {compactWarn && (
                   <div
                     role="status"
-                    className="absolute right-0 bottom-full left-0 z-20 mb-2 flex h-9 min-w-0 items-center gap-2 rounded-xl border border-warn/25 bg-card px-3 text-xs text-warn"
+                    className="absolute right-9 bottom-full left-0 z-20 mb-0.5 flex h-9 min-w-0 items-center gap-2 rounded-xl border border-warn/25 bg-card px-3 text-xs text-warn"
                     data-chat-compact-warn=""
                   >
                     <CircleAlert size={14} className="shrink-0" aria-hidden />
