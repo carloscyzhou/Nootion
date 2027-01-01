@@ -452,7 +452,38 @@ export function queuedMessageStillWaiting(messages: AgentMessageInfo[], messageI
  * @param error The failed queue or recall request.
  */
 export function isQueueAlreadyProcessing(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 409 || error.code === "already_processing");
+  return error instanceof ApiError && error.code === "already_processing";
+}
+
+/**
+ * Keep a queued message on screen as the turn now being answered, without waiting for a reread.
+ *
+ * @param now Cached conversation, if any.
+ * @param message The message the runner already took.
+ */
+export function markQueuedMessageProcessing<
+  T extends {
+    chat: AgentChatInfo;
+    messages: AgentMessageInfo[];
+    liveActivity?: AgentChatActivity | null;
+  },
+>(now: T | undefined, message: AgentMessageInfo): T | undefined {
+  if (!now) return now;
+  const messages = now.messages.some((item) => item.id === message.id)
+    ? now.messages
+    : [...now.messages, message].sort((a, b) => a.seq - b.seq);
+  const at = now.liveActivity?.at ?? message.createdAt ?? new Date().toISOString();
+  return {
+    ...now,
+    messages,
+    chat: { ...now.chat, waiting: true },
+    liveActivity: {
+      tools: now.liveActivity?.tools ?? [],
+      ...now.liveActivity,
+      at,
+      replyToId: message.id,
+    },
+  };
 }
 
 /**
@@ -1363,19 +1394,36 @@ function Conversation({
       api<{ ok: true; message?: AgentMessageInfo }>(spacePath(spaceId, path), { method, body: body ?? {} }),
   });
   const [queueNotice, setQueueNotice] = useState<string | null>(null);
-  /** Sync the authoritative queue after a status event or a retract that lost the race. */
-  const noteQueueAlreadyProcessing = (chatId: string) => {
+  const [recallLocked, setRecallLocked] = useState<ReadonlySet<string>>(() => new Set());
+  /** Restore the taken message as processing at once, then reread in the background. */
+  const noteQueueAlreadyProcessing = (chatId: string, message: AgentMessageInfo) => {
+    const key = ["agents", spaceId, "chat", chatId] as const;
+    setRecallLocked((prev) => {
+      if (prev.has(message.id)) return prev;
+      const next = new Set(prev);
+      next.add(message.id);
+      return next;
+    });
+    void qc.cancelQueries({ queryKey: key, exact: true });
+    qc.setQueryData<Read>(key, (now) => markQueuedMessageProcessing(now, message));
     setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
-    void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", chatId], exact: true });
+    queueAct.reset();
+    void qc.invalidateQueries({ queryKey: key, exact: true });
   };
   /** Apply queue edits on the cached conversation at once, then confirm with the server. */
   const runQueueAction = (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => {
     if (!chat) return;
     const key = ["agents", spaceId, "chat", chat.id] as const;
+    const target = serverMessages.find((m) => m.id === body.messageId);
     if ((body.action === "remove" || body.action === "promote" || body.action === "reorder") && !queuedMessageStillWaiting(serverMessages, body.messageId, liveReplyToId)) {
-      noteQueueAlreadyProcessing(chat.id);
+      if (target) noteQueueAlreadyProcessing(chat.id, target);
+      else {
+        setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
       return;
     }
+    const snapshot = qc.getQueryData<Read>(key);
     void qc.cancelQueries({ queryKey: key, exact: true });
     qc.setQueryData<Read>(key, (now) => {
       if (!now) return now;
@@ -1395,12 +1443,12 @@ function Conversation({
         const queued = turnOf(now.messages, now.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
         const idx = queued.findIndex((m) => m.id === body.messageId);
         const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
-        const target = queued[idx];
+        const queuedTarget = queued[idx];
         const other = queued[swapIdx];
-        if (!target || !other) return now;
+        if (!queuedTarget || !other) return now;
         return {
           ...now,
-          messages: now.messages.map((m) => (m.id === target.id ? { ...m, seq: other.seq } : m.id === other.id ? { ...m, seq: target.seq } : m)),
+          messages: now.messages.map((m) => (m.id === queuedTarget.id ? { ...m, seq: other.seq } : m.id === other.id ? { ...m, seq: queuedTarget.seq } : m)),
         };
       }
       return now;
@@ -1419,7 +1467,12 @@ function Conversation({
           void qc.invalidateQueries({ queryKey: key, exact: true });
         },
         onError: (err) => {
-          if (isQueueAlreadyProcessing(err)) setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
+          if (isQueueAlreadyProcessing(err) && target) {
+            if (snapshot) qc.setQueryData(key, snapshot);
+            noteQueueAlreadyProcessing(chat.id, target);
+            return;
+          }
+          if (snapshot) qc.setQueryData(key, snapshot);
           void qc.invalidateQueries({ queryKey: key, exact: true });
         },
       },
@@ -1597,11 +1650,12 @@ function Conversation({
   const recall = async (m: AgentMessageInfo, active = false) => {
     if (!chat || recallingIds.current.has(m.id)) return;
     if (!active && !queuedMessageStillWaiting(serverMessages, m.id, liveReplyToId)) {
-      noteQueueAlreadyProcessing(chat.id);
+      noteQueueAlreadyProcessing(chat.id, m);
       return;
     }
     recallingIds.current.add(m.id);
     const key = ["agents", spaceId, "chat", chat.id] as const;
+    const snapshot = qc.getQueryData<Read>(key);
     void qc.cancelQueries({ queryKey: key, exact: true });
     const remove = (now?: Read) => {
       if (!now) return now;
@@ -1626,8 +1680,13 @@ function Conversation({
         requestAnimationFrame(() => box.current?.focus());
       }
     } catch (err) {
-      if (!active && isQueueAlreadyProcessing(err)) noteQueueAlreadyProcessing(chat.id);
-      else void qc.invalidateQueries({ queryKey: key, exact: true });
+      if (!active && isQueueAlreadyProcessing(err)) {
+        if (snapshot) qc.setQueryData(key, snapshot);
+        noteQueueAlreadyProcessing(chat.id, m);
+      } else {
+        if (snapshot) qc.setQueryData(key, snapshot);
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
     } finally {
       recallingIds.current.delete(m.id);
     }
@@ -2059,7 +2118,7 @@ function Conversation({
                         onQuote={canEdit ? handleQuoteStable : undefined}
                         onReferenceToChat={chat && projectId && mayEdit && !opt ? handleReferenceStable : undefined}
                         referenceTargets={referenceTargetChats}
-                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
+                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" && !recallLocked.has(m.id) ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={chat?.readOnly ? undefined : humanState}
                         quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
@@ -2149,7 +2208,7 @@ function Conversation({
                   </button>
                 )}
                 <ComposerErrorBar
-                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error ?? queueNotice}
+                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error}
                   onDismiss={() => {
                     approval.reset();
                     say.reset();

@@ -29,10 +29,13 @@ import {
   messageStates,
   parseReceipt,
   queuedMessageStillWaiting,
+  isQueueAlreadyProcessing,
+  markQueuedMessageProcessing,
   resolveChatAgent,
   Said,
   turnOf,
 } from "../src/agents/ChatView";
+import { ApiError } from "../src/lib/api";
 import { Avatar } from "../src/components/Avatar";
 import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
@@ -141,6 +144,21 @@ describe("a conversation", () => {
     const second = message("q2", 2);
     expect(queuedMessageStillWaiting([first, second], "q2")).toBe(true);
     expect(queuedMessageStillWaiting([first, second, answer("r1", 3, "q1")], "q2")).toBe(false);
+
+    expect(isQueueAlreadyProcessing(new ApiError(409, "already_processing", "This message has started processing and cannot be recalled."))).toBe(true);
+    expect(isQueueAlreadyProcessing(new ApiError(409, "conflict", "busy"))).toBe(false);
+    expect(isQueueAlreadyProcessing(new ApiError(404, "not_found", "gone"))).toBe(false);
+    const kept = markQueuedMessageProcessing(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" },
+      },
+      second,
+    );
+    expect(kept?.messages.map((m) => m.id)).toEqual(["q1", "q2"]);
+    expect(kept?.liveActivity?.replyToId).toBe("q2");
+    expect(messageStates(kept!.messages, kept!.liveActivity?.replyToId).human.get("q2")).toMatchObject({ status: "processing" });
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {
