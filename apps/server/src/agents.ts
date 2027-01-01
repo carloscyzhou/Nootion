@@ -1115,7 +1115,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...(row.activity.unresponsive && ["claimed", "in_progress"].includes(row.status) ? { unresponsive: row.activity.unresponsive } : {}),
         toolCalls: row.activity.toolCalls,
         filesChanged: row.activity.filesChanged,
-        tools: row.activity.tools.slice(-5),
+        tools: row.activity.tools.filter(publicRecord).slice(-5),
         ...(row.activity.commits ? { commits: row.activity.commits } : {}),
       },
       blockedReason: row.blockedReason,
@@ -5142,6 +5142,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         recordUsage(caller.agentId, task.id, input, now);
       }
 
+      if (stepsChanged && steps.length && caller.type === "agent" && caller.agentId === task.assigneeAgentId) {
+        keepTools(task, [{
+          id: `steps-${task.currentRound ?? 1}-${caller.agentId}`,
+          at: nowIso, name: "Plan", status: "success", what: `${nextDone}/${steps.length}`,
+          output: steps.map((step) => `[${step.done ? "x" : " "}] ${step.title}`).join("\n"),
+        }]);
+      }
+
       if (meaningChanged || !withinDedupWindow) {
         logEvent(spaceId, "task_progress", {
           agentId: caller.type === "agent" ? caller.agentId : null,
@@ -5276,6 +5284,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { ...use, output, truncated: true };
   };
 
+  const publicRecord = (use: { name: string; id?: string }) =>
+    use.name !== "Thinking" || !/^(think|grok-think)/.test(use.id ?? "");
+
   /** The tools used on a task, the latest at the end, each with the end of what it answered; `toolId`: that one, with all of it. Auto-repairs stuck historical running rows. */
   function listTools(caller: AgentCaller, spaceId: string, taskId: string, toolId?: string, now = new Date()): AgentToolUse[] {
     const task = db.select().from(agentTasks).where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId))).get();
@@ -5327,13 +5338,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all();
     if (!rows.length) {
       const freshTask = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();
-      return (freshTask?.activity?.tools ?? []).filter((x) => !toolId || x.id === toolId);
+      return (freshTask?.activity?.tools ?? []).filter((x) => publicRecord(x) && (!toolId || x.id === toolId));
     }
-    const all = rows.map(({ id, at, name, what, input, output, ok, ms, status, exitCode, outputState, statusReason }) => {
+    const names = new Map<string, string>();
+    for (const id of new Set(rows.map((r) => r.agentId))) {
+      if (id) names.set(id, agentRow(id)?.name ?? "");
+    }
+    const all = rows.filter(publicRecord).map(({ id, agentId, at, name, what, input, output, ok, ms, status, exitCode, outputState, statusReason }) => {
       const resolvedStatus = (status as AgentToolUse["status"]) ?? (ok === true ? "success" : ok === false ? "error" : "running");
       const resolvedOutputState = (outputState as AgentToolUse["outputState"]) ?? (output ? "captured" : resolvedStatus === "running" ? undefined : resolvedStatus === "interrupted" ? "uncollected" : "empty");
       return {
         id,
+        ...(agentId ? { agentId, agentName: names.get(agentId) } : {}),
         at: at.toISOString(),
         startedAt: at.toISOString(),
         name,
@@ -5377,6 +5393,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const touched: AgentToolUse[] = [];
     let toolProgressed = false;
     for (const incoming of input.tools) {
+      if (!publicRecord(incoming)) continue;
       const cleanWhat = sanitizeSensitiveText(incoming.what ?? "", 200);
       const cleanInput = incoming.input !== undefined ? sanitizeAgentText(incoming.input, AGENT_TOOL_USE_LIMITS.maxInputChars) : null;
       const cleanOutput = incoming.output !== undefined ? sanitizeAgentText(incoming.output, AGENT_TOOL_USE_LIMITS.maxOutputChars) : null;

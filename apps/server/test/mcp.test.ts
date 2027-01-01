@@ -464,6 +464,7 @@ describe("OAuth", () => {
 
     const toolsRes = (await call(client, "task_tools", { task_id: mainTask.id, space_id: personal })).json();
     expect(Array.isArray(toolsRes.tools)).toBe(true);
+    expect((await call(client, "task_tools", { task_id: mainTask.id, space_id: personal, kind: "steps", summary: true, limit: 1 })).json().tools).toEqual([]);
 
     const accountsRes = (await call(client, "runner_account_list", { space_id: personal })).json();
     expect(Array.isArray(accountsRes.accounts)).toBe(true);

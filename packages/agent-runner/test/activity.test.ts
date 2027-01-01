@@ -3,6 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { taskCompactDue } from "../src/runner.js";
 import { readCodexSessionContext } from "../src/account.js";
 import { resolveCliContext } from "../src/adapters.js";
 import { asOneAnswer, effectiveContextWindow, lineReader, readContextLimit, readContextTokens, toolEventsIn, toolsIn, watchRun, watchStream, watchToolStream, type RunProgress, type ToolActivityUpdate } from "../src/activity.js";
@@ -441,11 +442,12 @@ describe("real-time activity flush throttling and serialization", () => {
       follow.seen({ id: "step-1", name: "read_file", what: "activity.ts", status: "running" });
       await new Promise((r) => setTimeout(r, 30));
       expect(posts).toHaveLength(1);
-      expect(posts[0]!.tools).toMatchObject([{ id: "step-1", name: "read_file", status: "running" }]);
+      expect(posts[0]!.tools).toMatchObject([{ id: expect.stringMatching(/^step-1-/), name: "read_file", status: "running" }]);
 
       // 2. While first POST is still in-flight, tool finishes and Thinking starts -> must NOT be dropped
       follow.seen({ id: "step-1", name: "read_file", what: "activity.ts", status: "success", output: "ok" });
       follow.seen({ id: "think-2", name: "Thinking", what: "Next step", status: "running", output: "Next step" });
+      follow.seen({ id: "plan", name: "Plan", what: "Build", steps: [{ title: "Build", status: "done" }] });
       releaseFirst!();
 
       // Wait just past the 400ms coalesce window (way less than 45_000ms)
@@ -454,8 +456,9 @@ describe("real-time activity flush throttling and serialization", () => {
       const sentAfterFirst = posts.slice(1).flatMap((p) => p.tools);
       expect(sentAfterFirst).toEqual(
         expect.arrayContaining([
-          expect.objectContaining({ id: "step-1", status: "success" }),
-          expect.objectContaining({ id: "think-2", name: "Thinking", status: "running" }),
+          expect.objectContaining({ id: posts[0]!.tools[0]!.id, status: "success" }),
+          expect.objectContaining({ name: "Plan", output: "[x] Build" }),
+          expect.objectContaining({ id: expect.stringMatching(/^think-2-/), name: "Thinking", status: "running" }),
         ]),
       );
 
@@ -681,7 +684,7 @@ describe("real-time activity flush throttling and serialization", () => {
       failNext = true;
       follow.seen({ id: "step-9", name: "read_file", what: "runner.ts", status: "running" });
       await new Promise((r) => setTimeout(r, 220));
-      const realPost = posts.find((p) => p.tools.some((t) => t.id === "step-9"));
+      const realPost = posts.find((p) => p.tools.some((t) => t.id?.startsWith("step-9-")));
       expect(realPost).toBeTruthy();
       expect(realPost!.substantive).toBe(true);
       expect(typeof realPost!.progressAt).toBe("string");
@@ -1080,4 +1083,13 @@ describe("real-time activity flush throttling and serialization", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+});
+
+
+it("only compacts resumed Codex tasks at a known, valid window threshold", () => {
+  expect(taskCompactDue(null)).toBe(false);
+  expect(taskCompactDue({ contextTokens: 80 })).toBe(false);
+  expect(taskCompactDue({ contextTokens: 74, contextLimit: 100 })).toBe(false);
+  expect(taskCompactDue({ contextTokens: 75, contextLimit: 100 })).toBe(true);
+  expect(taskCompactDue({ contextTokens: 101, contextLimit: 100 })).toBe(false);
 });

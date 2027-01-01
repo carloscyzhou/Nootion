@@ -385,11 +385,12 @@ const howFar = ({ steps, progressPercent }: AgentTaskInfo) =>
 
 /** How far a task is, as a bar and in words. */
 export function TaskProgress({ task }: { task: AgentTaskInfo }) {
+  const percent = task.steps.length ? Math.round(100 * task.steps.filter((s) => s.done).length / task.steps.length) : task.progressPercent;
   return (
     <span className="flex h-4 w-full shrink-0 items-center gap-2 text-xs text-dim tabular-nums">
-      {task.progressPercent !== null && (
+      {percent !== null && (
         <>
-          <Bar value={task.progressPercent} className="min-w-0 flex-1" />
+          <Bar value={percent} className="min-w-0 flex-1" />
           <span className="shrink-0">{howFar(task)}</span>
         </>
       )}

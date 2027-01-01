@@ -149,8 +149,13 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       branch: "agent/codex-1/task-1",
       mcpUrl: "http://localhost:3000/mcp",
       agentToken: "nta_secret",
-      contextPack: sampleContextPack,
+      contextPack: { ...sampleContextPack, discussionSummary: {
+        ...sampleContextPack.discussionSummary,
+        recentMessages: [{ kind: "answer", senderName: "Carlos", body: "Only send this once", answerTo: "Which option?" }] as never,
+      } },
     });
+    expect(prompt).toContain("Which option?");
+    expect(prompt.split("Only send this once")).toHaveLength(2);
     expect(prompt).toContain("SECURITY BOUNDARY");
     expect(prompt).toContain("Export page to Markdown");
 

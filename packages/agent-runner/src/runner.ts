@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { cloneRepository, chatWorkspaceRoot } from "./projects.js";
-import { buildTaskRequirementsHeader, CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
+import { CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
 import {
   ACTIVITY_THROTTLE,
   AGENT_MAX_FILES,
@@ -41,7 +41,7 @@ import {
   type AgentWhoamiResponse,
   type RunnerAccountDesiredAction,
 } from "@nootion/shared";
-import type { PlanUsage } from "./account.js";
+import { readCodexSessionContext, type PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
 import { compactCodex } from "./native-compact.js";
@@ -2357,6 +2357,7 @@ export class AgentRunner {
     const look = () => (wt.baseCommit ? filesTouched(wt.worktreePath, wt.baseCommit) : null);
     let [toolCalls, at, telling]: [number, string | null, Promise<void> | null] = [0, new Date().toISOString(), null];
     let progressAt: string | null = null;
+    const executionId = randomUUID().slice(0, 12);
     const records = new Map<string, AgentToolUse>();
     const startedMs = new Map<string, number>();
     const dirtyIds = new Set<string>();
@@ -2462,19 +2463,20 @@ export class AgentRunner {
         // Raw stdout/stderr bytes count as liveness only, never substantive progress.
         if (!tool) return;
         if (tool.name || tool.what) this.lastTurnTool = [tool.name, tool.what].filter(Boolean).join(" ").slice(0, 200);
-        // Plan/step updates count as substantive progress even when task.steps is updated via task_update_progress.
-        if (tool.steps) {
-          progressAt = nowIso;
-          return;
-        }
         progressAt = nowIso;
-        const id = tool.id?.trim() || `tool-${++seq}`;
+        // CLI item IDs restart on resume. Keep each execution separate, including its last plan.
+        if (tool.steps) {
+          tool = { ...tool, id: PLAN_TOOL_ID, name: "Plan", status: "success",
+            output: tool.steps.map((step) => `[${step.status === "done" ? "x" : step.status === "running" ? ">" : " "}] ${step.title}`).join("\n") };
+        }
+        const localId = tool.id?.trim() || `tool-${++seq}`;
+        const id = `${localId.slice(0, 115)}-${executionId}`;
         const existing = records.get(id);
         const terminal = isTerminal(tool.status);
         let statusChanged = !existing;
         let nextStatus: AgentToolUse["status"] = tool.status ?? "running";
         if (!existing) {
-          toolCalls++;
+          if (tool.name !== "Thinking" && tool.name !== "Plan") toolCalls++;
           const startIso = tool.startedAt ?? nowIso;
           const startNum = Date.parse(startIso) || nowMs;
           startedMs.set(id, startNum);
@@ -2716,16 +2718,8 @@ export class AgentRunner {
       );
       let currentSessionId = sessionDecision.sessionId ?? undefined;
       let seenMessageSeq = Number(contextPack.discussionSummary.nextCursor?.replace("seq:", "") ?? 0) || Math.max(0, ...contextPack.discussionSummary.recentMessages.map((m) => m.seq));
-      let followUpPrompt: string | undefined = sessionDecision.recoveryContext
-        ? buildTaskRequirementsHeader({
-            id: activeTask.id,
-            title: activeTask.title,
-            description: activeTask.description,
-            acceptanceCriteria: activeTask.acceptanceCriteria,
-            currentRound: activeTask.currentRound,
-            recoveryContext: sessionDecision.recoveryContext,
-          })
-        : undefined;
+      // A fresh execution already includes the complete task card.
+      let followUpPrompt: string | undefined = sessionDecision.recoveryContext ?? undefined;
       let lastSummary = "";
       let lastStderr = "";
       let lastPrUrl: string | null = null;
@@ -2775,6 +2769,17 @@ export class AgentRunner {
         let execRes: Awaited<ReturnType<AgentExecutor>> | null = null;
         try {
           releaseFairSlot = this.config.fairQueue ? await this.config.fairQueue.acquire(me.ownerUserId, stepAbort.signal) : null;
+          if (me.kind === "codex" && currentSessionId) {
+            const usage = readCodexSessionContext(currentSessionId, os.homedir());
+            if (taskCompactDue(usage)) {
+              try {
+                await (this.config.compactCodex ?? compactCodex)(currentSessionId, wt.worktreePath, stepAbort.signal, tune.model || undefined);
+              } catch (err) {
+                stepAbort.signal.throwIfAborted();
+                this.log("warn", `Task compaction unconfirmed, retaining session: ${short((err as Error).message)}`);
+              }
+            }
+          }
           execRes = await this.executor({
             onActivity: activity.seen,
             kind: me.kind,
@@ -3175,4 +3180,12 @@ export function chatDirectory(
   const dir = chatWorkspaceRoot(config.home ?? os.homedir(), config.dataDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
+}
+
+
+/** Use only the last turn's actual window, never cumulative task usage. */
+export function taskCompactDue(usage: ReturnType<typeof readCodexSessionContext>): boolean {
+  const used = usage?.contextTokens;
+  const limit = usage?.contextLimit;
+  return !!used && !!limit && limit > 0 && used <= limit && used >= limit * 0.75;
 }

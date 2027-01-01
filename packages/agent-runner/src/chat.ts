@@ -244,10 +244,11 @@ export interface ChatSession {
   told: Record<string, string>;
 }
 
-/** What surrounds a conversation, part by part: told again only where it changed. What is left of a plan, by tens. */
+/** What surrounds a conversation, part by part: told again only where it changed. Availability changes independently of model catalogs. */
 export const chatParts = (ctx: AgentChatContext): Record<string, string> => ({
   "Rules (set by the space's people)": ctx.rules,
-  "The team": JSON.stringify(ctx.team.map((a) => ({ ...a, left: a.left === null ? null : Math.ceil(a.left / 10) * 10 }))),
+  "The team": JSON.stringify(ctx.team.map(({ name, kind, duty, models, efforts }) => ({ name, kind, duty, models, efforts }))),
+  "Team availability": JSON.stringify(ctx.team.map(({ name, online, left }) => ({ name, online, left }))),
   "Open tasks": JSON.stringify(ctx.tasks),
   "Recent completed tasks": JSON.stringify(ctx.recentDoneTasks ?? []),
   "Recent cancelled tasks": JSON.stringify(ctx.recentCancelledTasks ?? []),

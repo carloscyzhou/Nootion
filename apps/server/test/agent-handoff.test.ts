@@ -61,6 +61,26 @@ async function runner(token: string, config: Partial<AgentRunnerConfig>) {
 }
 
 describe("a task that goes to another agent", () => {
+  it("keeps one checklist per reporting agent and excludes internal records", async () => {
+    const [a, b] = [await agent("A"), await agent("B")];
+    const task = await newTask({ assigneeAgentIds: [a.id] });
+    await a.on(task.id, "claim", { branch: "agent/a/task-1", worktree: "/tmp/w" });
+    await a.on(task.id, "progress", { progressNote: "Starting", steps: steps(1) });
+    await a.on(task.id, "progress", { progressNote: "Written", steps: steps(2) });
+    const at = new Date().toISOString();
+    expect((await a.on(task.id, "activity", { at, toolCalls: 1, filesChanged: 0, tools: [
+      { id: "think-old", name: "Thinking", what: "internal", at },
+      { id: "said-old", name: "Thinking", what: "public", at },
+    ] })).status).toBe(200);
+    expect((await taskOf(task.id)).activity?.tools.map((u) => u.id)).toEqual(["said-old"]);
+    const read = async () => (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools;
+    expect(await read()).toMatchObject([{ name: "Plan", what: "2/4", agentId: a.id }, { id: "said-old" }]);
+    expect((await a.on(task.id, "handoff", { toAgentId: b.id, handoffNote: "Continue" })).status).toBe(200);
+    expect((await b.on(task.id, "claim")).task.assigneeAgentId).toBe(b.id);
+    await b.on(task.id, "progress", { progressNote: "Tested", steps: steps(3) });
+    expect(await read()).toMatchObject([{ agentId: a.id }, { id: "said-old" }, { agentId: b.id, what: "3/4" }]);
+  });
+
   it("keeps its progress, steps, commits and tokens, over a chain of handoffs, and the first one can't go on with it", async () => {
     const [a, b] = [await agent("A"), await agent("B")];
     const task = await newTask({ assigneeAgentIds: [a.id] });
@@ -366,13 +386,21 @@ describe("conversations with agents", () => {
       await say(id, `Part ${i} ${"x".repeat(6000)}`);
       await answers(id, i + 1);
     }
+    const first = await read(id);
+    expect(first.chat.summary).toBe("");
+    for (let i = 5; i < 7; i++) {
+      await say(id, `Part ${i} ${"x".repeat(6000)}`);
+      await answers(id, i + 1);
+    }
     const { chat: now, messages } = await read(id);
     expect(now.summary).toContain("Decided: SQLite");
-    expect(messages).toHaveLength(10);
+    expect(now.summary).toContain(first.messages[0]!.id);
+    expect(messages).toHaveLength(14);
     const last = prompts.at(-1)!;
     expect(last).toContain("Decided: SQLite");
     expect(last).not.toContain("Part 0");
-    expect(last).toContain("Part 4");
+    expect(last).toContain("Part 1");
+    expect(last).toContain("Part 6");
   });
 
   it("make tasks for whoever has enough of their plan left, and say why", async () => {

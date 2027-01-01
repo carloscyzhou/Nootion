@@ -1549,18 +1549,28 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_tools",
     {
       title: "List task tool calls",
-      description: "Lists the sanitized CLI tool calls recorded during a task's execution, or fetches a single tool record by tool_id. Public progress thoughts stay in the trace; the model's raw reasoning stream is left out.",
+      description: "Retained task execution history by agent. Public progress, tool calls and per-run plans. Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
       inputSchema: {
         task_id: id("task"),
         tool_id: z.string().max(128).optional().describe("Optional specific tool record id."),
+        agent_id: id("agent").optional(),
+        kind: z.enum(["thinking", "tools", "steps"]).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        summary: z.boolean().optional().describe("Omit inputs and outputs."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ task_id, tool_id, space_id }) => {
+    async ({ task_id, tool_id, space_id, agent_id, kind, limit, summary }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       const qs = tool_id ? `?id=${encodeURIComponent(tool_id)}` : "";
-      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/tools${qs}`));
+      const result = await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/tools${qs}`) as { tools: Record<string, unknown>[] };
+      const matched = result.tools.filter((item) => {
+        const category = item.name === "Thinking" ? "thinking" : item.name === "Plan" ? "steps" : "tools";
+        return (!agent_id || agent_id === item.agentId) && (!kind || category === kind);
+      });
+      const items = limit ? matched.slice(-limit) : matched;
+      return json({ tools: summary ? items.map(({ id, at, name, what, agentId, agentName, status }) => ({ id, at, name, what, agentId, agentName, status })) : items });
     },
   );
 

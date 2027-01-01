@@ -222,14 +222,6 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
   if (task.handoffNote && task.handoffNote !== pack?.note) {
     sections.push("", "### Handoff Note from Previous Agent", task.handoffNote);
   }
-  const answers = discussionSummary.recentMessages.filter((m) => m.kind === "answer" && m.answerTo);
-  if (answers.length > 0) {
-    sections.push(
-      "",
-      "### Answers to What You Asked",
-      ...answers.map((m) => `- Asked: ${m.answerTo!.slice(0, 1000)}\n  ${m.senderName}: ${m.body}`),
-    );
-  }
   if (discussionSummary.latestReviewFeedback) {
     sections.push("", "### Latest Review Feedback to Address", discussionSummary.latestReviewFeedback);
   }
@@ -253,7 +245,10 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     sections.push(
       "",
       `### Recent Discussion${discussionSummary.rollingSummary ? ` (${discussionSummary.rollingSummary})` : ""}`,
-      ...discussionSummary.recentMessages.map((m) => `- [${m.kind}] ${m.senderName}: ${m.body}`),
+      ...discussionSummary.recentMessages.map((m) => {
+        const question = m.kind === "answer" && m.answerTo ? `Asked: ${m.answerTo.slice(0, 1000)}\n  ` : "";
+        return `- [${m.kind}] ${question}${m.senderName}: ${m.body}`;
+      }),
     );
   }
 

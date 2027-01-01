@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { api } from "../lib/api";
@@ -75,11 +75,6 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
         </div>
         <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-dim">
           <LastSign task={task} />
-          {task.steps.length > 0 && (
-            <span className="shrink-0 whitespace-nowrap tabular-nums">
-              {t("agents.steps", { done: task.steps.filter((s) => s.done).length, total: task.steps.length })}
-            </span>
-          )}
         </div>
       </div>
 
@@ -88,7 +83,7 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
       )}
 
       {/* Fixed-height scrollable tool usage log */}
-      <ToolLog task={task} />
+      <ToolLog key={task.id} task={task} />
     </div>
   );
 }
@@ -147,7 +142,7 @@ export function groupProcessSegments(tools: AgentToolUse[]): { use: AgentToolUse
   const segments: { use: AgentToolUse; i: number }[][] = [];
   tools.forEach((use, i) => {
     const last = segments.at(-1);
-    if (use.name !== "Thinking" && last && last[0]!.use.name !== "Thinking") last.push({ use, i });
+    if (use.name !== "Thinking" && use.name !== "Plan" && last && !["Thinking", "Plan"].includes(last[0]!.use.name) && last[0]!.use.agentId === use.agentId) last.push({ use, i });
     else segments.push([{ use, i }]);
   });
   return segments;
@@ -171,7 +166,7 @@ function renderProcessSegment(
   scope: "chat" | "task",
 ) {
   if (seg.length === 1 || seg[0]!.use.name === "Thinking") return seg.map(({ use, i }) => renderItem(use, i));
-  const key = `g-${seg[0]!.i}`;
+  const key = `g-${seg[0]!.use.id ?? seg[0]!.i}`;
   return (
     <ToolGroup
       key={key}
@@ -224,13 +219,6 @@ function renderOpenSegment(
  * @param scope Chat process log or task tool log.
  * @param taskId Task whose tool log holds the full thought.
  */
-/**
- * Public thought as prose. Task lists carry a shortened copy, so a truncated thought is read in full.
- * @param use The thinking record.
- * @param active Whether the turn or task is still running.
- * @param scope Chat process log or task tool log.
- * @param taskId Task whose tool log holds the full thought.
- */
 function ThinkingProse({ use, active, scope, taskId }: { use: AgentToolUse; active: boolean; scope: "chat" | "task"; taskId?: string }) {
   if (scope === "task" && use.truncated && use.id && taskId) {
     return <TaskThinkingProse use={use} active={active} taskId={taskId} />;
@@ -272,6 +260,12 @@ function ThinkingProseBody({
   prose: string;
 }) {
   if (!prose) return null;
+  if (use.name === "Plan") return (
+    <div data-task-plan className="min-w-0 text-xs text-dim">
+      <div className="h-5 truncate font-medium">{use.id?.startsWith("steps-") ? t("agents.task.progress") : "CLI"} / {t("agents.tools.plans")}</div>
+      <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{prose}</p>
+    </div>
+  );
   const outcome = toolOutcome(use, active);
   return (
     <div
@@ -302,11 +296,14 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
     refetchInterval: active ? 5000 : false,
-    placeholderData: keepPreviousData,
+    enabled: open,
   });
 
-  const rawTools = query.data?.tools?.length ? query.data.tools : (task.activity?.tools ?? []);
-  const tools = rawTools.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
+  const rawTools = query.data?.tools ?? task.activity?.tools ?? [];
+  const [filter, setFilter] = useState("all");
+  const visible = rawTools.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
+  const category = (u: AgentToolUse) => u.name === "Thinking" ? "thinking" : u.name === "Plan" ? "steps" : "tools";
+  const tools = filter === "all" ? visible : visible.filter((u) => category(u) === filter);
   const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
   const [nowMs, setNowMs] = useState(() => Date.now());
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -338,7 +335,7 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
     } else if (prev > 0 && tools.length > prev) {
       setUnseen((n) => n + (tools.length - prev));
     }
-  }, [streamSig, tools.length]);
+  }, [streamSig, tools.length, open, filter]);
 
   const handleScroll = () => {
     const el = scrollRef.current;
@@ -358,14 +355,18 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
     setUnseen(0);
   };
 
-  if (!active && tools.length === 0) return null;
+  if (!active && !visible.length && !task.activity?.toolCalls && !task.steps.length && !open) return null;
 
-  const thinkingCount = tools.filter((u) => u.name === "Thinking").length;
-  const toolCount = tools.length - thinkingCount;
+  const filters = [
+    ["all", t("agents.activity.all")],
+    ["thinking", t("agents.chat.thinking")],
+    ["tools", t("agents.tools.title")],
+    ["steps", t("agents.tools.plans")],
+  ] as const;
   const segments = groupProcessSegments(tools);
   const renderTaskItem = (use: AgentToolUse, i: number) => {
     const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
-    if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" taskId={task.id} />;
+    if (use.name === "Plan" || use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" taskId={task.id} />;
     const isOpen = !!expanded[key];
     const outcome = toolOutcome(use, active);
     const startedNum = Date.parse(use.startedAt ?? use.at);
@@ -391,23 +392,39 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
-        disabled={!tools.length && !active}
         className="flex h-7 w-full items-center gap-2 text-left outline-none enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
       >
         <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
-        <h3 className="truncate text-xs font-semibold text-dim">{t("agents.tools.title")}</h3>
-        {thinkingCount > 0 && <Badge className="shrink-0">{t("agents.chat.thinkingCount", { count: thinkingCount })}</Badge>}
-        {(toolCount > 0 || thinkingCount === 0) && <Badge className="shrink-0">{t("agents.tools.count", { count: toolCount })}</Badge>}
-        {tools.length > 0 && <ChevronRight size={14} className={`ml-auto shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
+        <h3 className="min-w-0 truncate text-xs font-semibold text-dim">{t("agents.tools.process")}</h3>
+        <ChevronRight size={16} className={`ml-auto shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
       </button>
 
       {open && (
         <div className="flex h-64 flex-col overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
-          {tools.length === 0 ? (
+          <div className="flex h-9 min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2">
+            {filters.map(([value, label]) => {
+              const count = visible.filter((u) => category(u) === value).length;
+              if (!count && value !== "all" && value !== filter) return null;
+              return <button key={value} type="button" aria-pressed={filter === value} title={label}
+                className="h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-dim tabular-nums outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent aria-pressed:bg-fill aria-pressed:text-ink"
+                onClick={() => { setFilter(value); setExpanded({}); }}>{label}{count ? ` ${count}` : ""}</button>;
+            })}
+          </div>
+          {query.isError ? (
+            <button type="button" className="h-9 text-xs text-bad" onClick={() => void query.refetch()}>{query.error.message} · {t("agents.chat.retry")}</button>
+          ) : query.isPending && !visible.length ? (
+            <div className="h-9 animate-pulse p-2 text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+          ) : tools.length === 0 ? (
             <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
           ) : (
             <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-2" data-live-tools>
-              {segments.map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderTaskItem, active, "task"))}
+              {segments.map((seg) => {
+                const { use, i } = seg[0]!;
+                return <div key={use.id ?? i} className="min-w-0">
+                  {use.agentName && <div className="h-5 truncate text-xs font-medium text-dim tabular-nums" title={use.agentName}>{use.agentName} {clock(use.at)}</div>}
+                  {renderOpenSegment(seg, expanded, setExpanded, renderTaskItem, active, "task")}
+                </div>;
+              })}
             </div>
           )}
 

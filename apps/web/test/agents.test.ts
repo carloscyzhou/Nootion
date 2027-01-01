@@ -3,7 +3,7 @@ import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { AGENT_EVENT_TYPES, chosenModel, isQuotaThresholdReached, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
+import { t, AGENT_EVENT_TYPES, chosenModel, isQuotaThresholdReached, leastLeft, leftOf, setLocaleResolver, sanitizeAgentText, sortPlanWindows, type AgentInfo, type AgentMessageInfo, type AgentQuota, type AgentTaskInfo } from "@nootion/shared";
 import {
   agentBlockedCount,
   agentsOf,
@@ -769,6 +769,8 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   );
   expect(html).toContain("h-64");
   expect(html).toContain("data-task-thinking-prose");
+  expect(html).toContain(t("agents.tools.process"));
+  expect(html).toContain(t("agents.tools.title") + " 3");
   expect(html).toContain("data-task-thinking-outside");
   expect(html).toContain("Inspecting layout details");
   expect(html).toContain("Verifying tests");

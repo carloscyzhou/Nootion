@@ -10,6 +10,7 @@ import { Progress } from "../ui/progress";
 import { isAtWork } from "./Board";
 import { holdersOf, progressText, spacePath, useAgentSpace } from "./data";
 import { AgentMark, agentState, Ago, cardClass, CopyMarkdownButton, headingClass, LastSign, StatusText } from "./parts";
+import { ProgressSection } from "./ToolLog";
 import { RichText } from "./RichText";
 
 export interface RollupResult {
@@ -166,20 +167,10 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
   const dispatcherName =
     dispatcherAgent?.name ?? task.dispatcherName ?? (task.createdByType === "human" ? (task.createdByName ?? dispatcherHuman?.name ?? null) : task.createdByName ?? null);
 
-  const hasMultiAgent =
-    subtasks.length > 0 ||
-    spawned.length > 0 ||
-    assignees.length > 1 ||
-    !!handoffAgent ||
-    !!task.handoff ||
-    task.invited.length > 0 ||
-    (!!reviewerAgent && !holderIds.includes(reviewerAgent.id)) ||
-    chain.length > 1;
-
   const exchangesQuery = useQuery({
     queryKey: ["agents", spaceId, "collab-thread", task.id, subtasks.length],
     queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?taskId=${encodeURIComponent(task.id)}&withTasks=1&limit=100`)),
-    enabled: hasMultiAgent,
+    refetchInterval: isAtWork(task) ? 10000 : false,
   });
 
   const exchanges = useMemo(() => {
@@ -187,14 +178,14 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
     return msgs
       .filter(
         (m) =>
+          m.kind === "answer" ||
           m.kind === "question" ||
           m.kind === "mention" ||
           m.body.startsWith("🤝") ||
           m.fromType === "agent" ||
           !!m.toAgentId ||
           m.mentions.length > 0,
-      )
-      .slice(-20);
+      );
   }, [exchangesQuery.data]);
 
   const rollup = useMemo(() => rollupProgress(task, subtasks), [task, subtasks]);
@@ -428,14 +419,18 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
       )}
 
       {/* Chronological cross-agent messages, questions & handoffs (long messages collapsed by default) */}
-      {hasMultiAgent && (
+      {(exchanges.length > 0 || exchangesQuery.isError || exchangesQuery.isPending || subtasks.length > 0) && (
         <div className="space-y-2.5 p-4 @3xl:p-5" data-collab-exchanges>
           <div className="flex items-center gap-2">
             <MessageSquare size={14} className="shrink-0 text-dim" aria-hidden />
             <h3 className="text-xs font-semibold text-dim">{t("agents.collab.exchanges")}</h3>
             {exchanges.length > 0 && <Badge className="tabular-nums">{exchanges.length}</Badge>}
           </div>
-          {exchanges.length === 0 ? (
+          {exchangesQuery.isError ? (
+            <button type="button" className="h-9 text-xs text-bad" onClick={() => void exchangesQuery.refetch()}>{exchangesQuery.error.message} · {t("agents.chat.retry")}</button>
+          ) : exchangesQuery.isPending ? (
+            <div className="h-9 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+          ) : exchanges.length === 0 ? (
             <p className="text-xs text-dim">{t("agents.collab.exchangesEmpty")}</p>
           ) : (
             <ol className="ag-scroll max-h-96 space-y-2.5 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3">
@@ -609,6 +604,7 @@ function TaskTreeNode({
   onOpenTask: (id: string) => void;
 }) {
   const lead = agents[0];
+  const [showProcess, setShowProcess] = useState(false);
   const stepsDone = task.steps.filter((s) => s.done).length;
   const percent =
     task.status === "done"
@@ -669,6 +665,14 @@ function TaskTreeNode({
           </span>
           {isAtWork(task) ? <LastSign task={task} className="shrink-0" /> : <Ago at={task.updatedAt} className="shrink-0 tabular-nums" />}
         </div>
+        {!current && (
+          <div className="mt-2 min-w-0">
+            <button type="button" className="flex h-8 items-center gap-2 text-xs text-dim hover:text-ink" aria-expanded={showProcess} onClick={() => setShowProcess(!showProcess)}>
+              <ChevronRight size={16} className={showProcess ? "rotate-90" : ""} />{t("agents.task.progress")}
+            </button>
+            {showProcess && <ProgressSection task={task} />}
+          </div>
+        )}
       </div>
     </li>
   );

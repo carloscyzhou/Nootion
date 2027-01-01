@@ -322,6 +322,11 @@ describe("persistent conversation session reuse", () => {
       keyOf,
     });
     expect(incrementalTurn2).toContain("previous-thread");
+    const availability = buildChatFollowUp({ ...ctx, team: ctx.team.map((member) => ({ ...member, left: 25 })) }, session, {
+      message: ctx.messages[2]!, before: [], keyOf,
+    });
+    expect(availability).toContain('"left":25');
+    expect(availability).not.toContain("## The team, as it is now");
 
     const batch = { message: asOne([ctx.messages[2]!, { ...ctx.messages[2]!, id: "m4", seq: 4, body: "再支持图片" }]), before: [] };
     for (const prompt of [
