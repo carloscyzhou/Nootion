@@ -1,5 +1,16 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
+/** Bound elastic scroll readings before using them to detect a direction reversal. */
+export function chatScrollPosition(
+  el: Pick<HTMLElement, "scrollTop" | "scrollHeight" | "clientHeight">,
+  previousHeight = el.clientHeight,
+  following = false,
+) {
+  const max = Math.max(0, el.scrollHeight - el.clientHeight);
+  if (following || el.scrollTop >= max - 1) return max;
+  return Math.max(0, Math.min(max, el.scrollTop + previousHeight - el.clientHeight));
+}
+
 export interface MobileScrollDecisionInput {
   scrollTop: number;
   lastScrollTop: number;

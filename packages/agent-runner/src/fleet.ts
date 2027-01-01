@@ -7,7 +7,8 @@ import { detectAvailableClis, findCli, defaultsOf, tuningOf } from "./clis.js";
 import { connectFound, prepareMcp, savedComputers, savedConnections, type SavedConnection } from "./connect.js";
 import { claimPersonalRunner, PersonalRunnerControl, readControlConfig } from "./control.js";
 import { FairCliQueue } from "./fair-queue.js";
-import { acquireInstanceLock, readInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { acquireInstanceLock, isInstanceLockLive, readInstanceLock, type AcquiredInstanceLock } from "./lock.js";
+import { recoverLaunchJob } from "./service.js";
 import { runnerLogPath } from "./log.js";
 import { cliEnvForProfile, defaultDataDir, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
 import { AgentRunner, isQuotaProbeDisabled, type AgentRunnerConfig } from "./runner.js";
@@ -15,13 +16,14 @@ import {
   checkAndStageRunnerUpdate,
   installedRunnerPath,
   isRunningInstalledRunner,
-  restartRunnerProcess,
+  restartAfterCleanup,
   sha256File,
 } from "./self-update.js";
 
 /** The agents of a computer for one Nootion user profile, one runner per command line: started as those come, stopped as they go. */
 export class Fleet {
   private readonly runners = new Map<string, AgentRunner>();
+  private readonly missedJobs = new Set<string>();
   private readonly starting = new Set<string>();
   /** Disconnected in Nootion: left alone until connected again. */
   private readonly refused = new Set<string>();
@@ -218,11 +220,11 @@ export class Fleet {
           home: this.opts.home,
           dataDir: this.dataDir,
           config: controlCfg,
+          startedRunnerHash: this.startedRunnerHash,
           fetchFn: this.opts.fetchFn,
           log: (m) => this.say(m),
           onRestart: async () => {
-            await this.stop();
-            restartRunnerProcess();
+            await restartAfterCleanup(() => this.stop(), (message) => this.say(message));
           },
           onUnbind: async () => {
             await this.stop();
@@ -285,6 +287,17 @@ export class Fleet {
     }
     for (const c of present) if (!this.refused.has(c.token)) void this.run(c);
     if (!this.opts.managedAccount && !this.opts.profile?.serviceId) {
+      if (process.platform === "darwin" && this.opts.background && !this.stopped) {
+        for (const account of listAccounts(home)) {
+          const sid = account.serviceId;
+          if (!account.enabled || !savedConnections(home, account.dataDir).length || isInstanceLockLive(account.dataDir)) {
+            this.missedJobs.delete(sid);
+            continue;
+          }
+          const result = recoverLaunchJob(sid, this.missedJobs);
+          if (result) this.say(`Inactive account service ${sid}: kickstart ${result}`);
+        }
+      }
       const byBase = new Map<string, string>();
       for (const c of savedConnections(home, dataDir)) if (!byBase.has(c.baseUrl)) byBase.set(c.baseUrl, c.token);
       for (const [baseUrl, token] of byBase) {
@@ -322,8 +335,7 @@ export class Fleet {
       const busy = [...this.runners.values()].some((r) => r.isBusy);
       if (busy) return;
       this.say("All agents idle: restarting runner to apply update.");
-      await this.stop();
-      restartRunnerProcess();
+      await restartAfterCleanup(() => this.stop(), (message) => this.say(message));
     } finally {
       this.checkingUpdate = false;
     }

@@ -6,6 +6,7 @@ import {
   AGENT_CLI_KINDS,
   AGENT_TOKEN_PREFIX,
   cliSupportsKeyLogin,
+  gatewayBaseUrl,
   isBuiltInCli,
   parseLoopbackCallbackUrl,
   redactSecrets,
@@ -40,7 +41,7 @@ import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type Vers
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
-import { currentWorkspaceConfig, inspectWorkDir, setWorkDir } from "./projects.js";
+import { chatWorkspaceRoot, currentWorkspaceConfig, defaultCloneRoot, explicitSpaceProject, inspectWorkDir, savedReposDir, setWorkDir } from "./projects.js";
 import { readRemoteFile } from "./remote-file.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
@@ -299,6 +300,7 @@ export interface PersonalRunnerControlOptions {
   heartbeatIntervalMs?: number;
   pollTimeoutMs?: number;
   cliCheckIntervalMs?: number;
+  startedRunnerHash?: string | null;
   onRestart?: () => Promise<void> | void;
   onUnbind?: () => Promise<void> | void;
   /** Test hooks for mocking CLI detection, installation/upgrade, login spawn, and callback replay. */
@@ -331,7 +333,12 @@ export class PersonalRunnerControl {
   /** When this process started, sent on every heartbeat so the server can close a restart the old process left open. */
   private readonly bootedAt = new Date().toISOString();
 
-  constructor(private readonly opts: PersonalRunnerControlOptions) {}
+  private readonly startedHash: string;
+
+  constructor(private readonly opts: PersonalRunnerControlOptions) {
+    // Another account can replace the shared bundle before this process restarts.
+    this.startedHash = opts.startedRunnerHash ?? sha256File(installedRunnerPath(opts.home)) ?? "";
+  }
 
   private get fetchFn(): typeof fetch {
     return this.opts.fetchFn ?? fetch;
@@ -357,14 +364,30 @@ export class PersonalRunnerControl {
         authorization: `Bearer ${this.opts.config.runnerToken}`,
       },
       body: JSON.stringify(body),
-      signal,
+      signal: signal ?? AbortSignal.timeout(15_000),
     });
     const data = (await res.json().catch(() => null)) as T | null;
     return { ok: res.ok, status: res.status, data };
   }
 
   private async updateCommand(commandId: string, update: RunnerCommandUpdateInput): Promise<void> {
-    await this.request(`/api/runner/commands/${commandId}/update`, update).catch(() => {});
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await this.request(`/api/runner/commands/${commandId}/update`, update, AbortSignal.timeout(8000)).catch(() => null);
+      if (res?.ok) return;
+      if (update.appendLogs || (res && res.status < 500)) break;
+    }
+    this.log(`Command ${commandId} status ${update.status} was not acknowledged`);
+  }
+
+  private async reportMaintenance(id: string, progress: string, result: Record<string, unknown> = {}, status: "running" | "succeeded" = "running") {
+    const response = await this.request<{ command: RunnerCommandInfo }>(
+      `/api/runner/commands/${id}/update`,
+      { status, progress, result: { bootedAt: this.bootedAt, ...result } },
+      AbortSignal.timeout(10_000),
+    );
+    if (!response.ok || response.data?.command?.status !== status) {
+      throw new Error("Runner maintenance was not acknowledged");
+    }
   }
 
   async refreshCliTools(checkLatest: boolean): Promise<RunnerCliToolInfo[]> {
@@ -381,8 +404,17 @@ export class PersonalRunnerControl {
   }
 
   async sendHeartbeat(cliTools?: RunnerCliToolInfo[]): Promise<RunnerCommandInfo[]> {
-    const runnerVersion = sha256File(installedRunnerPath(this.opts.home))?.slice(0, 12) ?? "dev";
+    const runnerVersion = this.startedHash.slice(0, 12) || "dev";
     const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
+    const { home, config } = this.opts;
+    workspaceConfig.accountRoots = listAccounts(home)
+      .filter((a) => !a.loginPending && a.ownerUserId === config.ownerUserId && a.baseUrl?.replace(/\/+$/, "") === this.baseUrl)
+      .slice(0, 100)
+      .map((a) => ({
+        account: a.accountId.slice(0, 120),
+        chat: (explicitSpaceProject(home, "", a.dataDir, path.join(home, ".nootion")) ?? chatWorkspaceRoot(home, a.dataDir)).slice(0, 500),
+        repos: (savedReposDir(home, a.dataDir) ?? defaultCloneRoot(home, a.dataDir)).slice(0, 500),
+      }));
     const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {
       machine: this.opts.config.machine || os.hostname(),
       platform: process.platform,
@@ -670,7 +702,7 @@ export class PersonalRunnerControl {
       return;
     }
 
-    if (cmd.type === "account_login_key") {
+    if (cmd.type === "account_login_key" || cmd.type === "account_login_gateway") {
       await this.handleLoginKey(cmd);
       return;
     }
@@ -750,28 +782,30 @@ export class PersonalRunnerControl {
     }
 
     if (cmd.type === "runner_restart") {
-      await this.updateCommand(cmd.id, { status: "running", progress: "Restarting personal runner..." });
-      await this.updateCommand(cmd.id, { status: "succeeded", progress: "Restarting personal runner..." });
+      await this.reportMaintenance(cmd.id, "Restarting personal runner...");
       if (this.opts.onRestart) await this.opts.onRestart();
       else restartRunnerProcess();
       return;
     }
 
     if (cmd.type === "runner_update") {
-      await this.updateCommand(cmd.id, { status: "running", progress: "Downloading the latest runner..." });
+      await this.reportMaintenance(cmd.id, "Downloading the latest runner...", { staging: true });
       const runnerPath = installedRunnerPath(this.opts.home);
-      const startedHash = sha256File(runnerPath) ?? "";
+      const startedHash = this.startedHash;
       try {
         const res = await checkAndStageRunnerUpdate({
           baseUrl: this.baseUrl,
           runnerPath,
           startedHash,
+          strict: true,
           fetchFn: this.fetchFn,
         });
-        await this.updateCommand(cmd.id, {
-          status: "succeeded",
-          progress: res.updated ? "Runner updated; restarting..." : "Runner is already up to date; restarting...",
-          result: { updated: res.updated, downloaded: res.downloaded, nextHash: res.nextHash ?? startedHash },
+        if (!res.updated) {
+          await this.reportMaintenance(cmd.id, "Runner already up to date", { updated: false }, "succeeded");
+          return;
+        }
+        await this.reportMaintenance(cmd.id, "Restarting personal runner...", {
+          updated: res.updated, downloaded: res.downloaded, nextHash: res.nextHash ?? startedHash,
         });
       } catch (err) {
         await this.updateCommand(cmd.id, { status: "failed", error: (err as Error).message.slice(0, 300) });
@@ -928,6 +962,11 @@ export class PersonalRunnerControl {
       await this.updateCommand(cmd.id, { status: "failed", error: `CLI "${kind}" does not support API key login.` });
       return;
     }
+    const baseUrl = cmd.type === "account_login_gateway" ? gatewayBaseUrl(kind, payload.baseUrl) : null;
+    if (cmd.type === "account_login_gateway" && !baseUrl) {
+      await this.updateCommand(cmd.id, { status: "failed", error: "Invalid gateway URL or unsupported CLI." });
+      return;
+    }
     if (apiKey.length < 8) {
       await this.updateCommand(cmd.id, { status: "failed", error: "API key is missing." });
       return;
@@ -939,28 +978,35 @@ export class PersonalRunnerControl {
     }
 
     const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : undefined;
+    const claim = await this.request<{ command: RunnerCommandInfo }>(
+      `/api/runner/commands/${cmd.id}/update`, { status: "running" }, AbortSignal.timeout(8000),
+    );
+    if (!claim.ok || !claim.data?.command) throw new Error("Key login was not acknowledged by the server.");
+    if (claim.data.command.status !== "running") return;
     const account = createAccount(this.opts.home, {
       kind,
       label,
       enabled: true,
       loginPending: true,
     });
-    ensureAccountCliDirs(account);
-    storeAccountApiKey(account.cliConfigDir, apiKey);
-    const isolatedEnv = cliEnvForAccount(account);
-    const fullEnv: NodeJS.ProcessEnv = isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv));
+    try {
+      ensureAccountCliDirs(account);
+      storeAccountApiKey(account.cliConfigDir, apiKey, baseUrl);
+      const isolatedEnv = cliEnvForAccount(account);
+      const fullEnv: NodeJS.ProcessEnv = isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv));
 
-    await this.updateCommand(cmd.id, { status: "running", progress: `Binding API key for ${kind}...` });
-    const logged = await loginAccountWithApiKey(kind, this.opts.home, fullEnv, apiKey, undefined, binary);
-    if (!logged.ok) {
+      const logged = await loginAccountWithApiKey(kind, this.opts.home, fullEnv, apiKey, undefined, binary);
+      if (!logged.ok) {
+        await this.updateCommand(cmd.id, {
+          status: "failed",
+          error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 400),
+        });
+        return;
+      }
+      await this.completeCliLogin(cmd, account, kind, label, isolatedEnv, fullEnv, payload);
+    } finally {
       this.cleanupPendingAccount(account);
-      await this.updateCommand(cmd.id, {
-        status: "failed",
-        error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 400),
-      });
-      return;
     }
-    await this.completeCliLogin(cmd, account, kind, label, isolatedEnv, fullEnv, payload);
   }
 
   /** After a CLI is signed in, merge duplicate fingerprints, connect to Nootion, and start the account. */
@@ -985,7 +1031,8 @@ export class PersonalRunnerControl {
             a.accountId !== account.accountId &&
             a.kind === kind &&
             ((summary.fingerprint && a.fingerprint === summary.fingerprint) ||
-              (summary.label && a.maskedHandle && a.maskedHandle.toLowerCase() === summary.label.toLowerCase())),
+              (cmd.type !== "account_login_gateway" && cmd.type !== "account_login_key" &&
+                summary.label && a.maskedHandle && a.maskedHandle.toLowerCase() === summary.label.toLowerCase())),
         )
       : undefined;
 

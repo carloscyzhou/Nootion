@@ -4,6 +4,15 @@ import { AGENT_CLI_KINDS, type AgentCliKind } from "./agents.js";
 /** Dedicated token prefix for a user's personal local runner daemon (never accepted by user/agent APIs). */
 export const RUNNER_CONTROL_TOKEN_PREFIX = "ntr_";
 
+export const KEY_LOGIN_TYPES: RunnerCommandType[] = ["account_login_key", "account_login_gateway"];
+export const KEY_PICKUP_MS = 45_000;
+export const RUNNER_CONFIRM_MS = 180_000;
+
+export function runnerCommandTimeout(type: RunnerCommandType, status: string) {
+  if (KEY_LOGIN_TYPES.includes(type)) return status === "pending" ? KEY_PICKUP_MS : RUNNER_CONFIRM_MS;
+  return type === "runner_update" || type === "runner_restart" ? RUNNER_CONFIRM_MS : Infinity;
+}
+
 /** Strict whitelist of remote control commands a personal runner daemon will execute. */
 export const RUNNER_COMMAND_TYPES = [
   "cli_check",
@@ -17,6 +26,7 @@ export const RUNNER_COMMAND_TYPES = [
   "account_login_callback",
   "account_login_cancel",
   "account_login_key",
+  "account_login_gateway",
   "account_start",
   "account_stop",
   "account_restart",
@@ -31,6 +41,25 @@ export type RunnerCommandType = (typeof RUNNER_COMMAND_TYPES)[number];
 /** CLIs that can sign in with a pasted API key, besides the official account login. */
 export const CLI_KEY_LOGIN_KINDS = ["codex", "claude-code", "antigravity", "gemini-cli", "grok-build"] as const;
 export const cliSupportsKeyLogin = (kind: string): boolean => (CLI_KEY_LOGIN_KINDS as readonly string[]).includes(kind);
+
+export const gatewayKinds = ["codex", "claude-code", "gemini-cli"] as const;
+export function supportsGateway(kind: string): kind is (typeof gatewayKinds)[number] {
+  return gatewayKinds.some((k) => k === kind);
+}
+
+/** Keep credentials out of URLs. */
+export function gatewayBaseUrl(kind: string, raw: unknown): string | null {
+  if (!supportsGateway(kind) || typeof raw !== "string" || raw.length > 500 || /[?#\\\s]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    if (!/^https?:\/\//i.test(raw) || url.username || url.password || !["https:", "http:"].includes(url.protocol)) return null;
+    const base = url.href.replace(/\/+$/, "");
+    if (kind === "codex") return url.pathname === "/" ? base + "/v1" : base;
+    return base.replace(kind === "claude-code" ? /\/v1$/ : /\/v1beta$/, "");
+  } catch {
+    return null;
+  }
+}
 
 export const RUNNER_COMMAND_STATUSES = [
   "pending",
@@ -91,6 +120,13 @@ export type RunnerCliToolInfo = z.infer<typeof runnerCliToolSchema>;
 
 /** Sanitized workspace directory configuration for an owner's personal runner (strictly owner-private). */
 export const runnerWorkspaceConfigSchema = z.object({
+  accountRoots: z.array(z.object({
+    account: z.string().max(120),
+    chat: z.string().max(500),
+    repos: z.string().max(500),
+  })).max(100).optional(),
+  chatRoot: z.string().trim().max(500).optional(),
+  cloneRoot: z.string().trim().max(500).optional(),
   defaultDir: z.string().trim().max(500).nullable().default(null),
   reposDir: z.string().trim().max(500).nullable().default(null),
   defaultDirExists: z.boolean().default(false),
@@ -273,6 +309,15 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("account_login_cancel"),
     loginCommandId: z.string().trim().min(1).max(64),
+  }),
+  z.object({
+    type: z.literal("account_login_gateway"),
+    kind: z.enum(gatewayKinds),
+    baseUrl: z.string().trim().refine((url) => Boolean(gatewayBaseUrl("codex", url))),
+    apiKey: z.string().trim().min(8).max(400),
+    label: z.string().trim().max(60).optional(),
+    spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    newSpaces: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("account_login_key"),

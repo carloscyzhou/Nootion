@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleAlert,
   Download,
+  Ellipsis,
   ExternalLink,
   FolderOpen,
   GripVertical,
@@ -25,10 +26,13 @@ import {
   Unlink,
 } from "lucide-react";
 import {
+  KEY_LOGIN_TYPES, runnerCommandTimeout,
   AGENT_CLI_KINDS,
   DEFAULT_DISPATCH_QUOTA_THRESHOLD,
   isQuotaThresholdReached,
   cliSupportsKeyLogin,
+  gatewayBaseUrl,
+  supportsGateway,
   parseLoopbackCallbackUrl,
   quotaLow,
   quotaOut,
@@ -48,6 +52,7 @@ import {
   type RunnerCommandInfo,
   type RunnerWorkspaceConfig,
 } from "@nootion/shared";
+import { Popover } from "../database/Popover";
 import { SkeletonBar } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
@@ -234,18 +239,56 @@ export function runnerNeedsUpdate(serverVersion: string, localVersion: string | 
 }
 
 /** The command the runner card should show: one still in flight, or a failure. Finished work stays off the card. */
-export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[]): RunnerCommandInfo | null {
+export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[], lastSeenAt?: string | null): RunnerCommandInfo | null {
   return (
     commands.find((command) => command.status === "waiting_callback" || command.status === "running" || command.status === "pending") ??
-    commands.find((command) => command.status === "failed") ??
+    commands.find((command, index) => command.status === "failed" &&
+      // Keep the failure in history, but stop pinning it after fresh heartbeats.
+      !(lastSeenAt && command.error === "Runner confirmation timed out" &&
+        Date.parse(lastSeenAt) - Date.parse(command.createdAt) > 2 * runnerCommandTimeout(command.type, "running")) &&
+      !commands.slice(0, index).some((newer) => newer.status === "succeeded" &&
+        (newer.type === command.type || (command.error === "Runner confirmation timed out" &&
+          (newer.type === "runner_update" || newer.type === "runner_restart"))))) ??
     null
   );
 }
 
-const RUNNER_HEADER = "flex h-16 min-w-0 items-center gap-3 px-4 @3xl:px-5";
-const RUNNER_TOOLBAR = "flex h-11 min-w-0 items-center gap-2 bg-fill px-4 @3xl:px-5";
-const CLI_ROW = "flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 @3xl:px-5";
-const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
+const RUNNER_HEADER = "flex h-20 min-w-0 items-center gap-3 px-4 @2xl:px-5";
+const RUNNER_TOOLBAR = "flex h-12 min-w-0 items-center gap-2 px-4 @2xl:px-5";
+const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-3 py-2 @2xl:h-16 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
+const MENU_ITEM = "flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-sm whitespace-nowrap hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50";
+const LIMITS = "grid grid-cols-1 @md:grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
+
+function maintenanceInFlight(cmd: RunnerCommandInfo) {
+  return (cmd.type === "runner_update" || cmd.type === "runner_restart") && (cmd.status === "pending" || cmd.status === "running");
+}
+
+function commandDeadline(cmd: RunnerCommandInfo) {
+  return cmd.status === "pending" || cmd.status === "running"
+    ? Date.parse(cmd.createdAt) + runnerCommandTimeout(cmd.type, cmd.status)
+    : Infinity;
+}
+
+export function keyLoginText(cmd: RunnerCommandInfo) {
+  if (cmd.error === "Key login confirmation timed out") return t("agents.runner.timeout");
+  if (cmd.status === "pending") return t("agents.runner.cli.keyWaiting");
+  if (cmd.status === "running") return t("agents.runner.cli.keyBinding");
+  return cmd.error || cmd.progress || t("agents.runner.cli.loginKey");
+}
+
+// A failed refetch can leave the last successful response in the query cache indefinitely.
+function useRunnerCommands(commands: RunnerCommandInfo[] | undefined) {
+  const [now, setNow] = useState(() => Date.now());
+  const deadline = Math.min(...(commands ?? []).map(commandDeadline).filter((at) => at > now));
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  return (commands ?? []).map((cmd) => commandDeadline(cmd) <= now
+    ? { ...cmd, status: "failed" as const, error: KEY_LOGIN_TYPES.includes(cmd.type) ? "Key login confirmation timed out" : "Runner confirmation timed out" }
+    : cmd);
+}
 
 export function usePersonalRunners() {
   return useQuery({
@@ -321,6 +364,7 @@ export function RunnerControlSection({
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
   const [upgrading, setUpgrading] = useState<{ runner: PersonalRunnerInfo; tool: RunnerCliToolInfo } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ runner: PersonalRunnerInfo; kind: AgentCliKind; existingCommandId?: string } | null>(null);
   const [workdirRunner, setWorkdirRunner] = useState<PersonalRunnerInfo | null>(null);
   const [scanRunner, setScanRunner] = useState<PersonalRunnerInfo | null>(null);
@@ -414,8 +458,9 @@ export function RunnerControlSection({
     },
   });
 
+  const commands = useRunnerCommands(runnersQuery.data?.commands);
   if (runnersQuery.isLoading) return <RunnerControlSkeleton />;
-  if (runnersQuery.isError) {
+  if (runnersQuery.isError && !runnersQuery.data) {
     return (
       <div className={cardClass} data-runner-error>
         <Empty
@@ -433,7 +478,6 @@ export function RunnerControlSection({
   }
 
   const runners = runnersQuery.data?.runners ?? [];
-  const commands = runnersQuery.data?.commands ?? [];
   const servedRunnerVersion = runnersQuery.data?.servedRunnerVersion ?? "";
 
   if (!runners.length) {
@@ -452,18 +496,27 @@ export function RunnerControlSection({
   }
 
   return (
-    <div className="space-y-6" data-personal-runners>
+    <div className="relative flex min-w-0 flex-col gap-6" data-personal-runners>
+      {runnersQuery.isError && (
+        <div role="alert" className="absolute inset-x-0 top-0 z-10 flex h-12 min-w-0 items-center gap-2 rounded-xl bg-card px-4 ring-1 ring-line">
+          <span className="min-w-0 flex-1 truncate text-sm text-bad" title={runnersQuery.error.message}>{runnersQuery.error.message}</span>
+          <Button variant="plain" size="sm" onClick={() => void runnersQuery.refetch()}>{t("connectors.retry")}</Button>
+        </div>
+      )}
       {runners.map((runner) => {
         const online = runner.status === "online";
         const tools = normalizedTools(runner);
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
-        const activeCmd = visibleRunnerCommand(runnerCmds);
+        const activeCmd = visibleRunnerCommand(runnerCmds, online ? runner.lastSeenAt : null);
         const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
-        const busy = dispatch.isPending;
+        const maintenance = runnerCmds.find(maintenanceInFlight);
+        const maintenanceTimeout = !maintenance && activeCmd?.status === "failed" && activeCmd.error === "Runner confirmation timed out";
+        const busy = dispatch.isPending && dispatch.variables.runnerId === runner.id;
+        const maintenanceBusy = busy || Boolean(maintenance);
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
-        const workdirSummary = ws?.defaultDir || t("agents.runner.workdirMissing");
+        const workdirSummary = ws?.defaultDir || ws?.chatRoot || t("agents.runner.workdirMissing");
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
         const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
@@ -484,105 +537,100 @@ export function RunnerControlSection({
           if (cmd.type === "cli_check") return { type: "cli_check" };
           return null;
         };
+        const commandText = activeCmd && KEY_LOGIN_TYPES.includes(activeCmd.type) ? keyLoginText(activeCmd) : activeCmd?.error === "Runner confirmation timed out"
+          ? t("agents.runner.timeout")
+          : activeCmd?.error || activeCmd?.progress || activeCmd?.type;
         const activeRetry = activeCmd ? retryInputFor(activeCmd) : null;
 
         return (
-          <div key={runner.id} className={`${cardClass} divide-y divide-line overflow-hidden`} data-runner-card={runner.id}>
+          <div key={runner.id} className={`${cardClass} @container divide-y divide-line overflow-hidden`} data-runner-card={runner.id}>
             {/* Runner Layer: Identity + Lifecycle Actions */}
             <div className={RUNNER_HEADER}>
-              <Laptop size={18} className="shrink-0 text-dim" aria-hidden />
+              <Laptop size={16} className="shrink-0 text-dim" aria-hidden />
               <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-sm font-semibold text-ink" title={runner.name}>
-                    {runner.name}
-                  </span>
+                <div className="flex h-6 min-w-0 items-center gap-2">
+                  <span className="truncate text-base font-semibold text-ink" title={runner.name}>{runner.name}</span>
                   <Badge variant={online ? "good" : "neutral"}>{t(online ? "agents.runner.online" : "agents.runner.offline")}</Badge>
+                  {runner.lastSeenAt && <span className="shrink-0 text-xs text-dim tabular-nums @max-2xl:hidden"><Ago at={runner.lastSeenAt} /></span>}
                 </div>
-                <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-dim tabular-nums">
-                  {[runner.platform, runner.arch].filter(Boolean).join("/") && (
-                    <span className="truncate">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
-                  )}
-                  {servedRunnerVersion && (
-                    <span className="truncate" title={servedRunnerVersion} data-runner-server-version={runner.id}>
-                      {t("agents.runner.versionServer", { version: servedRunnerVersion })}
+                <div className="mt-1 flex h-5 min-w-0 items-center gap-2 text-xs whitespace-nowrap text-dim tabular-nums" role="status">
+                  {maintenanceTimeout ? (
+                    <span className="truncate text-bad" data-runner-command="failed" title={commandText}>{commandText}</span>
+                  ) : maintenance ? (
+                    <span className="flex min-w-0 items-center gap-2" data-runner-command={maintenance.status}>
+                      <LoaderCircle size={16} className="shrink-0 animate-spin motion-reduce:animate-none" />
+                      {t(maintenance.type === "runner_update" ? "agents.runner.updating" : "agents.runner.restarting")}
                     </span>
-                  )}
-                  {runner.runnerVersion && (
-                    <span className="truncate" title={runner.runnerVersion} data-runner-local-version={runner.id}>
-                      {t("agents.runner.versionLocal", { version: runner.runnerVersion })}
-                    </span>
-                  )}
-                  {runner.lastSeenAt && <Ago at={runner.lastSeenAt} />}
-                  {updateAvailable && (
-                    <span className="shrink-0 text-accent" data-runner-update-hint={runner.id}>
-                      {t("agents.runner.updateAvailable")}
-                    </span>
+                  ) : (
+                    <>
+                      <span className="truncate @max-2xl:hidden">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
+                      {runner.runnerVersion && (
+                        <span className="truncate" title={runner.runnerVersion} data-runner-local-version={runner.id}>
+                          {t("agents.runner.versionLocal", { version: runner.runnerVersion })}
+                        </span>
+                      )}
+                      {updateAvailable && <span className="shrink-0 text-link" data-runner-update-hint={runner.id}>{t("agents.runner.updateAvailable")}</span>}
+                    </>
                   )}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
                 <IconButton
-                  label={t("agents.runner.rename")}
-                  disabled={rename.isPending}
-                  onClick={() => {
-                    setRenameDraft(runner.name);
-                    setRenaming(runner);
-                  }}
-                  className="size-8"
-                  data-runner-rename={runner.id}
-                >
-                  <SquarePen size={16} />
-                </IconButton>
-                <IconButton
                   label={updateAvailable ? t("agents.runner.updateAvailable") : t("agents.runner.update")}
-                  disabled={!online || busy}
+                  disabled={!online || maintenanceBusy}
                   onClick={() => setUpdating(runner)}
-                  className={`size-8 ${updateAvailable ? "text-accent" : ""}`}
                   data-runner-update={runner.id}
                   data-runner-update-available={updateAvailable ? runner.id : undefined}
                 >
                   <ArrowUpCircle size={16} />
                 </IconButton>
-                <IconButton
-                  label={t("agents.runner.checkCli")}
-                  disabled={!online || busy}
-                  onClick={() => dispatch.mutate({ runnerId: runner.id, input: { type: "cli_check" } })}
-                  className="size-8"
-                  data-runner-check-cli={runner.id}
-                >
-                  <RefreshCw size={16} />
+                <IconButton label={t("filter.more")} aria-expanded={menu?.id === runner.id}
+                  onClick={(event) => setMenu(menu?.id === runner.id ? null : { id: runner.id, anchor: event.currentTarget })}>
+                  <Ellipsis size={16} />
                 </IconButton>
-                <IconButton
-                  label={t("agents.runner.restart")}
-                  disabled={!online || busy}
-                  onClick={() => dispatch.mutate({ runnerId: runner.id, input: { type: "runner_restart" } })}
-                  className="size-8"
-                  data-runner-restart={runner.id}
-                >
-                  <RotateCw size={16} />
-                </IconButton>
-                <IconButton
-                  label={t("agents.runner.unbind")}
-                  disabled={unbind.isPending}
-                  onClick={() => setUnbinding(runner)}
-                  className="size-8"
-                  data-runner-unbind={runner.id}
-                >
-                  <Unlink size={16} />
-                </IconButton>
+                {menu?.id === runner.id && (
+                  <Popover anchor={menu.anchor} onClose={() => setMenu(null)} width={248}>
+                    <div className="min-w-0 p-2 text-ink">
+                      <div className="mb-1 space-y-1 border-b border-line px-3 py-2 text-xs text-dim tabular-nums">
+                        <div className="flex h-4 items-center justify-between">
+                          <span>{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
+                          {runner.lastSeenAt && <Ago at={runner.lastSeenAt} />}
+                        </div>
+                        {runner.runnerVersion && <p className="h-4 truncate" title={runner.runnerVersion}>{t("agents.runner.versionLocal", { version: runner.runnerVersion })}</p>}
+                        {servedRunnerVersion && <p className="h-4 truncate" title={servedRunnerVersion} data-runner-server-version={runner.id}>{t("agents.runner.versionServer", { version: servedRunnerVersion })}</p>}
+                      </div>
+                      <button type="button" className={MENU_ITEM} disabled={rename.isPending} data-runner-rename={runner.id}
+                        onClick={() => { setMenu(null); setRenameDraft(runner.name); setRenaming(runner); }}>
+                        <SquarePen size={16} />{t("agents.runner.rename")}
+                      </button>
+                      <button type="button" className={MENU_ITEM} disabled={!online || busy} data-runner-check-cli={runner.id}
+                        onClick={() => { setMenu(null); dispatch.mutate({ runnerId: runner.id, input: { type: "cli_check" } }); }}>
+                        <RefreshCw size={16} />{t("agents.runner.checkCli")}
+                      </button>
+                      <button type="button" className={MENU_ITEM} disabled={!online || maintenanceBusy} data-runner-restart={runner.id}
+                        onClick={() => { setMenu(null); dispatch.mutate({ runnerId: runner.id, input: { type: "runner_restart" } }); }}>
+                        <RotateCw size={16} />{t("agents.runner.restart")}
+                      </button>
+                      <button type="button" className={MENU_ITEM} disabled={unbind.isPending || maintenanceBusy} data-runner-unbind={runner.id}
+                        onClick={() => { setMenu(null); setUnbinding(runner); }}>
+                        <Unlink size={16} />{t("agents.runner.unbind")}
+                      </button>
+                    </div>
+                  </Popover>
+                )}
               </div>
             </div>
 
             {/* Runner Workspace & Local Login Detection Bar */}
             <div className={RUNNER_TOOLBAR} data-runner-toolbar={runner.id}>
               <FolderOpen size={15} className="shrink-0 text-dim" aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={workdirSummary}>
+              <span className="min-w-0 flex-1 truncate text-xs text-dim" title={workdirSummary}>
                 {workdirSummary}
               </span>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   size="sm"
-                  variant="plain"
+                  variant="ghost"
                   disabled={!online}
                   onClick={() => setWorkdirRunner(runner)}
                   data-runner-workdir-btn={runner.id}
@@ -591,8 +639,8 @@ export function RunnerControlSection({
                 </Button>
                 <Button
                   size="sm"
-                  variant="plain"
-                  disabled={!online}
+                  variant="ghost"
+                  disabled={!online || busy}
                   onClick={() => setScanRunner(runner)}
                   data-runner-detect-host-btn={runner.id}
                 >
@@ -603,8 +651,8 @@ export function RunnerControlSection({
             </div>
 
             {/* Active / Recent Command Banner (logs strictly collapsed by default) */}
-            {activeCmd && (
-              <div className="bg-fill px-4 py-2.5 @3xl:px-5" data-runner-command={activeCmd.status}>
+            {activeCmd && activeCmd !== maintenance && !maintenanceTimeout && (
+              <div className="px-4 py-2.5 @3xl:px-5" data-runner-command={activeCmd.status}>
                 <div className="flex min-h-7 min-w-0 items-center gap-2">
                   {activeCmd.status === "pending" || activeCmd.status === "running" || activeCmd.status === "waiting_callback" ? (
                     <LoaderCircle size={15} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
@@ -615,9 +663,9 @@ export function RunnerControlSection({
                   )}
                   <span
                     className="min-w-0 flex-1 truncate text-xs text-ink"
-                    title={activeCmd.error || activeCmd.progress || activeCmd.type}
+                    title={commandText}
                   >
-                    {activeCmd.error || activeCmd.progress || activeCmd.type}
+                    {commandText}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {activeRetry && (
@@ -694,7 +742,7 @@ export function RunnerControlSection({
                     <div className={CLI_ROW} data-runner-cli={tool.kind}>
                       <button
                         type="button"
-                        className="flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
+                        className="flex size-8 shrink-0 cursor-grab @max-2xl:w-6 touch-none items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
                         aria-label={t("agents.runner.cli.drag", { cli: kindName(tool.kind) })}
                         title={t("agents.runner.cli.drag", { cli: kindName(tool.kind) })}
                         data-cli-drag={tool.kind}
@@ -717,7 +765,7 @@ export function RunnerControlSection({
                       </button>
                       <button
                         type="button"
-                        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent @max-2xl:w-6"
                         aria-expanded={cliOpen}
                         aria-label={t(cliOpen ? "agents.runner.cli.collapse" : "agents.runner.cli.expand", { cli: kindName(tool.kind) })}
                         onClick={() => setOpenCli((prev) => ({ ...prev, [cliKey]: !prev[cliKey] }))}
@@ -725,7 +773,7 @@ export function RunnerControlSection({
                       >
                         <ChevronRight size={16} className={`transition-transform motion-reduce:transition-none ${cliOpen ? "rotate-90" : ""}`} />
                       </button>
-                      <AgentMark kind={tool.kind} size={24} />
+                      <span className="flex w-6 shrink-0 items-center justify-center"><AgentMark kind={tool.kind} size={20} /></span>
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate text-sm font-semibold text-ink" title={kindName(tool.kind)}>
@@ -744,17 +792,19 @@ export function RunnerControlSection({
                         </div>
                         <p
                           className={`truncate text-xs tabular-nums ${
-                            tool.updateAvailable ? "text-warn" : !tool.installed && !tool.installSupported ? "text-bad" : "text-dim"
+                            tool.updateAvailable ? "text-warn" : "text-dim"
                           }`}
                           title={versionText}
                         >
                           {versionText}
                         </p>
                       </div>
-                      <QuotaRing
-                        plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
-                        kind={tool.kind}
-                      />
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
+                        <QuotaRing
+                          plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                          kind={tool.kind}
+                        />
+                      </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
                           <Button
@@ -762,22 +812,28 @@ export function RunnerControlSection({
                             variant="plain"
                             disabled={!online || busy}
                             onClick={() => setUpgrading({ runner, tool })}
+                            className="@max-2xl:w-8 @max-2xl:px-0"
+                            title={t("agents.runner.cli.upgrade")}
+                            aria-label={t("agents.runner.cli.upgrade")}
                             data-cli-upgrade={tool.kind}
                           >
                             <ArrowUpCircle size={14} />
-                            <span className="@max-sm:hidden">{t("agents.runner.cli.upgrade")}</span>
+                            <span className="@max-2xl:hidden">{t("agents.runner.cli.upgrade")}</span>
                           </Button>
                         )}
                         {tool.installed ? (
                           <Button
                             size="sm"
                             variant="plain"
-                            disabled={!online || busy}
+                            disabled={!online}
                             onClick={() => setLoginTarget({ runner, kind: tool.kind })}
+                            className="@max-2xl:w-8 @max-2xl:px-0"
+                            title={t("agents.runner.cli.login")}
+                            aria-label={t("agents.runner.cli.login")}
                             data-cli-login={tool.kind}
                           >
                             <LogIn size={14} />
-                            <span>{t("agents.runner.cli.login")}</span>
+                            <span className="@max-2xl:hidden">{t("agents.runner.cli.login")}</span>
                           </Button>
                         ) : tool.installSupported ? (
                           <Button
@@ -790,16 +846,15 @@ export function RunnerControlSection({
                                 input: { type: "cli_install", kind: tool.kind },
                               })
                             }
+                            className="@max-2xl:w-8 @max-2xl:px-0"
+                            title={lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}
+                            aria-label={lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}
                             data-cli-install={tool.kind}
                           >
                             <Download size={14} />
-                            <span>{lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}</span>
+                            <span className="@max-2xl:hidden">{lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}</span>
                           </Button>
-                        ) : (
-                          <Badge variant="neutral" title={tool.installReason ?? undefined} data-cli-unsupported={tool.kind}>
-                            {t("agents.runner.cli.unsupported")}
-                          </Badge>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
@@ -840,10 +895,12 @@ export function RunnerControlSection({
                       <div className="min-w-0 flex-1">
                         <span className="truncate text-sm font-semibold text-ink">{kindName(kind)}</span>
                       </div>
-                      <QuotaRing
-                        plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
-                        kind={kind}
-                      />
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
+                        <QuotaRing
+                          plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                          kind={kind}
+                        />
+                      </div>
                     </div>
                     <ul className="divide-y divide-line border-t border-line bg-fill" data-cli-accounts={kind}>
                       {cliAccounts.map((row) => (
@@ -1259,17 +1316,18 @@ export function RunnerAccountBlock({
 
       {/* Token Usage Summary + Collapsible Usage Table */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-dim tabular-nums">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 @max-2xl:basis-full">
           <span>{t("agents.quota.panel.spentToday", { tokens: fmtTokens(r.tokens) })}</span>
           {usage.length > 1 && (
             <span
-              className="flex min-w-0 flex-wrap items-center gap-1.5"
+              className="flex min-w-0 basis-full flex-col gap-1.5 @max-2xl:order-last @2xl:basis-auto @2xl:flex-row"
               title={usage.map((item) => `${item.model || t("agents.usage.noModel")}: ${fmtTokens(item.totalTokens)}`).join("\n")}
               data-model-usage={r.key}
             >
               {usage.map((item) => (
-                <span key={item.model || "none"} className="truncate">
-                  {item.model || t("agents.usage.noModel")} {fmtTokens(item.totalTokens)}
+                <span key={item.model || "none"} className="flex h-5 min-w-0 items-center justify-between gap-2">
+                  <span className="truncate" title={item.model || t("agents.usage.noModel")}>{item.model || t("agents.usage.noModel")}</span>
+                  <span className="shrink-0">{fmtTokens(item.totalTokens)}</span>
                 </span>
               ))}
             </span>
@@ -1310,7 +1368,7 @@ export function RunnerAccountBlock({
 /** Fixed-height skeleton matching RunnerControlSection rows so CLS stays near 0. */
 export function RunnerControlSkeleton() {
   return (
-    <div className={`${cardClass} divide-y divide-line overflow-hidden`}>
+    <div className={`${cardClass} @container divide-y divide-line overflow-hidden`}>
       <div className={RUNNER_HEADER}>
         <SkeletonBar className="size-5 shrink-0" />
         <div className="min-w-0 flex-1 space-y-2">
@@ -1455,6 +1513,8 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
 export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; onClose: () => void }) {
   const [target, setTarget] = useState<"default" | "repos">("default");
   const ws: RunnerWorkspaceConfig | null | undefined = runner.workspaceConfig;
+  const configured = target === "repos" ? ws?.reposDir : ws?.defaultDir;
+  const current = configured || (target === "repos" ? ws?.cloneRoot : ws?.chatRoot);
   const [dirPath, setDirPath] = useState(ws?.defaultDir ?? "");
   const [createIfMissing, setCreateIfMissing] = useState(true);
   const [commandId, setCommandId] = useState<string | null>(null);
@@ -1499,11 +1559,11 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
             onChange={setTarget}
           />
 
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs">
-            <span className="min-w-0 truncate font-mono text-ink" title={(target === "repos" ? ws?.reposDir : ws?.defaultDir) ?? undefined}>
-              {(target === "repos" ? ws?.reposDir : ws?.defaultDir) || t("agents.runner.workdirMissing")}
+          <div className="flex h-14 min-w-0 items-center justify-between gap-2 text-xs">
+            <span className="min-w-0 flex-1 select-text overflow-y-auto font-mono text-ink [overflow-wrap:anywhere] max-h-14" title={current ?? undefined}>
+              {current || t("agents.runner.workdirMissing")}
             </span>
-            {(target === "repos" ? ws?.reposDir : ws?.defaultDir) && (
+            {configured && (
               <Badge
                 variant={
                   (target === "repos" ? ws?.reposDirExists && ws?.reposDirWritable : ws?.defaultDirExists && ws?.defaultDirWritable)
@@ -1520,11 +1580,26 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
             )}
           </div>
 
+          {Boolean(ws?.accountRoots?.length) && (
+            <ul className="max-h-36 min-w-0 divide-y divide-line overflow-y-auto">
+              {ws?.accountRoots?.map(({ account, chat, repos }) => (
+                <li key={account} className="flex h-12 min-w-0 flex-col justify-center gap-1 text-xs">
+                  <span className="truncate font-medium text-ink" title={account}>{account}</span>
+                  <span className="select-text overflow-x-auto whitespace-nowrap font-mono text-dim" dir="ltr">
+                    {target === "repos" ? repos : chat}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-pretty text-xs text-dim">
+            {t(target === "repos" ? "agents.runner.cloneHint" : "agents.runner.chatHint")}
+          </p>
           <label className="block space-y-1.5">
             <span className="block text-xs font-medium text-dim">{t("agents.runner.workdirPath")}</span>
             <input
               value={dirPath}
-              placeholder="~/Nootion"
+              placeholder={current ?? "~/Nootion"}
               onChange={(e) => setDirPath(e.target.value)}
               className={`${inputClass} font-mono text-xs`}
               data-workdir-path-input
@@ -1912,6 +1987,10 @@ export function RemoteLoginModal({
   const [mode, setMode] = useState<"account" | "key">("account");
   const [apiKey, setApiKey] = useState("");
   const keyLogin = cliSupportsKeyLogin(kind);
+  const [baseUrl, setBaseUrl] = useState("");
+  const custom = supportsGateway(kind) && Boolean(baseUrl.trim());
+  const insecureHttp = custom && /^http:/i.test(baseUrl.trim());
+  const invalidUrl = custom && !gatewayBaseUrl(kind, baseUrl.trim());
 
   const startLogin = useMutation({
     mutationFn: () =>
@@ -1935,7 +2014,7 @@ export function RemoteLoginModal({
       api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
         method: "POST",
         body: {
-          type: "account_login_key",
+          ...(custom ? { type: "account_login_gateway", baseUrl: baseUrl.trim() } : { type: "account_login_key" }),
           kind,
           apiKey: apiKey.trim(),
           ...(label.trim() ? { label: label.trim() } : {}),
@@ -1943,6 +2022,8 @@ export function RemoteLoginModal({
         },
       }),
     onSuccess: (res) => {
+      qc.setQueryData(["personal-runner-cmd", res.command.id], res);
+      void qc.invalidateQueries({ queryKey: ["personal-runners"] });
       setApiKey("");
       setRetryCmdId(null);
       setCommandId(res.command.id);
@@ -1978,7 +2059,8 @@ export function RemoteLoginModal({
     },
   });
 
-  const command = cmdQuery.data?.command ?? null;
+  const command = useRunnerCommands(cmdQuery.data ? [cmdQuery.data.command] : [])[0] ?? null;
+  const isKey = command && KEY_LOGIN_TYPES.includes(command.type);
   const retryCmd = retryQuery.data?.command ?? null;
   const retrying = retryStart.isPending || retryCmd?.status === "pending" || retryCmd?.status === "running";
   const startFailed = Boolean(command?.status === "failed" && command.result?.connected && command.result?.startFailed);
@@ -2024,7 +2106,10 @@ export function RemoteLoginModal({
           loginCommandId: commandId!,
         },
       }),
-    onSuccess: onClose,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["personal-runners"] });
+      onClose();
+    },
   });
 
   const isRunning = command && (command.status === "pending" || command.status === "running" || command.status === "waiting_callback");
@@ -2071,6 +2156,26 @@ export function RemoteLoginModal({
                   data-remote-login-label
                 />
               </label>
+              {mode === "key" && supportsGateway(kind) && (
+                <label className="block min-w-0 space-y-1.5">
+                  <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.gateway")}</span>
+                  <input
+                    type="url"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={baseUrl}
+                    maxLength={500}
+                    placeholder={kind === "codex" ? "https://api.openai.com/v1" : kind === "claude-code" ? "https://api.anthropic.com" : "https://generativelanguage.googleapis.com"}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    aria-invalid={invalidUrl}
+                    className={`${inputClass} font-mono text-xs`}
+                    data-remote-login-base-url
+                  />
+                  <span className={`block h-8 text-xs ${invalidUrl ? "text-bad" : insecureHttp ? "text-warn" : "text-dim"}`}>
+                    {t(invalidUrl ? "agents.runner.cli.gatewayInvalid" : insecureHttp ? "agents.runner.cli.gatewayHttp" : "agents.runner.cli.gatewayHint")}
+                  </span>
+                </label>
+              )}
               {mode === "key" && keyLogin && (
                 <label className="block space-y-1.5">
                   <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.keyLabel")}</span>
@@ -2116,12 +2221,12 @@ export function RemoteLoginModal({
           ) : (
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-sm text-dim">
-                {command?.status === "failed" ? (
+                {command?.status === "failed" || command?.status === "canceled" ? (
                   <AlertCircle size={16} className="shrink-0 text-bad" />
                 ) : (
                   <LoaderCircle size={16} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
                 )}
-                <span className="min-w-0 flex-1 truncate">{command?.error || command?.progress || t("common.loading")}</span>
+                <span className="min-w-0 flex-1 truncate">{isKey ? keyLoginText(command) : command?.error || command?.progress || t("common.loading")}</span>
               </div>
 
               {command?.authUrl && (
@@ -2184,7 +2289,7 @@ export function RemoteLoginModal({
                 {t("common.cancel")}
               </Button>
               {mode === "key" && keyLogin ? (
-                <Button disabled={startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
+                <Button disabled={invalidUrl || startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
                   {t("agents.runner.cli.startKey")}
                 </Button>
               ) : (
@@ -2203,7 +2308,12 @@ export function RemoteLoginModal({
                 <span>{t("agents.runner.cli.retryStart")}</span>
               </Button>
             </>
-          ) : command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" || retryCmd?.status === "succeeded" ? (
+          ) : isKey && command.status === "failed" ? (
+            <>
+              <Button variant="plain" onClick={onClose}>{t("common.close")}</Button>
+              <Button onClick={() => { cancelLogin.reset(); setCommandId(null); }}>{t("agents.runner.cli.retry")}</Button>
+            </>
+          ) : (isKey && command.status === "running") || command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" || retryCmd?.status === "succeeded" ? (
             <Button onClick={onClose}>{t("common.close")}</Button>
           ) : (
             <Button variant="plain" disabled={cancelLogin.isPending} onClick={() => (isRunning ? cancelLogin.mutate() : onClose())}>

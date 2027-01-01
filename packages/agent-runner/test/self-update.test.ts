@@ -1,7 +1,9 @@
+import { restartAfterCleanup } from "../src/self-update.js";
+import { launchState, recoverLaunchJob } from "../src/service.js";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkAndStageRunnerUpdate, isRunningInstalledRunner, sha256Text } from "../src/index.js";
 
 const tmpDirs: string[] = [];
@@ -98,5 +100,37 @@ describe("Runner automatic self-update", () => {
       }) as typeof fetch,
     });
     expect(sibling).toEqual({ updated: true, downloaded: false, nextHash: h2 });
+  });
+});
+
+describe("restart handoff", () => {
+  it("retries only a persistently inactive registered job, without restarting a replacement", () => {
+    const missed = new Set<string>();
+    const start = vi.fn(() => true);
+    const check = (state: "inactive" | "unknown" | "running") => recoverLaunchJob("acct-grok", missed, state, start);
+    expect(launchState("state = not running\n  state = active")).toBe("inactive");
+    expect(launchState("state = running")).toBe("running");
+    check("inactive");
+    check("unknown");
+    check("inactive");
+    check("running");
+    check("inactive");
+    expect(start).not.toHaveBeenCalled();
+    expect(check("inactive")).toBe("requested");
+    check("running");
+    expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it("still hands off once if cleanup stalls", async () => {
+    vi.useFakeTimers();
+    try {
+      const restart = vi.fn();
+      const pending = restartAfterCleanup(() => new Promise<void>(() => {}), vi.fn(), restart);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await pending;
+      expect(restart).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

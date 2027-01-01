@@ -1,3 +1,4 @@
+import { gatewayBaseUrl } from "@nootion/shared";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -506,6 +507,42 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
 });
 
 describe("API key login", () => {
+  it("rejects unsafe or unsupported gateways", () => {
+    for (const url of ["ftp://host.test", "https://key@host.test", "https://host.test/?key=secret", "file:///tmp", "https://host.test/#data"]) {
+      expect(gatewayBaseUrl("codex", url)).toBeNull();
+    }
+    expect(gatewayBaseUrl("grok-build", "https://host.test")).toBeNull();
+    expect(gatewayBaseUrl("codex", "http://host.test/v1")).toBe("http://host.test/v1");
+    expect(gatewayBaseUrl("codex", "http://localhost:8080")).toBe("http://localhost:8080/v1");
+  });
+
+  it.each([
+    ["codex", "OPENAI_BASE_URL", "/v1", "/v1/models"],
+    ["claude-code", "ANTHROPIC_BASE_URL", "", "/v1/models"],
+    ["gemini-cli", "GOOGLE_GEMINI_BASE_URL", "", "/v1beta/models"],
+  ] as const)("keeps %s verification and runtime on the bound gateway", async (kind, variable, suffix, route) => {
+    const home = mkTmp();
+    const account = createAccount(home, { kind, accountId: "relay" });
+    const key = "test-gateway-key";
+    const base = "https://relay.example";
+    storeAccountApiKey(account.cliConfigDir, key);
+    const original = accountSummary(kind, home, cliEnvForAccount(account));
+    storeAccountApiKey(account.cliConfigDir, key, gatewayBaseUrl(kind, base));
+    const env = cliEnvForAccount(account);
+    expect(env[variable]).toBe(base + suffix);
+    expect(accountSummary(kind, home, env)?.fingerprint).not.toBe(original?.fingerprint);
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    try {
+      const result = await loginAccountWithApiKey(kind, home, env, key, vi.fn(), "/bin/test");
+      expect(result.ok).toBe(false);
+      expect(fetchMock).toHaveBeenCalledExactlyOnceWith(base + route, expect.objectContaining({ redirect: "error" }));
+      if (kind === "codex") expect(fs.readFileSync(path.join(env.CODEX_HOME!, "config.toml"), "utf8")).toContain('openai_base_url = "https://relay.example/v1"');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stores the key privately, fingerprints the account, and injects CLI env", () => {
     const home = mkTmp();
     const account = createAccount(home, { kind: "claude-code", label: "Key", accountId: "claude-key" });

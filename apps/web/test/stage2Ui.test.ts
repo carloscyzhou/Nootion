@@ -4,7 +4,7 @@ import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
 import { chatTaskList, mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
 import { buildTaskChain } from "../src/agents/CollaborationView";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
-import { nextMobileHeaderState } from "../src/agents/mobileHeader";
+import { chatScrollPosition, nextMobileHeaderState } from "../src/agents/mobileHeader";
 
 function makeTask(overrides: Partial<AgentTaskInfo>): AgentTaskInfo {
   return {
@@ -199,6 +199,17 @@ describe("Stage 2 UI helpers", () => {
     expect(rec.hasMore).toBe(true);
     expect(rec.oldestSeq).toBe(1);
     expect(rec.latestSeq).toBe(5);
+  });
+
+  it("keeps the clamped chat bottom through successive header resizes and elastic rebound", () => {
+    const box = { scrollHeight: 1600, clientHeight: 640, scrollTop: 960 };
+    expect(chatScrollPosition(box, 600)).toBe(960);
+    expect(chatScrollPosition({ ...box, clientHeight: 676, scrollTop: 924 }, 640)).toBe(924);
+    expect([960, 1002, 960, 936].map((scrollTop) => chatScrollPosition({ ...box, scrollTop }))).toEqual([960, 960, 960, 936]);
+    expect(chatScrollPosition({ ...box, clientHeight: 600 }, 640, true)).toBe(1000);
+    expect(chatScrollPosition({ ...box, clientHeight: 600, scrollTop: 936 }, 640, false)).toBe(976);
+    expect(chatScrollPosition({ ...box, scrollTop: 500 }, 600)).toBe(460);
+    expect(chatScrollPosition({ ...box, scrollHeight: 500 })).toBe(0);
   });
 
   it("handles mobile header auto-collapse thresholds, cumulative slow scroll, programmatic scroll immunity, and keyboard collapse", () => {

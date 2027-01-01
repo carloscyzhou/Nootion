@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
+import { keyLoginText, groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -973,12 +973,42 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(grouped.byRunner.get("r1")?.get("claude-code")).toHaveLength(1);
   });
 
+  it.each(["runner_update", "runner_restart"])("keeps login and workdir usable during %s and expires cached maintenance", (type) => {
+    const render = (age: number) => renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(RunnerControlSection, {
+        byRunner: new Map(),
+        runnersQuery: { data: {
+          servedRunnerVersion: "same",
+          runners: [{ id: "r", name: "Mac", runnerVersion: "same", status: "online", cliTools: [{ kind: "codex", installed: true }] }],
+          commands: [{ id: "c", runnerId: "r", type, status: "running", createdAt: new Date(Date.now() - age).toISOString() }],
+        } },
+      } as never)));
+    const html = render(1000);
+    expect(html).toContain('data-runner-command="running"');
+    for (const attr of ['data-runner-workdir-btn="r"', 'data-cli-login="codex"']) {
+      const button = html.split("<button").find((part) => part.split(">")[0]?.includes(attr));
+      expect(button).toBeDefined();
+      expect(button?.split(">")[0]).not.toContain("disabled=");
+    }
+    const stale = render(181_000);
+    expect(stale).toContain('data-runner-command="failed"');
+    expect(stale).not.toContain('data-runner-command="running"');
+  });
+
   it("asks for an update only when the server and local runner versions differ, and hides finished runner commands", () => {
     expect(runnerNeedsUpdate("aaa", "aaa")).toBe(false);
     expect(runnerNeedsUpdate("aaa", "bbb")).toBe(true);
     expect(runnerNeedsUpdate("", "bbb")).toBe(false);
     const done = { id: "c1", runnerId: "r1", type: "runner_update", status: "succeeded", progress: "done" } as never;
     const running = { id: "c2", runnerId: "r1", type: "runner_restart", status: "running", progress: "" } as never;
+    const timeout = { id: "c0", runnerId: "r1", type: "runner_update", status: "failed" } as never;
+    expect(keyLoginText({ type: "account_login_gateway", status: "pending" } as never)).not.toContain("account_login_gateway");
+    const expired = { type: "runner_update", status: "failed", error: "Runner confirmation timed out", createdAt: new Date(0).toISOString() } as never;
+    expect(visibleRunnerCommand([expired], new Date(181000).toISOString())).toBe(expired);
+    expect(visibleRunnerCommand([expired], new Date(361000).toISOString())).toBeNull();
+    expect(visibleRunnerCommand([done, { type: "runner_restart", status: "failed", error: "Runner confirmation timed out" } as never])).toBeNull();
+    expect(visibleRunnerCommand([timeout])?.id).toBe("c0");
+    expect(visibleRunnerCommand([done, timeout])).toBeNull();
     expect(visibleRunnerCommand([done])).toBeNull();
     expect(visibleRunnerCommand([done, running])?.id).toBe("c2");
   });

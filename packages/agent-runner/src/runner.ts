@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { cloneRepository } from "./projects.js";
+import { chatWorkspaceRoot, cloneRepository } from "./projects.js";
 import { buildTaskRequirementsHeader, CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
 import {
   ACTIVITY_THROTTLE,
@@ -3124,12 +3124,12 @@ export function chatDirectory(
       return explicit;
     }
     const key = createHash("sha256").update(JSON.stringify([chat.spaceId, null, chat.id])).digest("hex");
-    const dir = path.join(config.dataDir ?? path.join(os.homedir(), ".nootion"), "chat-workspaces", key);
+    const dir = path.join(chatWorkspaceRoot(os.homedir(), config.dataDir), key);
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     return dir;
   }
   const key = createHash("sha256").update(JSON.stringify([chat.spaceId, chat.projectId, chat.id])).digest("hex");
-  const dir = path.join(config.dataDir ?? path.join(os.homedir(), ".nootion"), "chat-workspaces", key);
+  const dir = path.join(chatWorkspaceRoot(os.homedir(), config.dataDir), key);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }

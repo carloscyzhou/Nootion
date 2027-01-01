@@ -234,9 +234,9 @@ export function QuotaView({
             <div className="flex shrink-0 items-center gap-2">
               {global.length > 0 && <RefreshPlans agents={global} />}
               {personalRunners.length > 0 && (
-                <Button size="sm" onClick={() => setShowBind(true)} data-bind-runner-btn>
+                <Button size="sm" aria-label={t("agents.runner.bind")} title={t("agents.runner.bind")} onClick={() => setShowBind(true)} data-bind-runner-btn>
                   <Plus size={15} />
-                  <span>{t("agents.runner.bind")}</span>
+                  <span className="@max-sm:hidden">{t("agents.runner.bind")}</span>
                 </Button>
               )}
             </div>
@@ -750,8 +750,8 @@ function RemovedRename({ name, busy, onRename }: { name: string; busy: boolean; 
 function Section({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
   return (
     <section>
-      <div className="flex h-9 items-center justify-between gap-2 @3xl:gap-4">
-        <h2 className="truncate text-xl font-semibold tracking-tight text-ink">{title}</h2>
+      <div className="flex h-9 min-w-0 items-center justify-between gap-2 @3xl:gap-4">
+        <h2 title={title} className="min-w-0 truncate text-base font-semibold tracking-tight text-ink @2xl:text-xl">{title}</h2>
         {action}
       </div>
       <div className="mt-3">{children}</div>
@@ -806,7 +806,7 @@ function RefreshPlans({ agents }: { agents: AgentInSpaces[] }) {
   const text = before ? t("agents.plan.refreshing") : says;
   return (
     <div className="flex shrink-0 items-center gap-1" data-plan-refresh={before ? "refreshing" : "idle"}>
-      <p className="hidden w-28 truncate text-right text-xs text-dim tabular-nums @sm:block @3xl:w-40" role="status" title={text || undefined}>
+      <p className="hidden w-28 truncate text-right text-xs text-dim tabular-nums @2xl:block @3xl:w-40" role="status" title={text || undefined}>
         {text ||
           (latest && (
             <>

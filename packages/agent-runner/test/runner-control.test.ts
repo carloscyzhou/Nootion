@@ -18,9 +18,9 @@ import {
 } from "../src/cli-tools.js";
 import { bindPersonalRunner, claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, saveControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
 import { Fleet } from "../src/fleet.js";
-import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts } from "../src/accounts.js";
+import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts, updateAccount } from "../src/accounts.js";
 import { savedConnections } from "../src/connect.js";
-import { explicitSpaceProject, inspectWorkDir, setWorkDir } from "../src/projects.js";
+import { currentWorkspaceConfig, explicitSpaceProject, inspectWorkDir, setWorkDir } from "../src/projects.js";
 import { chatDirectory } from "../src/runner.js";
 
 let home: string;
@@ -65,6 +65,69 @@ function makeCmd(type: RunnerCommandInfo["type"], payload: Record<string, unknow
     finishedAt: null,
   };
 }
+
+it.each(["canceled", "running"])("checks the gateway login claim before writing credentials (%s)", async (status) => {
+  const reports: RunnerCommandUpdateInput[] = [];
+  const provider = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+  try {
+    const ctrl = new PersonalRunnerControl({
+      home, dataDir: path.join(home, ".nootion"), config: makeConfig(), findBinary: () => "/mock/codex",
+      fetchFn: (async (_url, init) => {
+        reports.push(JSON.parse(String(init?.body)));
+        return Response.json({ command: { status } });
+      }) as typeof fetch,
+    });
+    await ctrl.dispatchCommand(makeCmd("account_login_gateway", {
+      kind: "codex", baseUrl: "https://relay.example/v1", apiKey: "test-only-key",
+    }));
+    if (status === "canceled") expect(provider).not.toHaveBeenCalled();
+    else {
+      expect(provider.mock.calls[0]?.[0]).toBe("https://relay.example/v1/models");
+      expect(reports.at(-1)?.error).toContain("401");
+    }
+    expect(JSON.stringify(reports)).not.toContain("test-only-key");
+    expect(fs.existsSync(path.join(home, ".nootion/accounts/codex"))).toBe(false);
+  } finally {
+    provider.mockRestore();
+  }
+});
+
+it.each([false, true])("uses the running bundle when checking updates (disk replaced: %s)", async (replaced) => {
+  const onRestart = vi.fn();
+  const reports: RunnerCommandUpdateInput[] = [];
+  const dataDir = path.join(home, ".nootion");
+  fs.mkdirSync(dataDir);
+  const file = path.join(dataDir, "runner.mjs");
+  fs.writeFileSync(file, "original");
+  const ctrl = new PersonalRunnerControl({
+    home, dataDir, config: makeConfig(), onRestart,
+    fetchFn: (async (_url, init) => {
+      if (init?.method === "GET") return new Response(null, { status: 304 });
+      reports.push(JSON.parse(String(init?.body)));
+      return Response.json({ command: { status: reports.at(-1)?.status } });
+    }) as typeof fetch,
+  });
+  if (replaced) fs.writeFileSync(file, "new version");
+  await ctrl.dispatchCommand(makeCmd("runner_update", {}));
+  expect(reports.map((r) => r.status)).toEqual(["running", replaced ? "running" : "succeeded"]);
+  expect(onRestart).toHaveBeenCalledTimes(replaced ? 1 : 0);
+});
+
+it.each([200, 503])("only restarts after acknowledgement (%i) and leaves completion to the next boot", async (status) => {
+  const onRestart = vi.fn();
+  const reports: RunnerCommandUpdateInput[] = [];
+  const ctrl = new PersonalRunnerControl({
+    home, dataDir: path.join(home, ".nootion"), config: makeConfig(), onRestart,
+    fetchFn: (async (_url, init) => {
+      reports.push(JSON.parse(String(init?.body)));
+      return Response.json({ command: { status: "running" } }, { status });
+    }) as typeof fetch,
+  });
+  await ctrl.dispatchCommand(makeCmd("runner_restart", {}));
+  expect(reports[0]?.result?.bootedAt).toBeTruthy();
+  expect(reports.map((r) => r.status)).toEqual(status === 200 ? ["running"] : ["running", "failed", "failed"]);
+  expect(onRestart).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+});
 
 describe("CLI version detection & whitelisted install/upgrade", () => {
   it("parses and compares semantic versions from official CLI output formats", () => {
@@ -854,6 +917,51 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(setOut?.workspaceConfig?.defaultDir).toBe(newDir);
     expect(setOut?.workspaceConfig?.defaultDirWritable).toBe(true);
     expect(explicitSpaceProject(home, "space-1", dataDir)).toBe(newDir);
+  });
+
+  it("only reports account directories belonging to the bound server and owner", async () => {
+    const config = makeConfig();
+    for (const id of ["mine", "another", "elsewhere"]) {
+      createAccount(home, { kind: "codex", accountId: id });
+      updateAccount(home, id, {
+        ownerUserId: id === "another" ? "other" : config.ownerUserId,
+        baseUrl: id === "elsewhere" ? "https://elsewhere.example" : config.baseUrl,
+      });
+    }
+    const dataDir = path.join(home, ".nootion");
+    let roots;
+    const ctrl = new PersonalRunnerControl({
+      home, dataDir, config,
+      fetchFn: async (_input, init) => {
+        roots = JSON.parse(String(init?.body)).workspaceConfig.accountRoots;
+        return Response.json({ commands: [] });
+      },
+    });
+    await ctrl.sendHeartbeat([]);
+    expect(roots).toEqual([{
+      account: "mine",
+      chat: path.join(dataDir, "accounts", "mine", "chat-workspaces"),
+      repos: path.join(dataDir, "accounts", "mine", "repos"),
+    }]);
+  });
+
+  it("reports real fallback roots without creating them or moving existing chats on save", () => {
+    const dataDir = path.join(home, ".nootion", "accounts", "one");
+    const ws = currentWorkspaceConfig(home, dataDir);
+    expect(ws.defaultDir).toBeNull();
+    expect(ws.cloneRoot).toBe(path.join(dataDir, "repos"));
+    expect(currentWorkspaceConfig(home).cloneRoot).toBe(path.join(home, "GitHub"));
+    expect(fs.existsSync(ws.chatRoot!)).toBe(false);
+    const cfg = { dataDir, repoDir: home, explicitWorkDir: () => explicitSpaceProject(home, "s", dataDir) };
+    const chat = { id: "a", spaceId: "s", projectId: null };
+    const old = chatDirectory(cfg, chat);
+    expect(path.dirname(old)).toBe(ws.chatRoot);
+    fs.writeFileSync(path.join(old, "note"), "original");
+    const next = path.join(home, "next");
+    expect(setWorkDir({ home, dataDir, target: "default", rawPath: next, createIfMissing: true }).ok).toBe(true);
+    expect(chatDirectory(cfg, chat)).toBe(next);
+    expect(fs.existsSync(path.join(next, "note"))).toBe(false);
+    expect(fs.readFileSync(path.join(old, "note"), "utf8")).toBe("original");
   });
 
   it("auto-creates and reuses persistent isolated working directories for space-level chats with no project/repo/explicit dir and supports real file read/write", () => {

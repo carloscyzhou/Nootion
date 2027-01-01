@@ -198,10 +198,47 @@ const write = (file: string, text: string) => {
   fs.writeFileSync(file, text, { mode: 0o600 });
 };
 
+/** Only the top-level job state counts. Nested resource groups can also be active. */
+export function launchState(output: string): "running" | "inactive" | "unknown" {
+  const state = /^\s*state = (.+)$/m.exec(output)?.[1]?.trim();
+  if (state === "running") return "running";
+  return state === "not running" || state === "exited" || state === "inactive" ? "inactive" : "unknown";
+}
+
+const launchTarget = (sid?: string) => `gui/${os.userInfo().uid}/${labelOf(sid)}`;
+
+function jobState(sid?: string) {
+  try {
+    return launchState(execFileSync("launchctl", ["print", launchTarget(sid)], {
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 2000,
+    }));
+  } catch {
+    return "unknown";
+  }
+}
+
+/** A missed update restart leaves the job registered. Never bootstrap a removed job or kill a replacement. */
+export function recoverLaunchJob(
+  sid: string,
+  missed: Set<string>,
+  state = jobState(sid),
+  start = () => quietly("launchctl", ["kickstart", launchTarget(sid)]),
+) {
+  if (state !== "inactive") {
+    missed.delete(sid);
+    return;
+  }
+  if (!missed.delete(sid)) {
+    missed.add(sid);
+    return;
+  }
+  return start() ? "requested" : "failed";
+}
+
 /** Whether the runner started with `start` still runs. */
 export function runningInBackground(home: string, profile?: ServiceProfile): boolean {
   const sid = profile?.serviceId;
-  if (process.platform === "darwin" && fs.existsSync(plist(home, sid))) return quietly("launchctl", ["print", `gui/${os.userInfo().uid}/${labelOf(sid)}`]);
+  if (process.platform === "darwin" && fs.existsSync(plist(home, sid))) return jobState(sid) === "running";
   if (process.platform === "linux" && fs.existsSync(unit(home, sid))) return quietly("systemctl", ["--user", "is-active", "--quiet", unitNameOf(sid)]);
   if (process.platform === "linux" && isRoot() && isOwnHome(home) && fs.existsSync(systemUnit(sid))) return quietly("systemctl", ["is-active", "--quiet", unitNameOf(sid)]);
   return ownProcess(home, profile) !== null;

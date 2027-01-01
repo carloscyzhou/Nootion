@@ -51,6 +51,7 @@ export async function checkAndStageRunnerUpdate(opts: {
   baseUrl: string;
   runnerPath: string;
   startedHash: string;
+  strict?: boolean;
   fetchFn?: typeof fetch;
 }): Promise<RunnerUpdateCheckResult> {
   const diskHash = sha256File(opts.runnerPath);
@@ -69,13 +70,22 @@ export async function checkAndStageRunnerUpdate(opts: {
     signal: AbortSignal.timeout(15_000),
   });
   if (res.status === 304) return { updated: false, downloaded: false };
-  if (!res.ok) return { updated: false, downloaded: false };
+  if (!res.ok) {
+    if (opts.strict) throw new Error("Runner download failed");
+    return { updated: false, downloaded: false };
+  }
 
   const body = await res.text();
-  if (!body || body.length < 1024) return { updated: false, downloaded: false };
+  if (!body || body.length < 1024) {
+    if (opts.strict) throw new Error("Incomplete Runner download");
+    return { updated: false, downloaded: false };
+  }
   const nextHash = sha256Text(body);
   const expected = res.headers.get("x-runner-sha256")?.trim().toLowerCase();
-  if (expected && expected !== nextHash) return { updated: false, downloaded: false };
+  if (expected && expected !== nextHash) {
+    if (opts.strict) throw new Error("Runner checksum mismatch");
+    return { updated: false, downloaded: false };
+  }
   if (nextHash === opts.startedHash && nextHash === diskHash) return { updated: false, downloaded: false };
 
   fs.mkdirSync(path.dirname(opts.runnerPath), { recursive: true });
@@ -108,4 +118,23 @@ export function restartRunnerProcess(env: NodeJS.ProcessEnv = process.env): neve
     process.exit(75);
   }
   process.exit(0);
+}
+
+/** Keep the event loop alive through cleanup, even if the last socket was unref'd. */
+export async function restartAfterCleanup(stop: () => Promise<void>, log: (message: string) => void, restart: () => void = restartRunnerProcess) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      stop(),
+      new Promise<void>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("cleanup timed out")), 10_000);
+      }),
+    ]);
+  } catch (err) {
+    log(`Runner restart cleanup failed: ${(err as Error).message}`);
+  } finally {
+    clearTimeout(timer);
+    log("Handing off runner restart after cleanup.");
+    restart();
+  }
 }
