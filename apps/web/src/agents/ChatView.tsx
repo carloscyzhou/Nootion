@@ -564,8 +564,9 @@ export function ChatContextRing(props: ChatContextProps) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const { pct, usage } = contextUsage(props);
-  const label = pct == null ? "–" : pct + "%";
-  const tone = pct == null ? "text-dim" : pct >= 95 ? "text-bad" : pct >= 80 ? "text-warn" : "text-accent";
+  if (pct == null || !Number.isFinite(pct)) return null;
+  const label = pct + "%";
+  const tone = pct >= 95 ? "text-bad" : pct >= 80 ? "text-warn" : "text-accent";
   return (
     <>
       <button ref={button} type="button" aria-haspopup="dialog" aria-expanded={open}

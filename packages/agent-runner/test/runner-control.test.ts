@@ -10,6 +10,7 @@ import {
   classifyCliInstallFailure,
   compareSemver,
   detectCliTools,
+  fetchNpmLatestInfo,
   parseSemver,
   preflightCliAction,
   resolveWhitelistedCliCommand,
@@ -1176,4 +1177,17 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     const retryFinal = updates.filter((u) => u.id === "cmd-retry-start").at(-1)?.body;
     expect(retryFinal?.status).toBe("succeeded");
   });
+});
+
+it("retries a timed-out npm lookup once with a fresh signal", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockRejectedValueOnce(new DOMException("slow", "TimeoutError"))
+    .mockResolvedValueOnce(Response.json({ version: "1.2.3" }));
+  expect((await fetchNpmLatestInfo("retry-test", fetcher)).version).toBe("1.2.3");
+  expect(fetcher.mock.calls[0][1]?.signal).not.toBe(fetcher.mock.calls[1][1]?.signal);
+});
+
+it("reports persistent npm timeouts after two attempts", async () => {
+  const fetcher = vi.fn<typeof fetch>().mockRejectedValue(new DOMException("slow", "TimeoutError"));
+  expect(await fetchNpmLatestInfo("timeout-test", fetcher)).toMatchObject({ errorCode: "network", error: "Failed to reach npm registry: slow" });
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });

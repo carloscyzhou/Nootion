@@ -391,11 +391,15 @@ export async function fetchNpmLatestInfo(
   const key = `npm:${pkg}`;
   const cached = latestCache.get(key);
   if (cached && now - cached.at < LATEST_CACHE_TTL_MS) return cached.result;
+  const request = () => fetchFn(`https://registry.npmjs.org/${encodeURIComponent(pkg)}/latest`, {
+    method: "GET",
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(5_000),
+  });
   try {
-    const res = await fetchFn(`https://registry.npmjs.org/${encodeURIComponent(pkg)}/latest`, {
-      method: "GET",
-      headers: { accept: "application/json" },
-      signal: AbortSignal.timeout(5_000),
+    const res = await request().catch((err: unknown) => {
+      if (err instanceof Error && err.name === "TimeoutError") return request();
+      throw err;
     });
     if (res.status === 404) {
       const result: RemoteVersionProbe = {

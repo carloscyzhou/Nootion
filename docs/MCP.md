@@ -335,3 +335,7 @@ limit (300 requests a minute, `API_RATE_LIMIT`).
 Use `task_get` for the official checklist, `message_thread` for exchanges and `task_tools` for retained public progress, calls and the last reported checklist per agent and round plus the last CLI plan per execution when available. The log keeps up to 200 ordinary records plus pinned public progress. Historical counters may include non-tool events. A task completion does not mark unreported steps done.
 
 Before resuming Codex tasks the Runner requests native compaction at 75% of a known valid local context window. Missing or out-of-range readings skip the request. Other CLIs manage their own contexts. Chat controls apply only to chats.
+
+### CLI 版本检测与上下文读数
+
+Runner 查询 npm 最新版本时，请求超时会重试一次。检测失败仅表示无法确认版本，账号可用性和剩余额度仍以各自上报为准。账号页点击错误摘要查看脱敏详情，今日 Token 按模型展开。读取 `chat_read` 时，缺少有效窗口或用量不能推断占用率，界面此时隐藏圆环。

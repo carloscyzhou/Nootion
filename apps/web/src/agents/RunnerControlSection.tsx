@@ -1,3 +1,4 @@
+import { redactSecrets } from "@nootion/shared";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -269,7 +270,7 @@ const RUNNER_HEADER = "flex h-20 min-w-0 items-center gap-3 px-4 @2xl:px-5";
 const RUNNER_TOOLBAR = "flex h-12 min-w-0 items-center gap-2 px-4 @2xl:px-5";
 const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-3 py-2 @2xl:h-16 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
 const MENU_ITEM = "flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-sm whitespace-nowrap hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50";
-const LIMITS = "grid grid-cols-1 @md:grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
+const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-2 @3xl:grid-cols-4 @3xl:gap-x-6";
 
 function maintenanceInFlight(cmd: RunnerCommandInfo) {
   return (cmd.type === "runner_update" || cmd.type === "runner_restart") && (cmd.status === "pending" || cmd.status === "running");
@@ -379,6 +380,7 @@ export function RunnerControlSection({
 }) {
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
+  const [cliError, setCliError] = useState<{ title: string; message: string } | null>(null);
   const [upgrading, setUpgrading] = useState<{ runner: PersonalRunnerInfo; tool: RunnerCliToolInfo } | null>(null);
   const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ runner: PersonalRunnerInfo; kind: AgentCliKind; existingCommandId?: string } | null>(null);
@@ -749,6 +751,7 @@ export function RunnerControlSection({
                   : tool.installSupported
                     ? t("agents.runner.cli.notInstalled")
                     : tool.installReason || t("agents.runner.cli.unsupported");
+                const failure = redactSecrets(tool.error || lastCliFail?.error || "");
                 return (
                   <li
                     key={tool.kind}
@@ -806,14 +809,16 @@ export function RunnerControlSection({
                             </Badge>
                           )}
                         </div>
-                        <p
-                          className={`truncate text-xs tabular-nums ${
-                            tool.error || lastCliFail ? "text-bad" : tool.updateAvailable ? "text-warn" : "text-dim"
-                          }`}
-                          title={tool.error || lastCliFail?.error || versionText}
-                        >
-                          {tool.error || lastCliFail?.error || versionText}
-                        </p>
+                        {failure ? (
+                          <button type="button" title={failure}
+                            onClick={() => setCliError({ title: kindName(tool.kind) + " " + versionText, message: failure })}
+                            className="flex h-5 w-full min-w-0 items-center gap-1 rounded-lg text-left text-xs text-bad focus-visible:ring-2 focus-visible:ring-accent">
+                            <span className="truncate">{failure.startsWith("Failed to reach npm registry") ? t("update.checkFailed", { error: "npm" }) : failure}</span>
+                            <ChevronRight size={16} className="shrink-0" />
+                          </button>
+                        ) : (
+                          <p className={`truncate text-xs tabular-nums ${tool.updateAvailable ? "text-warn" : "text-dim"}`} title={versionText}>{versionText}</p>
+                        )}
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
@@ -949,6 +954,11 @@ export function RunnerControlSection({
 
       <ErrorText error={dispatch.error ?? unbind.error} />
 
+      {cliError && (
+        <Modal title={cliError.title} onClose={() => setCliError(null)}>
+          <p className="max-h-64 min-h-0 overflow-y-auto text-sm whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{cliError.message}</p>
+        </Modal>
+      )}
       {upgrading && (
         <Modal title={t("agents.runner.cli.upgradeTitle", { cli: kindName(upgrading.tool.kind) })} onClose={() => setUpgrading(null)}>
           <div className="flex min-h-0 flex-1 flex-col gap-4">
@@ -1138,10 +1148,8 @@ export function RunnerAccountBlock({
   const rawPlan = shown?.plan ?? r.account?.plan ?? null;
   const plan = keyAccount ? planWithoutApiKeyWindows(rawPlan, r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label) : rawPlan;
   const windows = plan?.windows?.length ? sortPlanWindows(plan.windows, r.kind) : [];
-  const why = !windows.length ? (keyAccount ? t("agents.plan.empty") : shown ? whyNoPlan(shown) : t("agents.plan.empty")) : "";
+  const why = windows.length || (keyAccount && r.tokens > 0) ? "" : shown && !keyAccount ? whyNoPlan(shown) : t("agents.plan.empty");
   const usage = r.entry ? usageToday(r.entry) : [];
-  const inputTokens = usage.reduce((s, u) => s + u.inputTokens, 0);
-  const outputTokens = usage.reduce((s, u) => s + u.outputTokens, 0);
   const shared = shown?.sharedAccount?.isShared ? shown.sharedAccount : null;
   const qText = shown ? quotaText(shown.quota, shown.scope === "conversation") : "";
   const thresholdLabel = r.threshold.enabled
@@ -1326,37 +1334,15 @@ export function RunnerAccountBlock({
             <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
           ))}
         </ul>
-      ) : (
+      ) : why && (
         <p className="text-xs text-dim" data-no-plan>
           {why}
         </p>
       )}
 
       {/* Token Usage Summary + Collapsible Usage Table */}
-      <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-dim tabular-nums">
-        <div className="flex min-w-0 flex-wrap items-center gap-2 @max-2xl:basis-full">
-          <span>{t("agents.quota.panel.spentToday", { tokens: fmtTokens(r.tokens) })}</span>
-          {usage.length > 1 && (
-            <span
-              className="flex min-w-0 basis-full flex-col gap-1.5 @max-2xl:order-last @2xl:basis-auto @2xl:flex-row"
-              title={usage.map((item) => `${item.model || t("agents.usage.noModel")}: ${fmtTokens(item.totalTokens)}`).join("\n")}
-              data-model-usage={r.key}
-            >
-              {usage.map((item) => (
-                <span key={item.model || "none"} className="flex h-5 min-w-0 items-center justify-between gap-2">
-                  <span className="truncate" title={item.model || t("agents.usage.noModel")}>{item.model || t("agents.usage.noModel")}</span>
-                  <span className="shrink-0">{fmtTokens(item.totalTokens)}</span>
-                </span>
-              ))}
-            </span>
-          )}
-          {(inputTokens > 0 || outputTokens > 0) && (
-            <>
-              <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(inputTokens)}`}</Badge>
-              <Badge variant="neutral">{`${t("agents.usage.output")} ${fmtTokens(outputTokens)}`}</Badge>
-            </>
-          )}
-        </div>
+      <div className="flex h-7 min-w-0 items-center justify-between gap-2 text-xs text-dim tabular-nums">
+        <span className="truncate" title={r.tokens.toLocaleString()}>{t("agents.quota.panel.spentToday", { tokens: fmtTokens(r.tokens) })}</span>
         {usage.length > 0 && (
           <button
             type="button"
