@@ -23,6 +23,8 @@ import {
   X,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
+  Archive,
   Home,
   Bell,
   CalendarDays,
@@ -92,7 +94,7 @@ import { markNewPage } from "../lib/newPage";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph } from "../lib/icons";
 import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
-import { tell } from "../lib/confirm";
+import { ask, tell } from "../lib/confirm";
 import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
 
 export function AppShell({ children }: { children: ReactNode }) {
@@ -270,7 +272,7 @@ export function AppShell({ children }: { children: ReactNode }) {
       ))}
       <nav className="flex-1 space-y-5 px-2 py-2 md:overflow-y-auto">
         <FavoritesSection />
-        {workspaces.data?.map((ws) => (
+        {workspaces.data?.filter((ws) => !ws.archivedByMe).map((ws) => (
           <WorkspaceSection key={ws.id} workspace={ws} />
         ))}
         <SharedSection />
@@ -399,28 +401,81 @@ export function AppShell({ children }: { children: ReactNode }) {
 function SectionHeader({
   icon,
   label,
+  collapsed,
+  onToggle,
   children,
 }: {
   icon: React.ReactNode;
   label: string;
+  /** A space section: the name folds its pages away, and stays that way across reloads. */
+  collapsed?: boolean;
+  onToggle?: () => void;
   children?: React.ReactNode;
 }) {
+  const title = (
+    <>
+      {icon}
+      <span className="truncate">{label}</span>
+    </>
+  );
   return (
     <div className="group flex items-center justify-between px-2 pb-1">
-      <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-neutral-500">
-        {icon}
-        <span className="truncate">{label}</span>
-      </span>
+      {onToggle ? (
+        <button
+          type="button"
+          onClick={onToggle}
+          aria-expanded={!collapsed}
+          data-space-toggle={label}
+          className="flex min-w-0 items-center gap-1.5 rounded-md px-0.5 py-0.5 text-xs font-medium uppercase tracking-wide text-neutral-500 outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <ChevronRight size={12} className={`shrink-0 text-dim transition-transform ${collapsed ? "" : "rotate-90"}`} />
+          {title}
+        </button>
+      ) : (
+        <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-neutral-500">{title}</span>
+      )}
       <span className="flex items-center gap-0.5">{children}</span>
     </div>
   );
 }
+
+/** Space sections folded away, across reloads. */
+const SPACES_FOLDED = "nootion.foldedSpaces";
+const foldedSpaces = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(SPACES_FOLDED) ?? "[]") as string[];
+  } catch {
+    return [];
+  }
+};
+const keepSpaceFolded = (id: string, folded: boolean) => {
+  const ids = foldedSpaces().filter((x) => x !== id);
+  localStorage.setItem(SPACES_FOLDED, JSON.stringify(folded ? [...ids, id] : ids));
+};
 
 function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
   const pages = useWorkspacePages(workspace.id);
   const navigate = useNavigate();
   const refresh = useRefreshPages();
   const canEdit = workspace.role === "owner" || workspace.role === "editor";
+  const qc = useQueryClient();
+  // The section's pages fold away on the name and stay folded across reloads.
+  const [folded, setFolded] = useState(() => foldedSpaces().includes(workspace.id));
+  const toggleFolded = () =>
+    setFolded((prev) => {
+      keepSpaceFolded(workspace.id, !prev);
+      return !prev;
+    });
+  // Putting a shared space away is only this person's view of it; everyone else still sees it.
+  async function archiveSpace() {
+    if (!(await ask(t("workspace.archiveConfirm", { name: workspaceName(workspace) })))) return;
+    try {
+      await api(`/workspaces/${workspace.id}/archive`, { method: "POST" });
+      await qc.invalidateQueries({ queryKey: keys.workspaces });
+    } catch (e) {
+      if (!isOfflineError(e)) tell((e as Error).message);
+    }
+  }
   // A page dropped on the space's name goes to its top level, at the end; from another space, once confirmed.
   const [dropping, setDropping] = useState(false);
   const [pending, setPending] = useState<PendingSpaceMove | null>(null);
@@ -492,6 +547,8 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
           )
         }
         label={workspaceName(workspace)}
+        collapsed={folded}
+        onToggle={toggleFolded}
       >
         {workspace.kind === "shared" && (
           <Link
@@ -501,6 +558,11 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
           >
             <Settings size={13} />
           </Link>
+        )}
+        {workspace.kind === "shared" && (
+          <button onClick={() => void archiveSpace()} className={iconBtn} title={t("workspace.archive")} aria-label={t("workspace.archive")} data-space-archive={workspace.id}>
+            <Archive size={13} />
+          </button>
         )}
         <a
           href={`/api/workspaces/${workspace.id}/export`}
@@ -529,7 +591,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
       {importing && createPortal(<FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} />, document.body)}
-      {pages.data && (
+      {pages.data && !folded && (
         <PageTree
           nodes={buildTree(pages.data)}
           all={pages.data}

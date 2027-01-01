@@ -46,6 +46,18 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       .where(and(eq(workspaceMembers.workspaceId, workspaceId), eq(workspaceMembers.role, "owner"), ne(workspaceMembers.userId, exceptUserId)))
       .get()?.n ?? 0;
 
+  // Puts a shared space away from this person's own sidebar, or brings it back. Only their view changes.
+  const setArchivedForMe = (userId: string, workspaceId: string, archived: boolean) => {
+    const ws = getWorkspace(workspaceId);
+    if (!ws) throw notFound();
+    if (ws.kind === "personal") throw new HttpError(400, "personal_workspace", t("error.personalWorkspace"));
+    requireWorkspaceRole(db, userId, workspaceId, ANY_ROLE);
+    const list = new Set(db.select({ archived: users.archivedWorkspaces }).from(users).where(eq(users.id, userId)).get()!.archived ?? []);
+    if (archived) list.add(workspaceId);
+    else list.delete(workspaceId);
+    db.update(users).set({ archivedWorkspaces: [...list] as string[] }).where(eq(users.id, userId)).run();
+  };
+
   // Only workspaces the user is a member of (by themselves or through a group) are ever listed.
   app.get("/", async (req) => {
     const user = requireUser(req);
@@ -62,7 +74,7 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
       .filter((r) => scopeAllows(r.id))
       .flatMap(({ id, name, kind }) => {
         const role = getWorkspaceRole(db, user.id, id);
-        return role ? [{ id, name, kind, role }] : [];
+        return role ? [{ id, name, kind, role, archivedByMe: (user.archivedWorkspaces ?? []).includes(id) || undefined }] : [];
       });
     return { workspaces: result };
   });
@@ -85,6 +97,19 @@ export const workspaceRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(updateWorkspaceInput, req.body);
     requireSharedOwner(user.id, req.params.id);
     db.update(workspaces).set({ name: input.name }).where(eq(workspaces.id, req.params.id)).run();
+    return { ok: true };
+  });
+
+  // Hides a shared space from this person's own sidebar only; everyone else still sees it.
+  app.post<{ Params: { id: string } }>("/:id/archive", async (req) => {
+    const user = requireUser(req);
+    setArchivedForMe(user.id, req.params.id, true);
+    return { ok: true };
+  });
+
+  app.post<{ Params: { id: string } }>("/:id/unarchive", async (req) => {
+    const user = requireUser(req);
+    setArchivedForMe(user.id, req.params.id, false);
     return { ok: true };
   });
 

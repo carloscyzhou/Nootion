@@ -53,6 +53,7 @@ Agents that only know OAuth connect as Claude does above.
 | --- | --- |
 | `search` | Searches titles, content, values of database rows and attached files (PDFs, scans); filters: space, kind, database, author, edited since. |
 | `list_spaces`, `list_pages` | The spaces it can reach, and the tree of pages, folders and databases of one. |
+| `archive_space` | Archives a shared space in the person's own sidebar, or brings it back (`archived: false`); only their view changes. |
 | `read_page` | A page as Markdown, with its place in the tree; for a database row, its cell values too. |
 | `list_comments`, `list_backlinks`, `list_page_versions`, `list_trash` | The comments of a page, the pages that link to it, the versions kept of it, and what is in the trash of a space (with the subpages of each page). |
 | `read_file` | An attached file, or one of a message or a task of agents: pictures are shown, text files and PDFs read; any other comes as a command that saves it. |

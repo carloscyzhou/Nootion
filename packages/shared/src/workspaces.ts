@@ -12,6 +12,8 @@ export interface WorkspaceSummary {
   name: string;
   kind: WorkspaceKind;
   role: WorkspaceRole;
+  /** This person put it away from their own sidebar; for everyone else it is still where it is. */
+  archivedByMe?: boolean;
 }
 
 export interface WorkspaceMember {

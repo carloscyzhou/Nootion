@@ -108,6 +108,9 @@ export const users = sqliteTable(
     digest: text("digest", { mode: "json" }).$type<{ hour: number; minute?: number; tz: string; weekly?: boolean; sentOn?: string }>(),
     // The colour themes the user made (My account › Themes), in order.
     themes: text("themes", { mode: "json" }).$type<CustomTheme[]>().notNull().default([]),
+    // Shared spaces this person has put away from their own sidebar (My account lists them again).
+    // Only this person: everyone else still sees the space where it is.
+    archivedWorkspaces: text("archived_workspaces", { mode: "json" }).$type<string[]>().notNull().default([]),
     // The account at the SSO provider (the "sub" of its tokens), once linked.
     ssoSubject: text("sso_subject").unique(),
     // The provider's id for the account, given over SCIM.

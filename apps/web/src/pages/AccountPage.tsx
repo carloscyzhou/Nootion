@@ -23,6 +23,7 @@ import {
   Trash2,
   UserRound,
   FolderGit2,
+  Archive,
 } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
@@ -60,7 +61,7 @@ import { clearOfflineData } from "../lib/offline";
 import { clearStartupLog, readStartupLog, type StartupEntry } from "../lib/startupLog";
 import { copyText } from "../lib/browser";
 import { SwapLabel } from "../ui/swap";
-import { useRefreshPages, useWorkspaces } from "../lib/queries";
+import { keys, useRefreshPages, useWorkspaces } from "../lib/queries";
 import { workspaceName } from "../lib/labels";
 import { ask } from "../lib/confirm";
 import { SectionCard, SectionNav, useCurrentSection, useScrollToHash, type NavSection } from "../components/SectionNav";
@@ -80,6 +81,7 @@ const SECTIONS: (NavSection & { memberOnly?: boolean })[] = [
   { id: "email", icon: Mail, label: () => t("account.nav.emails") },
   // A guest has no space to import into, and no tokens nor connected apps.
   { id: "import", icon: Import, label: () => t("account.nav.import"), memberOnly: true },
+  { id: "archived-spaces", icon: Archive, label: () => t("workspace.archivedTitle"), memberOnly: true },
   { id: "demo", icon: Sparkles, label: () => t("account.nav.demo"), memberOnly: true },
   { id: "services", icon: Plug, label: () => t("account.nav.services"), memberOnly: true },
   { id: "mcp", icon: Bot, label: () => t("account.nav.mcp"), memberOnly: true },
@@ -132,6 +134,7 @@ export function AccountPage() {
           {/* A guest has no space to import into, and no tokens nor connected apps. */}
           {user.role !== "guest" && (
             <>
+              <ArchivedSpacesSection />
               <ImportSection />
               <DemoSection />
               {!!services.data?.length && (
@@ -1075,6 +1078,52 @@ function ImportSection() {
       <div className="space-y-6">
         <FileImportSection />
         <NotionImport />
+      </div>
+    </Section>
+  );
+}
+
+/** Shared spaces this person put away from their own sidebar, and a way to bring one back. */
+function ArchivedSpacesSection() {
+  const workspaces = useWorkspaces();
+  const qc = useQueryClient();
+  const archived = (workspaces.data ?? []).filter((w) => w.archivedByMe);
+  const [busyId, setBusyId] = useState("");
+  const [error, setError] = useState<unknown>(null);
+
+  async function restore(id: string) {
+    setBusyId(id);
+    setError(null);
+    try {
+      await api(`/workspaces/${id}/unarchive`, { method: "POST" });
+      await qc.invalidateQueries({ queryKey: keys.workspaces });
+    } catch (e) {
+      setError(e);
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  return (
+    <Section title={t("workspace.archivedTitle")} id="archived-spaces">
+      <div className="space-y-3" data-archived-spaces>
+        <p className="text-sm text-neutral-500 dark:text-neutral-400">{t("workspace.archivedHelp")}</p>
+        {archived.length === 0 ? (
+          <p className="text-sm text-neutral-400 dark:text-neutral-500">{t("workspace.archivedNone")}</p>
+        ) : (
+          <ul className="divide-y divide-neutral-200 rounded-lg border border-neutral-200 dark:divide-neutral-800 dark:border-neutral-800">
+            {archived.map((w) => (
+              <li key={w.id} className="flex h-12 items-center gap-2 px-3" data-archived-workspace={w.id}>
+                <Archive size={15} className="shrink-0 text-neutral-400" />
+                <span className="min-w-0 flex-1 truncate text-sm font-medium">{workspaceName(w)}</span>
+                <Button variant="ghost" disabled={busyId === w.id} onClick={() => void restore(w.id)} data-unarchive-workspace={w.id}>
+                  {t("workspace.unarchive")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+        <ErrorText error={error} />
       </div>
     </Section>
   );

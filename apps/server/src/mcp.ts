@@ -511,7 +511,7 @@ function buildServer(
     {
       title: "Batch read-only tool calls",
       description:
-        "Runs up to 10 read-only MCP tools in parallel inside a single request (reduces network round-trips). Only read-only tools are permitted.",
+        "Runs up to 10 read-only MCP tools in parallel inside a single request. Only read-only tools are permitted.",
       inputSchema: {
         calls: z
           .array(
@@ -771,7 +771,23 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     { title: "List spaces", description: "The spaces this connection can reach, with your role in each.", inputSchema: {}, annotations: read },
     async () => {
       const { workspaces } = await call<{ workspaces: WorkspaceSummary[] }>("GET", "/workspaces");
-      return json(workspaces.map((w) => ({ id: w.id, name: w.kind === "personal" ? "Personal space" : w.name, kind: w.kind, role: w.role })));
+      return json(
+        workspaces.map((w) => ({ id: w.id, name: w.kind === "personal" ? "Personal space" : w.name, kind: w.kind, role: w.role, ...(w.archivedByMe ? { archivedByMe: true } : {}) })),
+      );
+    },
+  );
+
+  tool(
+    "archive_space",
+    {
+      title: "Archive a space",
+      description: "Archive, or with false, unarchive a shared space.",
+      inputSchema: { spaceId: id("space"), archived: z.boolean() },
+      annotations: write,
+    },
+    async ({ spaceId, archived }) => {
+      await call("POST", `/workspaces/${encodeURIComponent(spaceId)}/${archived ? "archive" : "unarchive"}`);
+      return json({ ok: true, spaceId, archived });
     },
   );
 
@@ -983,7 +999,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "list_agenda",
     {
       title: "What is planned",
-      description: "What is planned from a day to another, in order: rows of databases by their dates (meetings, deadlines…), dated to-dos and reminders.",
+      description: "What is planned from a day to another, in order: rows of databases by their dates, dated to-dos and reminders.",
       inputSchema: { from: day.describe("First day, as 2026-12-01."), to: day.describe("Last day.") },
       annotations: read,
     },

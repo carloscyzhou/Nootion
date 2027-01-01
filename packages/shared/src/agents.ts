@@ -181,6 +181,7 @@ export const MCP_TOOL_GROUPS = {
   pages: [
     "search",
     "list_spaces",
+    "archive_space",
     "list_pages",
     "read_page",
     "list_comments",

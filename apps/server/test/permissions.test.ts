@@ -168,6 +168,33 @@ describe("shared spaces", () => {
     const ws = await boris.personalWorkspace();
     expect((await boris.put(`/api/workspaces/${ws}/members`, { userId: await alice.id(), role: "viewer" })).statusCode).toBe(400);
   });
+
+  it("archiving a space is only the archiver's own view", async () => {
+    const ws = (await boris.post("/api/workspaces", { name: "Club" })).json().workspace.id;
+    const aliceId = await alice.id();
+    await boris.put(`/api/workspaces/${ws}/members`, { userId: aliceId, role: "viewer" });
+
+    // Alice puts it away: it is flagged for her only, and her pages still read.
+    expect((await alice.post(`/api/workspaces/${ws}/archive`)).statusCode).toBe(200);
+    const mine = (await alice.get("/api/workspaces")).json().workspaces as { id: string; archivedByMe?: boolean }[];
+    expect(mine.find((w) => w.id === ws)?.archivedByMe).toBe(true);
+    expect((await alice.get(`/api/workspaces/${ws}/pages`)).statusCode).toBe(200);
+    // Everyone else sees it as it was.
+    const his = (await boris.get("/api/workspaces")).json().workspaces as { id: string; archivedByMe?: boolean }[];
+    expect(his.find((w) => w.id === ws)?.archivedByMe).toBeUndefined();
+
+    // And brings it back.
+    expect((await alice.post(`/api/workspaces/${ws}/unarchive`)).statusCode).toBe(200);
+    const again = (await alice.get("/api/workspaces")).json().workspaces as { id: string; archivedByMe?: boolean }[];
+    expect(again.find((w) => w.id === ws)?.archivedByMe).toBeUndefined();
+  });
+
+  it("a non-member can't archive a space, and the personal space is never archivable", async () => {
+    const ws = (await boris.post("/api/workspaces", { name: "Thé" })).json().workspace.id;
+    expect((await eve.post(`/api/workspaces/${ws}/archive`)).statusCode).toBe(404);
+    const personal = await boris.personalWorkspace();
+    expect((await boris.post(`/api/workspaces/${personal}/archive`)).statusCode).toBe(400);
+  });
 });
 
 describe("trash", () => {

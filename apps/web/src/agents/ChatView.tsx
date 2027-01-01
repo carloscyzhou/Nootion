@@ -4,14 +4,12 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import {
   ArrowDown,
   ArrowRightLeft,
-  Brain,
   Check,
   ChevronRight,
   CircleAlert,
   CornerDownRight,
   FileDiff,
   FlaskConical,
-  FolderTree,
   ListChecks,
   ListEnd,
   ListTodo,
@@ -93,7 +91,7 @@ import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
 import { UsagePill } from "./Usage";
-import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, CopyExternalChatButton, type ChatExportFeedback } from "./ChatTransfer";
+import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, type ChatExportFeedback } from "./ChatTransfer";
 
 const HEAD = "flex h-9 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
@@ -1792,31 +1790,6 @@ function Conversation({
             </Button>
           )}
           {chat && !chat.readOnly && <UsagePill list={read.data && (read.data.usageBy ?? [])} />}
-          {chat && <CopyExternalChatButton chat={chat} spaceName={spaceName} projectName={project?.name} />}
-          {!chat?.readOnly && (chat || tree.data?.available) && (
-            <IconButton
-              label={t("agents.files.workspace")}
-              aria-pressed={filesOpen}
-              onClick={openFiles}
-              className={`size-8 rounded-lg ${filesOpen ? "bg-fill text-ink" : ""}`}
-              data-open-files=""
-            >
-              <FolderTree size={16} />
-            </IconButton>
-          )}
-          {chat && mayEdit && !chat.archived && (
-            <IconButton
-              label={t("agents.chat.archive")}
-              onClick={async () => {
-                if (await ask(t("agents.chat.confirmArchive", { title: chat.title || t("agents.chat.new") })))
-                  act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: true } });
-              }}
-              className="hidden size-8 rounded-lg @xl:flex"
-              data-chat-archive=""
-            >
-              <Archive size={16} />
-            </IconButton>
-          )}
           {chat && (
             <button
               type="button"
@@ -1831,22 +1804,19 @@ function Conversation({
               {convTasks.length > 0 && <span className="tabular-nums">{convTasks.length}</span>}
             </button>
           )}
-          <IconButton
-            label={t("agents.memory")}
-            aria-pressed={memory}
-            onClick={() => {
-              if (!memory) setTasksPref(() => "closed");
-              setMemory(!memory);
-            }}
-            className={`size-8 rounded-lg ${memory ? "bg-fill text-ink" : ""}`}
-            data-open-memory=""
-          >
-            <Brain size={16} />
-          </IconButton>
           <ChatMoreMenu
             spaceId={spaceId}
             chat={chat}
             mayEdit={mayEdit}
+            spaceName={spaceName}
+            projectName={project?.name}
+            onOpenFiles={!chat?.readOnly && (chat || tree.data?.available) ? openFiles : undefined}
+            filesOpen={filesOpen}
+            onOpenMemory={() => {
+              if (!memory) setTasksPref(() => "closed");
+              setMemory(!memory);
+            }}
+            memoryOpen={memory}
             onArchive={
               chat && mayEdit && !chat.archived
                 ? async () => {
