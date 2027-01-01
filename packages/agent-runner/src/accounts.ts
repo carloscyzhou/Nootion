@@ -484,6 +484,9 @@ async function checkGatewayResponses(base: string, headers: Record<string, strin
       if (status === 401 || status === 403) return providerFailure("Custom gateway", status);
       return { ok: false, status, error: `Custom gateway: /responses verification inconclusive (HTTP ${status}).` };
     }
+    if (anonymous === 404 && base.startsWith("http://")) {
+      return { ok: false, status: anonymous, error: "HTTP 404: Check HTTPS, domain and /v1 path. Gateway routes unavailable." };
+    }
     return { ok: false, status: anonymous, error: `Custom gateway: /models unavailable and /responses cannot confirm authentication (HTTP ${anonymous}). Check the Base URL including any /v1 prefix.` };
   } catch {
     return { ok: false, status: null, error: "Custom gateway: /responses verification failed. Check the Base URL and connection." };

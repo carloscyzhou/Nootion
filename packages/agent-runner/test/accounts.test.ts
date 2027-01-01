@@ -561,6 +561,7 @@ describe("API key login", () => {
       const result = await loginAccountWithApiKey("codex", mkTmp(), { OPENAI_BASE_URL: base }, "test-key", run, "/bin/test");
       expect(result.ok).toBe(ok);
       expect(run).toHaveBeenCalledTimes(ok ? 2 : 0);
+      if (statuses[1] === 404) expect(result.error).toContain("HTTP 404: Check HTTPS");
       expect(result.error ?? "").not.toMatch(/OpenAI|test-key/);
       expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(statuses.map((_, i) => base + (i ? "/responses" : "/models")));
       if (statuses.length > 1) expect(fetchMock.mock.calls[1][1].headers.Authorization).toBeUndefined();

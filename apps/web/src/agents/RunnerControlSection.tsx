@@ -238,11 +238,18 @@ export function runnerNeedsUpdate(serverVersion: string, localVersion: string | 
   return Boolean(serverVersion && localVersion && serverVersion !== localVersion);
 }
 
+const FAILURE_DISPLAY_MS = 10_000;
+
+function failureExpiry(cmd: RunnerCommandInfo) {
+  const at = Date.parse(cmd.finishedAt ?? cmd.updatedAt);
+  return Number.isFinite(at) ? at + FAILURE_DISPLAY_MS : Infinity;
+}
+
 /** The command the runner card should show: one still in flight, or a failure. Finished work stays off the card. */
 export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[], lastSeenAt?: string | null): RunnerCommandInfo | null {
   return (
     commands.find((command) => command.status === "waiting_callback" || command.status === "running" || command.status === "pending") ??
-    commands.find((command, index) => command.status === "failed" &&
+    commands.find((command, index) => command.status === "failed" && failureExpiry(command) > Date.now() &&
       // Keep the failure in history, but stop pinning it after fresh heartbeats.
       !(lastSeenAt && command.error === "Runner confirmation timed out" &&
         Date.parse(lastSeenAt) - Date.parse(command.createdAt) > 2 * runnerCommandTimeout(command.type, "running")) &&
@@ -279,14 +286,18 @@ export function keyLoginText(cmd: RunnerCommandInfo) {
 // A failed refetch can leave the last successful response in the query cache indefinitely.
 function useRunnerCommands(commands: RunnerCommandInfo[] | undefined) {
   const [now, setNow] = useState(() => Date.now());
-  const deadline = Math.min(...(commands ?? []).map(commandDeadline).filter((at) => at > now));
+  const deadline = Math.min(...(commands ?? []).flatMap((cmd) => {
+    if (cmd.status === "failed") return [failureExpiry(cmd)];
+    const at = commandDeadline(cmd);
+    return [at, at + FAILURE_DISPLAY_MS];
+  }).filter((at) => at > now));
   useEffect(() => {
     if (!Number.isFinite(deadline)) return;
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [deadline]);
   return (commands ?? []).map((cmd) => commandDeadline(cmd) <= now
-    ? { ...cmd, status: "failed" as const, error: KEY_LOGIN_TYPES.includes(cmd.type) ? "Key login confirmation timed out" : "Runner confirmation timed out" }
+    ? { ...cmd, finishedAt: new Date(commandDeadline(cmd)).toISOString(), status: "failed" as const, error: KEY_LOGIN_TYPES.includes(cmd.type) ? "Key login confirmation timed out" : "Runner confirmation timed out" }
     : cmd);
 }
 
@@ -724,7 +735,7 @@ export function RunnerControlSection({
                 const cliKey = `${runner.id}:${tool.kind}`;
                 const cliOpen = Boolean(openCli[cliKey]);
                 const lastCliFail = runnerCmds.find(
-                  (c) => (c.type === "cli_install" || c.type === "cli_upgrade") && c.payload.kind === tool.kind && c.status === "failed",
+                  (c) => (c.type === "cli_install" || c.type === "cli_upgrade") && c.payload.kind === tool.kind && c.status === "failed" && failureExpiry(c) > Date.now(),
                 );
                 const versionText = tool.installed
                   ? tool.updateAvailable && tool.latestVersion
@@ -2064,6 +2075,12 @@ export function RemoteLoginModal({
   const retryCmd = retryQuery.data?.command ?? null;
   const retrying = retryStart.isPending || retryCmd?.status === "pending" || retryCmd?.status === "running";
   const startFailed = Boolean(command?.status === "failed" && command.result?.connected && command.result?.startFailed);
+  const failedKeyId = isKey && command.status === "failed" && !startFailed ? command.id : null;
+  useEffect(() => {
+    if (!failedKeyId) return;
+    const timer = setTimeout(() => setCommandId(null), FAILURE_DISPLAY_MS);
+    return () => clearTimeout(timer);
+  }, [failedKeyId]);
   const failedAccountId = startFailed && typeof command?.result?.accountId === "string" ? command.result.accountId : null;
   const failedLabel = startFailed ? String(command?.result?.label ?? command?.result?.accountId ?? kindName(kind)) : "";
   const failedReason = startFailed ? String(command?.result?.startError ?? command?.error ?? "") : "";
@@ -2226,7 +2243,7 @@ export function RemoteLoginModal({
                 ) : (
                   <LoaderCircle size={16} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
                 )}
-                <span className="min-w-0 flex-1 truncate">{isKey ? keyLoginText(command) : command?.error || command?.progress || t("common.loading")}</span>
+                <span className="min-w-0 flex-1 max-h-24 overflow-y-auto [overflow-wrap:anywhere]">{isKey ? keyLoginText(command) : command?.error || command?.progress || t("common.loading")}</span>
               </div>
 
               {command?.authUrl && (
