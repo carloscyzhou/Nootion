@@ -4,7 +4,7 @@ import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
 import { openImageViewer } from "../editor/imageViewer";
 import { ApiError } from "../lib/api";
-import { keep, takeKept, useKept } from "../lib/kept";
+import { dropDraftBlob, keep, loadDraftFile, takeKept, useKept } from "../lib/kept";
 import { spacePath } from "./data";
 
 const isPicture = (mimeType: string) => /^image\/(png|jpeg|gif|webp|avif)$/.test(mimeType);
@@ -83,6 +83,8 @@ export function undoRemoveChosen(
 const chosen = (f: AgentFile): Chosen => ({ key: f.id, name: f.name, mimeType: f.mimeType, size: f.size, url: f.url, file: f, error: null });
 
 const NONE: Chosen[] = [];
+/** Draft files being read back after a reload: shared, so that a remount doesn't send them twice. */
+const resuming = new Set<string>();
 const [textOf, filesOf] = [(draft: string) => `${draft}:text`, (draft: string) => `${draft}:files`];
 
 /**
@@ -112,11 +114,32 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     upload(spaceId, file, (percent) => set({ percent })).then(
       (sent) => {
         set({ file: sent, url: sent.url, source: undefined });
-        URL.revokeObjectURL(item.url);
+        if (item.url.startsWith("blob:")) URL.revokeObjectURL(item.url);
+        if (draft) dropDraftBlob(filesOf(draft), item.key);
       },
       (err: unknown) => set({ error: err instanceof Error ? err.message : String(err) }),
     );
   };
+
+  // Files still on their way when the page was reloaded start anew.
+  useEffect(() => {
+    if (!draft) return;
+    for (const item of items) {
+      if (item.file || item.source || item.error || resuming.has(item.key)) continue;
+      resuming.add(item.key);
+      void loadDraftFile(filesOf(draft), item).then((file) => {
+        resuming.delete(item.key);
+        if (!file) {
+          setItems((all) => all.map((x) => (x.key === item.key ? { ...x, error: t("error.fileNotFound") } : x)));
+          return;
+        }
+        const url = item.url || URL.createObjectURL(file);
+        const next = { ...item, source: file, url, percent: 0 };
+        setItems((all) => all.map((x) => (x.key === item.key ? next : x)));
+        start(file, next);
+      });
+    }
+  }, [draft, items, spaceId]);
   const retry = (key: string) => {
     const item = itemsRef.current.find((x) => x.key === key);
     if (item?.source && item.error) start(item.source, item);
@@ -145,6 +168,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     removedRef.current = next.removed;
     setItems(() => next.items);
     setRemoved(next.removed);
+    if (draft) dropDraftBlob(filesOf(draft), key);
   };
   const undoRemove = () => {
     const next = undoRemoveChosen(itemsRef.current, removedRef.current);
@@ -169,6 +193,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     lastRemoved: removed.at(-1)?.item ?? null,
     canUndo: removed.length > 0,
     clear: () => {
+      if (draft) for (const item of itemsRef.current) dropDraftBlob(filesOf(draft), item.key);
       itemsRef.current = [];
       removedRef.current = [];
       setItems(() => []);

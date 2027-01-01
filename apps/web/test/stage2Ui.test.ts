@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
 import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
-import { chatTaskList, mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
+import { chatTaskList, mergeChatMessages, reconcileChatWindow, splitChatTasks } from "../src/agents/ChatView";
 import { buildTaskChain, executorPeople, initiatorPeople, reviewerPeople } from "../src/agents/CollaborationView";
 import { stepsAfter } from "../src/agents/TaskCollabPane";
 import { stepsFromPlan, toolsInWindow } from "../src/agents/ToolLog";
@@ -285,6 +285,13 @@ describe("Stage 2 UI helpers", () => {
     const tNew = makeTask({ id: "t-new", status: "todo", updatedAt: "2026-12-31T02:00:00Z" });
     const list = chatTaskList({ "msg-new": [tNew] }, [], [tOld, tNew]);
     expect(list.map((x) => x.id)).toEqual(["t-new", "t-old"]);
+  });
+
+  it("keeps unfinished chat tasks apart from finished ones", () => {
+    const open = makeTask({ id: "t-open", status: "in_progress" });
+    const done = makeTask({ id: "t-done", status: "done" });
+    const cancelled = makeTask({ id: "t-cancel", status: "cancelled" });
+    expect(splitChatTasks([open, done, cancelled])).toEqual({ open: [open], done: [done, cancelled] });
   });
 
   it("derives thumbnail URLs only for internal attachment URLs", () => {

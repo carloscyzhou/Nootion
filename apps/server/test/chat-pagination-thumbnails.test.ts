@@ -208,6 +208,46 @@ describe("chat pagination (30/31 boundary, before/after, shared & archived)", ()
     const p2 = (await admin.get(url(`/chats/${chat.id}?limit=30&beforeSeq=${p1.nextBeforeSeq}`))).json();
     expect(p2.tasks[olderMsg.id]?.map((x: { id: string }) => x.id)).toEqual([oldTaskId]);
   });
+
+  it("keeps each conversation's tasks and outputs apart, including chats with no project", async () => {
+    const projectId = (await admin.post(url("/projects"), { name: "Paper" })).json().project.id as string;
+    const spaceA = await createAgentAndChat(admin, "SpaceA");
+    const spaceB = await createAgentAndChat(admin, "SpaceB");
+    const projectA = await createAgentAndChat(admin, "ProjA", projectId);
+    const projectB = await createAgentAndChat(admin, "ProjB", projectId);
+    let seq = 100;
+    for (const item of [spaceA, spaceB, projectA, projectB]) {
+      app.db.insert(agentMessages).values({
+        id: randomUUID(), seq: seq++, spaceId: team, threadId: `chat:${item.chat.id}`, fromType: "human",
+        fromUserId: adminId, toAgentId: item.agent.id, kind: "message", body: "hello", fileIds: [], mentions: [],
+        round: 1, readBy: [], createdAt: new Date(),
+      }).run();
+    }
+    const now = new Date();
+    /**
+     * Links one task to a conversation and returns the task id.
+     * @param chatId Conversation that owns the task.
+     * @param title Task title.
+     * @param project Task project, or null for a space chat.
+     */
+    const link = (chatId: string, title: string, project: string | null) => {
+      const id = randomUUID();
+      const message = app.db.select().from(agentMessages).where(eq(agentMessages.threadId, `chat:${chatId}`)).all()[0]!;
+      app.db.insert(agentTasks).values({
+        id, spaceId: team, projectId: project, title, description: "", status: "in_progress", priority: "medium",
+        createdByType: "human", createdById: adminId, ownerUserId: adminId, sourceChatId: chatId, createdAt: now, updatedAt: now,
+      }).run();
+      app.db.insert(agentTaskChats).values({ taskId: id, chatId, messageId: message.id }).run();
+      return id;
+    };
+    const spaceTask = link(spaceA.chat.id, "Space only", null);
+    const projectTask = link(projectA.chat.id, "Project only", projectId);
+    const read = async (chatId: string) => (await admin.get(url(`/chats/${chatId}?limit=30`))).json() as { allTasks: { id: string }[]; outputs: { href: string }[] };
+    expect((await read(spaceA.chat.id)).allTasks.map((x) => x.id)).toEqual([spaceTask]);
+    expect((await read(spaceB.chat.id)).allTasks.map((x) => x.id)).toEqual([]);
+    expect((await read(projectA.chat.id)).allTasks.map((x) => x.id)).toEqual([projectTask]);
+    expect((await read(projectB.chat.id)).allTasks.map((x) => x.id)).toEqual([]);
+  });
 });
 
 describe("attachment thumbnails (permissions, 415, 503, cache hit, cleanup)", () => {
