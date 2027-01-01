@@ -3822,6 +3822,7 @@ export const it: Catalogue = {
   "agents.plan.nothing": "Ancora nessun dato. Comparirà quando questo agente avrà lavorato.",
   "agents.plan.noWay": "Non disponibile: non è noto alcun modo in cui un programma possa leggerlo.",
   "agents.plan.noWay.antigravity": "Ancora nessun dato. Antigravity lo comunica con un account Google (con una chiave API non c’è /usage) e a un runner aggiornato.",
+  "agents.plan.noWay.apiKey": "Una chiave API non ha una percentuale di piano",
   "agents.plan.none": "Nessun agente funziona ancora da una riga di comando.",
   "agents.blocked.quota": "Quota di {name} esaurita",
   "agents.blocked.signedOut": "{name} non ha effettuato l’accesso",

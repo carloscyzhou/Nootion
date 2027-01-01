@@ -88,6 +88,7 @@ describe("the plans of the agents", () => {
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
     expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
     expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Nothing told yet");
+    expect(whyNoPlan({ kind: "codex", name: "key · ****2004", plan: { at: now.toISOString(), windows: [limit] } })).toContain("API key");
   });
 
   it("retains the last reset timestamp when a window has already reset (begun=true)", () => {
@@ -1136,6 +1137,70 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(restartBtn).not.toContain("max-sm:hidden");
     expect(restartBtn).not.toContain("@max-sm:hidden");
     expect(html).toContain("flex-wrap");
+  });
+
+  it("hides leftover subscription percentages on an API-key account", () => {
+    setLocaleResolver(() => "en");
+    const now = "2026-12-31T12:00:00Z";
+    const row = {
+      key: "id-key",
+      name: "key · ****2004",
+      kind: "codex" as const,
+      shown: {
+        id: "ag-key",
+        identityId: "id-key",
+        name: "key · ****2004",
+        kind: "codex",
+        plan: { at: now, windows: [{ name: "", minutes: 10080, usedPercent: 87, resetsAt: "2027-01-06T00:02:00.000Z" }] },
+      } as unknown as AgentInfo,
+      entry: null,
+      account: {
+        id: "ra-key",
+        accountId: "codex-key",
+        ownerUserId: "u1",
+        label: "key · ****2004",
+        kind: "codex" as const,
+        environment: "isolated" as const,
+        machine: "mac-a",
+        runnerId: "r1",
+        agentId: "ag-key",
+        identityId: "id-key",
+        enabled: true,
+        state: "online" as const,
+        desiredAction: null,
+        maskedHandle: "codex · key · ****2004",
+        fingerprint: "fp",
+        quota: null,
+        plan: { at: now, windows: [{ name: "", minutes: 10080, usedPercent: 87, resetsAt: "2027-01-06T00:02:00.000Z" }] },
+        lastHeartbeatAt: now,
+        deletedAt: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      runnerId: "r1",
+      machine: "mac-a",
+      tokens: 0,
+      health: "ok" as const,
+      threshold: { enabled: false, minRemainingPercent: 20 },
+      thresholdReached: false,
+    };
+    const none = () => {};
+    const html = renderToStaticMarkup(
+      createElement(RunnerAccountBlock, {
+        row,
+        busy: false,
+        onOpenAgent: none,
+        onStartStop: none,
+        onRestart: none,
+        onDelete: none,
+        onRemove: null,
+        onEditThreshold: none,
+      }),
+    );
+    expect(html).toContain("API key logins have no plan percentage");
+    expect(html).toContain("data-no-plan");
+    expect(html).not.toContain("data-account-limits");
+    expect(html).not.toContain("% left");
   });
 
   it("shows a rename control on an expanded account and lets No floor pull every slider to zero", () => {

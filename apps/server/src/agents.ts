@@ -23,7 +23,9 @@ import {
   AGENT_SECURITY_BOUNDARY,
   AGENT_TOKEN_PREFIX,
   atLeast,
+  isApiKeyAccountLabel,
   isQuotaThresholdReached,
+  planWithoutApiKeyWindows,
   quotaLow,
   quotaOut,
   sanitizeAgentText,
@@ -509,7 +511,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const identity = identityOf(agent.identityId);
     return isQuotaThresholdReached(
       {
-        plan: identity?.plan ?? null,
+        plan: planWithoutApiKeyWindows(identity?.plan ?? null, identity?.plan?.account?.label),
         dispatchQuotaThreshold: thresholdRecord(identity),
       },
       now,
@@ -737,7 +739,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       expiresAt: identity?.expiresAt?.toISOString() ?? null,
       accepts: row.accepts ?? null,
       quota: identity?.quota ?? null,
-      plan: identity?.plan?.windows?.length ? identity.plan : null,
+      plan: (() => {
+        const plan = planWithoutApiKeyWindows(identity?.plan ?? null, identity?.plan?.account?.label);
+        return plan?.windows?.length ? plan : null;
+      })(),
       planCheckedAt: identity?.planCheckedAt?.toISOString() ?? null,
       dispatchQuotaThreshold,
       ...(sharedAccount ? { sharedAccount } : {}),
@@ -3738,6 +3743,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           : nextAccount
             ? { at: now.toISOString(), windows: [], account: nextAccount }
             : null;
+        nextPlan = planWithoutApiKeyWindows(nextPlan, nextAccount?.label, nextPlan?.account?.label);
       } else {
         // Account update alone: preserve existing plan windows if any, or persist account metadata with empty windows.
         nextPlan = nextAccount
@@ -3745,6 +3751,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           : existingPlan?.windows?.length
             ? { at: existingPlan.at, windows: existingPlan.windows }
             : null;
+        nextPlan = planWithoutApiKeyWindows(nextPlan, nextAccount?.label, nextPlan?.account?.label);
       }
       db.update(agentIdentities)
         .set({ plan: nextPlan, ...(nextAccount?.fingerprint ? { accountFingerprint: nextAccount.fingerprint } : {}) })
@@ -8409,7 +8416,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       maskedHandle: row.maskedHandle ?? null,
       fingerprint: row.fingerprint ?? null,
       quota: row.quota ?? null,
-      plan: row.plan ?? null,
+      plan: planWithoutApiKeyWindows(row.plan ?? null, row.maskedHandle, row.label),
       dispatchQuotaThreshold: extra?.dispatchQuotaThreshold ?? thresholdRecord(row),
       lastHeartbeatAt: row.lastHeartbeatAt ? row.lastHeartbeatAt.toISOString() : null,
       deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
@@ -8508,7 +8515,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           maskedHandle: sanitizedHandle ?? existing.maskedHandle,
           fingerprint: input.fingerprint ?? existing.fingerprint,
           quota: sanitizedQuota,
-          plan: input.plan ?? existing.plan,
+          plan: isApiKeyAccountLabel(sanitizedHandle ?? existing.maskedHandle, sanitizedLabel)
+            ? planWithoutApiKeyWindows(input.plan ?? null, sanitizedHandle ?? existing.maskedHandle, sanitizedLabel)
+            : (input.plan ?? existing.plan),
           lastHeartbeatAt,
           updatedAt: now,
         })
@@ -8541,7 +8550,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         maskedHandle: sanitizedHandle,
         fingerprint: input.fingerprint ?? null,
         quota: sanitizedQuota,
-        plan: input.plan ?? null,
+        plan: isApiKeyAccountLabel(sanitizedHandle, sanitizedLabel) ? planWithoutApiKeyWindows(input.plan ?? null, sanitizedHandle, sanitizedLabel) : (input.plan ?? null),
         lastHeartbeatAt,
         deletedAt: null,
         createdAt: now,
@@ -8750,7 +8759,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         maskedHandle: handle,
         fingerprint: fp,
         quota: quotaOf(rep),
-        plan: ident.plan ?? null,
+        plan: planWithoutApiKeyWindows(ident.plan ?? null, handle, ident.plan?.account?.label),
         dispatchQuotaThreshold: thresholdRecord(ident),
         lastHeartbeatAt: rep.lastHeartbeatAt ? rep.lastHeartbeatAt.toISOString() : null,
         deletedAt: null,
@@ -8794,7 +8803,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         maskedHandle: handle,
         fingerprint: fp,
         quota: null,
-        plan: ident.plan ?? null,
+        plan: planWithoutApiKeyWindows(ident.plan ?? null, handle, ident.plan?.account?.label),
         dispatchQuotaThreshold: thresholdRecord(ident),
         lastHeartbeatAt: member.lastHeartbeatAt ? member.lastHeartbeatAt.toISOString() : null,
         deletedAt: (ident.revokedAt ?? member.revokedAt ?? ident.createdAt).toISOString(),
@@ -8850,7 +8859,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           maskedHandle: ident.plan?.account?.label ?? null,
           fingerprint: ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null,
           quota: null,
-          plan: ident.plan ?? null,
+          plan: planWithoutApiKeyWindows(ident.plan ?? null, ident.plan?.account?.label),
           lastHeartbeatAt: member?.lastHeartbeatAt ? member.lastHeartbeatAt.toISOString() : null,
           deletedAt: (ident.revokedAt ?? now).toISOString(),
           createdAt: ident.createdAt.toISOString(),
@@ -8914,7 +8923,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               maskedHandle: ident.plan?.account?.label ?? null,
               fingerprint: ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null,
               quota: rep ? quotaOf(rep) : null,
-              plan: ident.plan ?? null,
+              plan: planWithoutApiKeyWindows(ident.plan ?? null, ident.plan?.account?.label),
               lastHeartbeatAt: rep?.lastHeartbeatAt ?? null,
               deletedAt: null,
               createdAt: now,

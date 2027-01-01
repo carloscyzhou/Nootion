@@ -17,7 +17,7 @@ import {
   type AgentQuotaProbe,
   type TaskHandoff,
 } from "@nootion/shared";
-import { planUsage, readCodexSessionContext } from "./account.js";
+import { accountHasBoundApiKey, planUsage, readCodexSessionContext } from "./account.js";
 import { asOneAnswer, createAntigravityTranscriptWatcher, lineReader, readContextLimit, readContextTokens, readUsage, watchRun, watchToolStream, type OnActivity, type RunProgress } from "./activity.js";
 import { antigravityIsolationArgs, cliEnv, findCli, invocation, isolatedCliSpawnEnv, canResume, canResumeAnswer, noteAntigravityUsual, readLocalCodexModelContextLimit, type CliInvocationSpec, type CliTune } from "./clis.js";
 import { listed, type LocalFile } from "./files.js";
@@ -843,8 +843,10 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
 const plansSaid = new Map<AgentKind, AgentPlan>();
 
 /** How much of its plan was used when that was last told: written down by Codex/Claude Code, or said by Claude Code as it works. */
-export function planTold(kind: AgentKind, home: string): AgentPlan | null {
-  const written = kind === "codex" || kind === "claude-code" ? planUsage(kind, home) : null;
+export function planTold(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): AgentPlan | null {
+  // API-key and gateway logins have no ChatGPT / Claude subscription windows.
+  if (accountHasBoundApiKey(home, env)) return null;
+  const written = kind === "codex" || kind === "claude-code" ? planUsage(kind, home, new Date(), env) : null;
   const fromDisk = written?.windows?.length ? { at: written.at.toISOString(), windows: written.windows } : null;
   const fromRun = plansSaid.get(kind) ?? null;
   if (fromDisk && fromRun) return new Date(fromDisk.at) >= new Date(fromRun.at) ? fromDisk : fromRun;
@@ -861,10 +863,11 @@ const PLAN_ASK: Partial<Record<string, string[]>> = {
 };
 
 /** Asks a command line for its plan, where it has a command for that: no model is called, nothing of the plan is used. Failures never block tasks. */
-export async function askPlan(kind: AgentKind, home: string): Promise<void> {
+export async function askPlan(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): Promise<void> {
+  if (accountHasBoundApiKey(home, env)) return;
   const file = findCli(kind, home);
   if (!file) return;
-  const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home));
+  const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home, {}, env));
   const ask = (args: string[]) =>
     new Promise<string>((resolve, reject) => {
       const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(args, spawnEnv) : args;

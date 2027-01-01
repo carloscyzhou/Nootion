@@ -143,6 +143,51 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     expect(types).toContain("runner_account_deleted");
   });
 
+  it("clears leftover subscription windows when an account is synced as an API-key login", async () => {
+    const agent = await createAgent("codex-key", "codex");
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${agent.token}` },
+      payload: {
+        accountId: "codex-key",
+        label: "codex-key",
+        kind: "codex",
+        machine: "mac-mini",
+        agentId: agent.agent.id,
+        enabled: true,
+        state: "online",
+        maskedHandle: "codex · ca***s@gmail.com",
+        fingerprint: "aabbccddeeff0011",
+        plan: { at: new Date().toISOString(), windows: [{ name: "", minutes: 10080, usedPercent: 87, resetsAt: "2027-01-06T00:02:00.000Z" }] },
+      },
+    });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().account.plan.windows).toHaveLength(1);
+
+    const keyed = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${agent.token}` },
+      payload: {
+        accountId: "codex-key",
+        label: "key · ****2004",
+        kind: "codex",
+        machine: "mac-mini",
+        agentId: agent.agent.id,
+        enabled: true,
+        state: "online",
+        maskedHandle: "codex · key · ****2004",
+        fingerprint: "aabbccddeeff0011",
+        plan: null,
+      },
+    });
+    expect(keyed.statusCode).toBe(200);
+    expect(keyed.json().account.plan).toBeNull();
+    const listed = (await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { accountId: string; plan: { windows?: unknown[] } | null }[];
+    expect(listed.find((row) => row.accountId === "codex-key")?.plan).toBeNull();
+  });
+
   it("keeps agentId null when a main runner syncs an unlinked local account so deleting it does not revoke the caller agent", async () => {
     const main = await createAgent("claude-macmini", "claude-code");
     const sync = await app.inject({

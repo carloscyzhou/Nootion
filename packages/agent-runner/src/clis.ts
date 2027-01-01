@@ -479,16 +479,93 @@ async function codexDefault(file: string, home: string, env: NodeJS.ProcessEnv):
   return undefined;
 }
 
+/** Official provider roots; a different Base URL means the account talks to a gateway. */
+const OFFICIAL_API_BASE: Partial<Record<AgentKind, string>> = {
+  codex: "https://api.openai.com/v1",
+  "claude-code": "https://api.anthropic.com",
+  "gemini-cli": "https://generativelanguage.googleapis.com",
+};
+
+/**
+ * Custom gateway Base URL for this CLI, or null when the official provider is used.
+ * @param kind CLI whose environment holds the Base URL.
+ * @param env Isolated spawn environment.
+ */
+export function customGatewayBase(kind: AgentKind, env: NodeJS.ProcessEnv): string | null {
+  const official = OFFICIAL_API_BASE[kind];
+  if (!official) return null;
+  const raw =
+    kind === "codex" ? env.OPENAI_BASE_URL : kind === "claude-code" ? env.ANTHROPIC_BASE_URL : kind === "gemini-cli" ? env.GOOGLE_GEMINI_BASE_URL : undefined;
+  const base = raw?.replace(/\/+$/, "") ?? "";
+  return base && base !== official ? base : null;
+}
+
+/**
+ * Reads model ids from a provider `/models` payload. Keys are never logged.
+ * @param kind CLI that will run the chosen model.
+ * @param body Parsed JSON from the gateway.
+ */
+export function modelsFromProviderList(kind: AgentKind, body: unknown): AgentModel[] {
+  const rows = Array.isArray((body as { data?: unknown })?.data)
+    ? ((body as { data: unknown[] }).data)
+    : Array.isArray((body as { models?: unknown })?.models)
+      ? ((body as { models: unknown[] }).models)
+      : [];
+  const ids = rows.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const item = row as { id?: unknown; slug?: unknown; name?: unknown };
+    const raw = typeof item.id === "string" ? item.id : typeof item.slug === "string" ? item.slug : typeof item.name === "string" ? item.name : "";
+    const id = raw.replace(/^models\//, "").trim();
+    return id ? [id] : [];
+  });
+  return [...new Set(ids)].map((id) => (kind === "codex" ? { id, efforts: ["low", "medium", "high", "xhigh", "max"] } : { id }));
+}
+
+/**
+ * Asks the current Base URL for its model list. Used for gateway logins, whose CLI catalog is the official one.
+ * @param kind CLI being listed.
+ * @param env Isolated spawn environment with the key and Base URL.
+ */
+export async function gatewayModelsOf(kind: AgentKind, env: NodeJS.ProcessEnv): Promise<AgentModel[] | null> {
+  const base = customGatewayBase(kind, env);
+  if (!base) return null;
+  const key =
+    kind === "codex"
+      ? env.OPENAI_API_KEY
+      : kind === "claude-code"
+        ? env.ANTHROPIC_API_KEY
+        : kind === "gemini-cli"
+          ? env.GEMINI_API_KEY
+          : undefined;
+  if (!key) return [];
+  const modelsUrl = kind === "claude-code" ? `${base.replace(/\/v1$/, "")}/v1/models` : kind === "gemini-cli" ? `${base}/v1beta/models` : `${base}/models`;
+  const headers: Record<string, string> =
+    kind === "claude-code"
+      ? { "x-api-key": key, "anthropic-version": "2023-06-01" }
+      : kind === "gemini-cli"
+        ? { "x-goog-api-key": key }
+        : { Authorization: `Bearer ${key}` };
+  try {
+    const res = await fetch(modelsUrl, { headers, redirect: "error", signal: AbortSignal.timeout(15000) });
+    if (!res.ok) return [];
+    return modelsFromProviderList(kind, await res.json());
+  } catch {
+    return [];
+  }
+}
+
 /** What can be chosen for a command line of this computer; its models are asked for, for half a minute at most. */
-export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<AgentTuning | null> {
+export async function tuningOf(kind: AgentKind, home = os.homedir(), env: NodeJS.ProcessEnv = process.env): Promise<AgentTuning | null> {
   const cli = cliOf(kind, home);
   const file = findCli(kind, home);
   if (!cli || !file) return null;
+  const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home, {}, env));
   let models: AgentModel[] = [];
-  if (Array.isArray(cli.models)) models = cli.models;
+  const fromGateway = await gatewayModelsOf(kind, spawnEnv);
+  if (fromGateway) models = fromGateway;
+  else if (Array.isArray(cli.models)) models = cli.models;
   else {
     const { args, read } = cli.models;
-    const spawnEnv = isolatedCliSpawnEnv(kind, home, cliEnv(home));
     const spawnArgs = kind === "antigravity" ? antigravityIsolationArgs(args, spawnEnv) : args;
     try {
       const out = await new Promise<string>((resolve, reject) => {
@@ -503,7 +580,7 @@ export async function tuningOf(kind: AgentKind, home = os.homedir()): Promise<Ag
   }
   const known = models.filter((m) => m.id.length <= 120 && /^[A-Za-z0-9][\w.:/@+[\]-]*$/.test(m.id)).slice(0, 300);
   const defaults = kind === "codex" && !defaultsOf(kind, home).model
-    ? await codexDefault(file, home, isolatedCliSpawnEnv(kind, home, cliEnv(home))).catch(() => undefined)
+    ? await codexDefault(file, home, spawnEnv).catch(() => undefined)
     : defaultsOf(kind, home);
   return { ...(defaults && (defaults.model || defaults.effort) ? { defaults } : {}), model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
 }

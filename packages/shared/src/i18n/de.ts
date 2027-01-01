@@ -3827,6 +3827,7 @@ export const de: Catalogue = {
   "agents.plan.nothing": "Noch nichts gemeldet. Erscheint hier, sobald dieser Agent gearbeitet hat.",
   "agents.plan.noWay": "Nicht verfügbar: Es ist kein Weg bekannt, wie ein Programm es lesen kann.",
   "agents.plan.noWay.antigravity": "Noch nichts gemeldet. Antigravity meldet es nur mit einem Google-Konto (mit API-Schlüssel gibt es kein /usage) und an einen aktuellen Runner.",
+  "agents.plan.noWay.apiKey": "API-Schlüssel haben keinen Tarifanteil",
   "agents.plan.none": "Noch läuft kein Agent über eine Befehlszeile.",
   "agents.blocked.quota": "Kontingent von {name} aufgebraucht",
   "agents.blocked.signedOut": "{name} ist nicht angemeldet",

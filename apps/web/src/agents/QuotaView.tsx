@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import {
   dateTimeFormat,
+  isApiKeyAccountLabel,
   LOW,
   type MessageKey,
   sortPlanWindows,
@@ -514,7 +515,8 @@ export function AgentRow({
             : shown?.quota?.state === "unknown"
               ? { variant: "neutral", label: "agents.quota.unknown" }
               : HEALTH[r.health];
-  const limiting = shown && r.health !== "out" ? limitingWindow(shown.plan, shown.kind) : null;
+  const keyAccount = isApiKeyAccountLabel(r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label);
+  const limiting = shown && r.health !== "out" && !keyAccount ? limitingWindow(shown.plan, shown.kind) : null;
   const left = limiting?.percent ?? null;
   const leftWindow = limiting?.lowest ?? null;
   const leftDetails = limiting ? quotaWindowDetails(limiting.windows, shown?.quota, left) : "";
@@ -528,7 +530,7 @@ export function AgentRow({
     qText,
     shown?.quota?.resetsAt && t("agents.quota.until", { time: clock(shown.quota.resetsAt) }),
   ].filter(Boolean) as string[];
-  const why = shown ? whyNoPlan(shown) : "";
+  const why = keyAccount ? t("agents.plan.noWay.apiKey") : shown ? whyNoPlan(shown) : "";
   const expandId = `quota-row-${r.key}`;
 
   return (

@@ -47,6 +47,27 @@ export function supportsGateway(kind: string): kind is (typeof gatewayKinds)[num
   return gatewayKinds.some((k) => k === kind);
 }
 
+/**
+ * True when a masked handle or display name belongs to an API-key login.
+ * Those accounts have no ChatGPT / Claude subscription windows.
+ */
+export function isApiKeyAccountLabel(...parts: Array<string | null | undefined>): boolean {
+  return parts.some((part) => typeof part === "string" && /(?:^| · )key · /i.test(part));
+}
+
+/**
+ * Drops subscription windows from an API-key account plan, keeping the timestamp and account label.
+ * @param plan Plan reported by the runner or stored on the account.
+ * @param labels Masked handle, agent name, or plan account label.
+ */
+export function planWithoutApiKeyWindows<T extends { windows?: unknown[] } | null | undefined>(
+  plan: T,
+  ...labels: Array<string | null | undefined>
+): T {
+  if (!plan || !isApiKeyAccountLabel(...labels)) return plan;
+  return { ...plan, windows: [] };
+}
+
 /** Keep credentials out of URLs. */
 export function gatewayBaseUrl(kind: string, raw: unknown): string | null {
   if (!supportsGateway(kind) || typeof raw !== "string" || raw.length > 500 || /[?#\\\s]/.test(raw)) return null;

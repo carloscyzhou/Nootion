@@ -3798,6 +3798,7 @@ export const en = {
   "agents.plan.nothing": "Nothing told yet. It shows here once this agent has worked.",
   "agents.plan.noWay": "Not available: no way is known for a program to read it.",
   "agents.plan.noWay.antigravity": "Nothing told yet. Antigravity tells it when signed in with a Google account (with an API key there is no /usage), to a runner that is up to date.",
+  "agents.plan.noWay.apiKey": "API key logins have no plan percentage",
   "agents.plan.none": "No agent runs from a command line yet.",
   "agents.blocked.quota": "The plan of {name} is used up",
   "agents.blocked.signedOut": "{name} is not signed in",

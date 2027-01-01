@@ -3826,6 +3826,7 @@ export const fr: Messages = {
   "agents.plan.nothing": "Rien de communiqué encore. S’affichera dès que cet agent aura travaillé.",
   "agents.plan.noWay": "Indisponible : aucun moyen connu pour qu’un programme le lise.",
   "agents.plan.noWay.antigravity": "Rien n’a encore été dit. Antigravity le dit avec un compte Google (avec une clé d’API, il n’y a pas de /usage), à un runner à jour.",
+  "agents.plan.noWay.apiKey": "Une clé d’API n’a pas de pourcentage de forfait",
   "agents.plan.none": "Aucun agent ne tourne encore depuis une ligne de commande.",
   "agents.blocked.quota": "Quota de {name} épuisé",
   "agents.blocked.signedOut": "{name} n’est pas connecté",

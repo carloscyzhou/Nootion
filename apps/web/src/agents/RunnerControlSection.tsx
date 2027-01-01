@@ -29,7 +29,9 @@ import {
   KEY_LOGIN_TYPES, runnerCommandTimeout,
   AGENT_CLI_KINDS,
   DEFAULT_DISPATCH_QUOTA_THRESHOLD,
+  isApiKeyAccountLabel,
   isQuotaThresholdReached,
+  planWithoutApiKeyWindows,
   cliSupportsKeyLogin,
   gatewayBaseUrl,
   supportsGateway,
@@ -139,7 +141,10 @@ export function groupAccountsByRunnerAndCli(
         enabled: false,
         minRemainingPercent: DEFAULT_DISPATCH_QUOTA_THRESHOLD,
       };
-    const thresholdReached = isQuotaThresholdReached({ plan: shown.plan ?? account?.plan ?? null, dispatchQuotaThreshold: threshold }, now).blocked;
+    const thresholdReached = isQuotaThresholdReached({
+      plan: planWithoutApiKeyWindows(shown.plan ?? account?.plan ?? null, account?.maskedHandle, account?.label, shown.name, shown.plan?.account?.label),
+      dispatchQuotaThreshold: threshold,
+    }, now).blocked;
     allRows.push({
       key: entry.id,
       name: shown.name,
@@ -812,7 +817,7 @@ export function RunnerControlSection({
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
-                          plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                          plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
                           kind={tool.kind}
                         />
                       </div>
@@ -908,7 +913,7 @@ export function RunnerControlSection({
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
-                          plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                          plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
                           kind={kind}
                         />
                       </div>
@@ -1129,9 +1134,10 @@ export function RunnerAccountBlock({
       ? "agents.accounts.env.host"
       : "agents.accounts.env.isolated"
     : null;
-  const plan = shown?.plan ?? r.account?.plan ?? null;
+  const keyAccount = isApiKeyAccountLabel(r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label);
+  const plan = keyAccount ? null : (shown?.plan ?? r.account?.plan ?? null);
   const windows = plan?.windows?.length ? sortPlanWindows(plan.windows, r.kind) : [];
-  const why = !windows.length ? (shown ? whyNoPlan(shown) : t("agents.plan.empty")) : "";
+  const why = !windows.length ? (keyAccount ? t("agents.plan.noWay.apiKey") : shown ? whyNoPlan(shown) : t("agents.plan.empty")) : "";
   const usage = r.entry ? usageToday(r.entry) : [];
   const inputTokens = usage.reduce((s, u) => s + u.inputTokens, 0);
   const outputTokens = usage.reduce((s, u) => s + u.outputTokens, 0);
@@ -1882,7 +1888,9 @@ export function ThresholdModal({
   onSave: (value: AgentDispatchQuotaThreshold) => void;
   onClose: () => void;
 }) {
-  const windows = sortPlanWindows(row.shown?.plan?.windows ?? row.account?.plan?.windows ?? [], row.kind);
+  const windows = isApiKeyAccountLabel(row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)
+    ? []
+    : sortPlanWindows(row.shown?.plan?.windows ?? row.account?.plan?.windows ?? [], row.kind);
   const fallback = row.threshold.minRemainingPercent || DEFAULT_DISPATCH_QUOTA_THRESHOLD;
   const [floors, setFloors] = useState(() =>
     (windows.length ? windows : [{ name: "", minutes: null, usedPercent: null, resetsAt: null }]).map((window) => {

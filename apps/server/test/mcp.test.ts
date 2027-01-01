@@ -414,6 +414,9 @@ describe("OAuth", () => {
     ]) {
       expect(names).toContain(expected);
     }
+    const listed = (await client.listTools()).tools;
+    expect(listed.find((tool) => tool.name === "agent_list")?.description).toContain("gateway login lists the models of its Base URL");
+    expect(listed.find((tool) => tool.name === "runner_account_list")?.description).toContain("no ChatGPT or Claude subscription windows");
 
     const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Sync", space_id: personal })).json();
 

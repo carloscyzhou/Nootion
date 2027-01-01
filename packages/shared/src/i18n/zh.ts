@@ -3735,6 +3735,7 @@ export const zh: Catalogue = {
   "agents.plan.nothing": "暂无数据，该 Agent 工作一次后会显示。",
   "agents.plan.noWay": "不可获取：没有已知的程序读取方式。",
   "agents.plan.noWay.antigravity": "暂无数据。Antigravity 需用 Google 账号登录（API key 登录没有 /usage），并更新本机 runner 后才会上报。",
+  "agents.plan.noWay.apiKey": "API Key 登录没有套餐剩余比例",
   "agents.plan.none": "还没有通过命令行运行的 Agent。",
   "agents.blocked.quota": "{name} 额度用尽",
   "agents.blocked.signedOut": "{name} 未登录",

@@ -1,4 +1,4 @@
-import { extraUsageCents, intlLocale, LOW, leftOf, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { extraUsageCents, intlLocale, isApiKeyAccountLabel, LOW, leftOf, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
@@ -51,7 +51,8 @@ export function extraUsageLeftText(window: AgentPlanWindow): string | null {
 }
 
 /** Why nothing is shown of an agent's plan; empty when there is something. */
-export function whyNoPlan({ kind, plan }: Pick<AgentInfo, "kind" | "plan">): string {
+export function whyNoPlan({ kind, plan, name }: Pick<AgentInfo, "kind" | "plan"> & { name?: string }): string {
+  if (isApiKeyAccountLabel(name, plan?.account?.label)) return t("agents.plan.noWay.apiKey");
   if (plan?.windows.length) return "";
   if (kind === "antigravity") return t("agents.plan.noWay.antigravity");
   return t(PLAN_TOLD_BY.includes(kind) ? "agents.plan.nothing" : "agents.plan.noWay");

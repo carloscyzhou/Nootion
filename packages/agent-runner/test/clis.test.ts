@@ -13,6 +13,8 @@ import {
   defaultsOf,
   modelsListed,
   tuningOf,
+  gatewayModelsOf,
+  modelsFromProviderList,
   canAnswer,
   detectAvailableClis,
   findCli,
@@ -257,6 +259,10 @@ describe("the account of a command line", () => {
       { minutes: 300, usedPercent: 100, resetsAt: expect.any(String) },
       { minutes: 10_080, usedPercent: 20 },
     ]);
+    const iso = path.join(home, "key-home");
+    fs.mkdirSync(iso, { recursive: true });
+    fs.writeFileSync(path.join(iso, ".nootion-api-key"), "sk-test-key\n");
+    expect(planTold("codex", home, { NOOTION_CLI_CONFIG_DIR: iso, CODEX_HOME: path.join(home, ".codex") })).toBeNull();
 
     const said = (text: string, error = true) =>
       `${JSON.stringify({ type: "assistant", timestamp: now.toISOString(), ...(error ? { isApiErrorMessage: true, error: "rate_limit" } : {}), message: { content: [{ type: "text", text }] } })}\n`;
@@ -442,4 +448,34 @@ case "$models" in *model/list*) echo '{"id":2,"result":{"data":[{"id":"first"},{
   put("isolated/config.toml", 'model = "chosen"');
   expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "chosen" });
   expect(defaultsOf("codex", home)).toEqual({ model: "chosen" });
+});
+
+it("lists gateway models from the current Base URL instead of the Codex catalog", async () => {
+  const file = install("codex");
+  fs.writeFileSync(file, `#!/bin/sh
+echo '{"models":[{"slug":"gpt-6.3-astra"}]}'
+`);
+  expect(modelsFromProviderList("codex", { data: [{ id: "Qwen3.8-27B-8bit" }, { id: "gemma-4-12B-it-8bit" }] }).map((m) => m.id)).toEqual([
+    "Qwen3.8-27B-8bit",
+    "gemma-4-12B-it-8bit",
+  ]);
+  const fetchMock = vi.fn(async (url: string) => {
+    expect(String(url)).toBe("http://relay.example/v1/models");
+    return { ok: true, json: async () => ({ data: [{ id: "Qwen3.8-27B-8bit" }] }) };
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  try {
+    expect(await gatewayModelsOf("codex", { OPENAI_BASE_URL: "http://relay.example/v1", OPENAI_API_KEY: "sk-test" })).toEqual([
+      { id: "Qwen3.8-27B-8bit", efforts: ["low", "medium", "high", "xhigh", "max"] },
+    ]);
+    const tuning = await tuningOf("codex", home, {
+      ...process.env,
+      OPENAI_BASE_URL: "http://relay.example/v1",
+      OPENAI_API_KEY: "sk-test",
+    });
+    expect(tuning?.models.map((m) => m.id)).toEqual(["Qwen3.8-27B-8bit"]);
+    expect(tuning?.models.map((m) => m.id)).not.toContain("gpt-6.3-astra");
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });

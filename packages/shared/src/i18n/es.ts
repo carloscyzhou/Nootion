@@ -3823,6 +3823,7 @@ export const es: Catalogue = {
   "agents.plan.nothing": "Aún sin datos. Aparecerán cuando este agente haya trabajado.",
   "agents.plan.noWay": "No disponible: no se conoce ningún modo de que un programa lo lea.",
   "agents.plan.noWay.antigravity": "Aún no hay datos. Antigravity los da con una cuenta de Google (con una clave de API no hay /usage) y a un runner actualizado.",
+  "agents.plan.noWay.apiKey": "Una clave de API no tiene porcentaje de plan",
   "agents.plan.none": "Aún no hay agentes que funcionen desde una línea de comandos.",
   "agents.blocked.quota": "La cuota de {name} se ha agotado",
   "agents.blocked.signedOut": "{name} no ha iniciado sesión",

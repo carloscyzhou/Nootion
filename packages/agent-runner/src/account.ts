@@ -63,6 +63,15 @@ function storedApiKey(cliHome: string): string | null {
   return text?.trim() || null;
 }
 
+/**
+ * Whether this CLI home is signed in with a pasted API key rather than a subscription login.
+ * @param home Real user home, used when the account is not isolated.
+ * @param env Isolated CLI environment, including `NOOTION_CLI_CONFIG_DIR`.
+ */
+export function accountHasBoundApiKey(home: string, env: Record<string, string | undefined> = process.env): boolean {
+  return Boolean(storedApiKey(cliHomeOf(home, env)));
+}
+
 /** Last four characters of a key, for a label that never shows the key itself. */
 export function maskApiKey(key: string): string {
   const trimmed = key.trim();

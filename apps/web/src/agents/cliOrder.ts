@@ -1,4 +1,4 @@
-import { AGENT_CLI_KINDS, leastLeft, modelVendorKind, type AgentCliKind, type AgentInfo, type AgentKind } from "@nootion/shared";
+import { AGENT_CLI_KINDS, isApiKeyAccountLabel, leastLeft, modelVendorKind, type AgentCliKind, type AgentInfo, type AgentKind } from "@nootion/shared";
 
 /** localStorage key for the vendor / CLI order chosen on Accounts & Quota. */
 export const CLI_ORDER_KEY = "nootion-cli-order";
@@ -121,7 +121,12 @@ export function accountQuotaLeft(agent: Pick<AgentInfo, "plan"> | null | undefin
 }
 
 /** Remaining quota of an Accounts & Quota row, from the live agent or the stored account plan. */
-export function rowQuotaLeft(row: { shown?: Pick<AgentInfo, "plan"> | null; account?: { plan?: AgentInfo["plan"] } | null }): number {
+export function rowQuotaLeft(row: {
+  name?: string;
+  shown?: Pick<AgentInfo, "plan" | "name"> | null;
+  account?: { plan?: AgentInfo["plan"]; maskedHandle?: string | null; label?: string | null } | null;
+}): number {
+  if (isApiKeyAccountLabel(row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)) return -1;
   return leastLeft({ plan: row.shown?.plan ?? row.account?.plan ?? null }) ?? -1;
 }
 
