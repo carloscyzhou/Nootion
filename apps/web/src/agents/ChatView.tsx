@@ -487,6 +487,58 @@ export function markQueuedMessageProcessing<
   };
 }
 
+/** One optimistic queue edit, used to undo only that edit on the current cache. */
+export type QueueUndo =
+  | { action: "remove"; message: AgentMessageInfo; liveActivity?: AgentChatActivity | null }
+  | { action: "promote"; message: AgentMessageInfo; interruptAfterSeq: number | null; liveActivity?: AgentChatActivity | null }
+  | { action: "reorder"; leftId: string; rightId: string; leftSeq: number; rightSeq: number };
+
+/**
+ * Undo one optimistic queue edit on the cache as it is now.
+ * Newer messages, live activity, and processed state that arrived during the request stay.
+ *
+ * @param now Cached conversation after any updates that arrived while the request was in flight.
+ * @param edit The optimistic edit this request applied.
+ */
+export function undoQueueEdit<
+  T extends {
+    chat: AgentChatInfo;
+    messages: AgentMessageInfo[];
+    liveActivity?: AgentChatActivity | null;
+  },
+>(now: T | undefined, edit: QueueUndo): T | undefined {
+  if (!now) return now;
+  if (edit.action === "remove") {
+    const messages = now.messages.some((item) => item.id === edit.message.id)
+      ? now.messages
+      : [...now.messages, edit.message].sort((a, b) => a.seq - b.seq);
+    return {
+      ...now,
+      messages,
+      liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
+      chat: { ...now.chat, waiting: unanswered(messages).length > 0 },
+    };
+  }
+  if (edit.action === "promote") {
+    const current = now.messages.find((item) => item.id === edit.message.id);
+    const stillOptimistic = Boolean(current?.interrupt) && current?.interruptAfterSeq === edit.interruptAfterSeq && !edit.message.interrupt;
+    return {
+      ...now,
+      messages: stillOptimistic ? now.messages.map((item) => (item.id === edit.message.id ? edit.message : item)) : now.messages,
+      liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
+    };
+  }
+  const left = now.messages.find((item) => item.id === edit.leftId);
+  const right = now.messages.find((item) => item.id === edit.rightId);
+  if (!left || !right || left.seq !== edit.rightSeq || right.seq !== edit.leftSeq) return now;
+  return {
+    ...now,
+    messages: now.messages.map((item) =>
+      item.id === edit.leftId ? { ...item, seq: edit.leftSeq } : item.id === edit.rightId ? { ...item, seq: edit.rightSeq } : item,
+    ),
+  };
+}
+
 /**
  * Whether the composer should offer queue vs direct send.
  * Leftover unanswered messages for a previous idle agent do not count as an active turn.
@@ -1527,7 +1579,21 @@ function Conversation({
       }
       return;
     }
-    const snapshot = qc.getQueryData<Read>(key);
+    const before = qc.getQueryData<Read>(key);
+    let undo: QueueUndo | null = null;
+    if (body.action === "remove" && target) undo = { action: "remove", message: target, liveActivity: before?.liveActivity };
+    if (body.action === "promote" && target) {
+      const turn = turnOf(before?.messages ?? serverMessages, before?.liveActivity?.replyToId ?? liveReplyToId);
+      undo = { action: "promote", message: target, interruptAfterSeq: turn.now?.seq ?? null, liveActivity: before?.liveActivity };
+    }
+    if (body.action === "reorder" && before) {
+      const queued = turnOf(before.messages, before.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
+      const idx = queued.findIndex((m) => m.id === body.messageId);
+      const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
+      const queuedTarget = queued[idx];
+      const other = queued[swapIdx];
+      if (queuedTarget && other) undo = { action: "reorder", leftId: queuedTarget.id, rightId: other.id, leftSeq: queuedTarget.seq, rightSeq: other.seq };
+    }
     void qc.cancelQueries({ queryKey: key, exact: true });
     qc.setQueryData<Read>(key, (now) => {
       if (!now) return now;
@@ -1572,11 +1638,13 @@ function Conversation({
         },
         onError: (err) => {
           if (isQueueAlreadyProcessing(err) && target) {
-            if (snapshot) qc.setQueryData(key, snapshot);
             noteQueueAlreadyProcessing(chat.id, target);
             return;
           }
-          if (snapshot) qc.setQueryData(key, snapshot);
+          if (undo) {
+            const edit = undo;
+            qc.setQueryData<Read>(key, (now) => undoQueueEdit(now, edit));
+          }
           void qc.invalidateQueries({ queryKey: key, exact: true });
         },
       },
@@ -1761,7 +1829,7 @@ function Conversation({
     }
     recallingIds.current.add(m.id);
     const key = ["agents", spaceId, "chat", chat.id] as const;
-    const snapshot = qc.getQueryData<Read>(key);
+    const before = qc.getQueryData<Read>(key);
     void qc.cancelQueries({ queryKey: key, exact: true });
     const remove = (now?: Read) => {
       if (!now) return now;
@@ -1787,10 +1855,9 @@ function Conversation({
       }
     } catch (err) {
       if (!active && isQueueAlreadyProcessing(err)) {
-        if (snapshot) qc.setQueryData(key, snapshot);
         noteQueueAlreadyProcessing(chat.id, m);
       } else {
-        if (snapshot) qc.setQueryData(key, snapshot);
+        qc.setQueryData<Read>(key, (now) => undoQueueEdit(now, { action: "remove", message: m, liveActivity: before?.liveActivity }));
         void qc.invalidateQueries({ queryKey: key, exact: true });
       }
     } finally {

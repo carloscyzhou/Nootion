@@ -97,6 +97,13 @@ const processingRead = {
   tasks: {},
   liveActivity: { at, tools: [], replyToId: "q2" },
 };
+const later = human("q3", 3, "kept later message");
+const sseDuringRetract = {
+  chat,
+  messages: [first, second, later],
+  tasks: {},
+  liveActivity: { at, tools: [{ id: "t1", at, name: "Read", what: "ChatView.tsx", status: "running" as const }], replyToId: "q2" },
+};
 
 const space = {
   spaceId: "s1",
@@ -120,6 +127,8 @@ const space = {
 let root: Root | null = null;
 let host: HTMLDivElement;
 let releaseRead: (() => void) | null = null;
+let releaseQueue: (() => void) | null = null;
+let holdQueue = false;
 let reads = 0;
 
 const json = (data: unknown, status = 200) =>
@@ -133,6 +142,8 @@ const flush = () =>
 beforeEach(() => {
   reads = 0;
   releaseRead = null;
+  releaseQueue = null;
+  holdQueue = false;
   (window.Element.prototype as unknown as { scrollTo: () => void }).scrollTo = () => {};
   vi.stubGlobal(
     "fetch",
@@ -140,6 +151,11 @@ beforeEach(() => {
       const url = String(input);
       const method = init?.method ?? "GET";
       if (url.includes("/chats/c1/queue") && method === "POST") {
+        if (holdQueue) {
+          await new Promise<void>((resolve) => {
+            releaseQueue = resolve;
+          });
+        }
         return json({ error: "already_processing", message: "This message has started processing and cannot be recalled." }, 409);
       }
       if (url.includes("/chats/c1?") || url.endsWith("/chats/c1")) {
@@ -212,5 +228,57 @@ describe("a queued retract that lost the race", () => {
     expect(host.textContent).toContain("second waiting");
     expect(host.querySelector("[data-queue-edit='q2']")).toBeNull();
     expect(host.querySelector("[data-chat-processing]")).toBeTruthy();
+  });
+
+  it("keeps messages and live activity that arrived before the retract conflict", async () => {
+    holdQueue = true;
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/agents?chat=c1"] },
+          createElement(
+            QueryClientProvider,
+            { client: qc },
+            createElement(AgentSpaceProvider, {
+              value: space,
+              children: createElement(ChatView, { spaces: [space], project }),
+            }),
+          ),
+        ),
+      );
+    });
+    await flush();
+    const retract = host.querySelector("[data-queue-edit='q2']") as HTMLButtonElement | null;
+    expect(retract).toBeTruthy();
+    await act(async () => {
+      retract!.click();
+    });
+    await flush();
+    expect(releaseQueue).toBeTruthy();
+    await act(async () => {
+      qc.setQueryData(["agents", "s1", "chat", "c1"], sseDuringRetract);
+    });
+    await flush();
+    expect(host.textContent).toContain("kept later message");
+    await act(async () => {
+      releaseQueue!();
+    });
+    await flush();
+    expect(host.textContent).toContain("kept later message");
+    expect(host.textContent).toContain("second waiting");
+    expect(host.querySelector("[data-queue-edit='q2']")).toBeNull();
+    expect(host.querySelector("[data-chat-processing]")).toBeTruthy();
+    expect(host.textContent).toContain("This message has started processing and cannot be recalled");
+    expect(qc.getQueryData<{ messages: { id: string }[]; liveActivity?: { replyToId?: string; tools?: unknown[] } }>(["agents", "s1", "chat", "c1"])?.messages.map((m) => m.id)).toEqual([
+      "q1",
+      "q2",
+      "q3",
+    ]);
+    expect(qc.getQueryData<{ liveActivity?: { replyToId?: string; tools?: unknown[] } }>(["agents", "s1", "chat", "c1"])?.liveActivity?.tools).toHaveLength(1);
   });
 });

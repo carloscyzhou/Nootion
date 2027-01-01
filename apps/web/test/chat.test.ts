@@ -32,6 +32,7 @@ import {
   queuedMessageStillWaiting,
   isQueueAlreadyProcessing,
   markQueuedMessageProcessing,
+  undoQueueEdit,
   resolveChatAgent,
   Said,
   turnOf,
@@ -160,6 +161,19 @@ describe("a conversation", () => {
     expect(kept?.messages.map((m) => m.id)).toEqual(["q1", "q2"]);
     expect(kept?.liveActivity?.replyToId).toBe("q2");
     expect(messageStates(kept!.messages, kept!.liveActivity?.replyToId).human.get("q2")).toMatchObject({ status: "processing" });
+
+    const later = message("q3", 3);
+    const undone = undoQueueEdit(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first, later],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [{ id: "t1", at: "2026-12-30T00:00:00.000Z", name: "Read", what: "ChatView.tsx", status: "running" }], replyToId: "q1" },
+      },
+      { action: "remove", message: second, liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" } },
+    );
+    expect(undone?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(undone?.liveActivity?.replyToId).toBe("q1");
+    expect(undone?.liveActivity?.tools).toHaveLength(1);
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {
