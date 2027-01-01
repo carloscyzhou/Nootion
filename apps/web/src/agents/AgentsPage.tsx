@@ -289,12 +289,11 @@ export function AgentsPage() {
       </div>
     );
   };
-  const activeProjectIds = new Set(spaces.flatMap((s) => s.projects.filter((p) => !p.archivedAt).map((p) => p.id)));
   const cli = top.filter((a) => a.agent.scope !== "conversation");
   const archivedCli = cli.filter((a) => a.agent.archived);
   const global = cli.filter((a) => !a.agent.archived).sort(presentFirst);
   const loose = top
-    .filter((a) => a.agent.scope === "conversation" && (!a.agent.projectId || !activeProjectIds.has(a.agent.projectId)))
+    .filter((a) => a.agent.scope === "conversation" && !a.agent.projectId)
     .sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
@@ -514,7 +513,7 @@ export function AgentsPage() {
         add={canEdit ? { label: t("agents.chat.new"), onClick: () => openConversation(null, "new"), data: "new-loose-chat" } : null}
       >
         {conversations
-          .filter((c) => !c.projectId || !activeProjectIds.has(c.projectId))
+          .filter((c) => !c.projectId)
           .map((c) => (
             <RailRow
               key={c.id}
@@ -528,7 +527,7 @@ export function AgentsPage() {
               {isChatActive(c) && <ChatRunningIcon active />}
             </RailRow>
           ))}
-        {!conversations.some((c) => !c.projectId || !activeProjectIds.has(c.projectId)) && (
+        {!conversations.some((c) => !c.projectId) && (
           <p className="px-2 py-1 text-xs text-dim">{t("agents.chat.none")}</p>
         )}
       </RailSection>

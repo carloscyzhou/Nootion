@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
 import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
-import { chatTaskList, chatsForView, mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
+import { chatScopeRedirect, chatTaskList, chatsForView, mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { buildTaskChain, executorPeople, initiatorPeople, reviewerPeople } from "../src/agents/CollaborationView";
@@ -182,9 +182,26 @@ describe("Stage 2 UI helpers", () => {
     const projectChat = { id: "c-p", projectId: "p-1" } as AgentChatInfo;
     const looseChat = { id: "c-l", projectId: null } as AgentChatInfo;
     const archivedProjectChat = { id: "c-a", projectId: "p-old" } as AgentChatInfo;
-    const live = new Set(["p-1"]);
-    expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-1", live).map((c) => c.id)).toEqual(["c-p"]);
-    expect(chatsForView([projectChat, looseChat, archivedProjectChat], null, live).map((c) => c.id)).toEqual(["c-l", "c-a"]);
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-1").map((c) => c.id)).toEqual(["c-p"]);
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], null).map((c) => c.id)).toEqual(["c-l"]);
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-old").map((c) => c.id)).toEqual(["c-a"]);
+    const chatView = readFileSync(join(import.meta.dirname, "../src/agents/ChatView.tsx"), "utf8");
+    const agentsPage = readFileSync(join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
+    expect(chatView).not.toContain("openedChat && !scopedChats.some");
+    expect(chatView).toContain("chatScopeRedirect");
+    expect(agentsPage).toContain(".filter((c) => !c.projectId)");
+    expect(agentsPage).not.toContain("!c.projectId || !activeProjectIds.has(c.projectId)");
+    expect(agentsPage).toContain("data-archived-projects");
+    expect(agentsPage).toContain("openConversation(c.projectId, c.id)");
+  });
+
+  it("sends a cross-project chat link to that chat's project and keeps archived project chats reachable", () => {
+    expect(chatScopeRedirect({ projectId: "p-2" }, "p-1")).toBe("p-2");
+    expect(chatScopeRedirect({ projectId: "p-1" }, "p-1")).toBeUndefined();
+    expect(chatScopeRedirect({ projectId: "p-old" }, null)).toBe("p-old");
+    expect(chatScopeRedirect({ projectId: null }, "p-1")).toBeNull();
+    expect(chatScopeRedirect({ projectId: null }, null)).toBeUndefined();
+    expect(chatScopeRedirect(undefined, "p-1")).toBeUndefined();
   });
 
   it("merges paginated and real-time chat messages without duplicates in ascending seq order", () => {
