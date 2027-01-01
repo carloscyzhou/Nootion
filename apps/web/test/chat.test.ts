@@ -1005,7 +1005,7 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
   });
 
   it("keeps threshold and compact controls inside the context ring popover", () => {
-    const render = (component: typeof ChatContextRing, native: boolean, contextTokens: number, contextLimit: number | null) =>
+    const render = (component: typeof ChatContextRing, native: boolean, contextTokens: number | null, contextLimit: number | null) =>
       renderToStaticMarkup(createElement(component, { native, contextTokens, contextLimit, canCompact: true,
         canEditConfig: true, onChangeConfig: () => {}, onCompact: () => {} }));
     const ring = render(ChatContextRing, true, 46000, 100000);
@@ -1014,12 +1014,17 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(ring).toContain('aria-expanded="false"');
     expect(ring).not.toContain('type="range"');
     expect(ring).not.toContain("data-context-compact-button");
-    expect(render(ChatContextRing, true, 101000, 100000)).toBe("");
+    expect(render(ChatContextRing, true, 101000, 100000)).toContain("101%");
     expect(render(ChatContextRing, true, 100, null)).toBe("");
     expect(render(ChatContextRing, true, 0, 100000)).toContain("0%");
+    const pending = render(ChatContextRing, true, null, 100000);
+    expect(pending).toContain("–");
+    expect(pending).not.toContain("%");
+    expect(pending).toContain("h-7");
     const panel = render(ChatContextPopoverBody, true, 46000, 100000);
     expect(panel).toContain('value="75"');
     expect(panel).toContain("data-context-compact-button");
+    expect(render(ChatContextPopoverBody, true, null, 100000)).toMatch(/100[,.]?000/);
     expect(render(ChatContextPopoverBody, true, 100, null)).not.toContain('type="range"');
     const unsupported = render(ChatContextPopoverBody, false, 100, 100000);
     expect(unsupported).not.toContain('type="range"');
@@ -1053,6 +1058,9 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(turnedOffChat.autoCompact).toMatchObject({ mode: "off", enabled: false, nearThreshold: false });
     const customChat = applyChatTune(tunedChat, { autoCompactMode: "custom", autoCompactThreshold: 250_000, autoCompactUnit: "tokens" });
     expect(customChat.autoCompact).toMatchObject({ mode: "custom", unit: "tokens", threshold: 250_000, nearThreshold: false });
+    const switched = applyChatTune(tunedChat, { model: "gpt-4o" });
+    expect(switched).toMatchObject({ model: "gpt-4o", contextTokens: null, contextLimit: 128_000 });
+    expect(switched.autoCompact?.nearThreshold).toBe(false);
   });
 
   it("trims chat slash commands to /compact, /plan, /new by default and adds /review, /test only for repo-bound projects", () => {

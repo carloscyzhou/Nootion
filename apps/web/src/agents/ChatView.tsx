@@ -570,29 +570,31 @@ interface ChatContextProps {
 
 function contextUsage({ contextLimit, contextTokens }: ChatContextProps) {
   const limit = contextLimit && contextLimit > 0 ? contextLimit : 0;
-  const used = contextTokens != null && contextTokens >= 0 && (!limit || contextTokens <= limit) ? contextTokens : null;
+  const used = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
+  const pending = Boolean(limit) && used == null;
   const pct = limit && used != null ? Math.round(100 * used / limit) : null;
   const usage = t("agents.chat.context.tokens", { current: used == null ? "–" : used.toLocaleString(), max: limit ? limit.toLocaleString() : "–" });
-  return { limit, pct, usage };
+  return { limit, used, pending, pct, usage };
 }
 
 export function ChatContextRing(props: ChatContextProps) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const { pct, usage } = contextUsage(props);
-  if (pct == null || !Number.isFinite(pct)) return null;
-  const label = pct + "%";
-  const tone = pct >= 95 ? "text-bad" : pct >= 80 ? "text-warn" : "text-accent";
+  const { limit, pending, pct, usage } = contextUsage(props);
+  if (!limit) return null;
+  const label = pending || pct == null || !Number.isFinite(pct) ? "–" : pct + "%";
+  const fill = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+  const tone = pending ? "text-dim" : (pct ?? 0) >= 95 ? "text-bad" : (pct ?? 0) >= 80 ? "text-warn" : "text-accent";
   return (
     <>
       <button ref={button} type="button" aria-haspopup="dialog" aria-expanded={open}
-        aria-label={t("agents.chat.context.title") + " " + label} title={usage}
+        aria-label={t("agents.chat.context.title") + " " + (pending ? t("agents.chat.context.tokensPending") : label)} title={pending ? t("agents.chat.context.tokensPending") : usage}
         onClick={() => setOpen((v) => !v)}
         className="flex h-7 w-20 shrink-0 items-center justify-center gap-1.5 rounded-full border border-line bg-card text-xs font-medium whitespace-nowrap text-ink tabular-nums hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent">
         <svg className={`size-3.5 shrink-0 -rotate-90 ${tone}`} viewBox="0 0 18 18" aria-hidden>
           <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4" className="opacity-20" />
-          {!!pct && <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4"
-            strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - pct}
+          {!!fill && <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4"
+            strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - fill}
             className="transition-all motion-reduce:transition-none" />}
         </svg>
         <span>{label}</span>
@@ -608,7 +610,7 @@ export function ChatContextRing(props: ChatContextProps) {
 
 export function ChatContextPopoverBody(props: ChatContextProps) {
   const { native, autoCompactMode, autoCompactThreshold, canEditConfig, onChangeConfig, canCompact, compacting, onCompact } = props;
-  const { limit, usage } = contextUsage(props);
+  const { limit, pending, usage } = contextUsage(props);
   const [draft, setDraft] = useState<number | null>(null);
   const saved = autoCompactMode === "off" ? 0 : limit && autoCompactThreshold
     ? Math.min(100, Math.round(100 * autoCompactThreshold / limit)) : CHAT_AUTO_COMPACT_TOKEN_RATIO * 100;
@@ -638,7 +640,7 @@ export function ChatContextPopoverBody(props: ChatContextProps) {
           {compactLabel}
         </button>
       </div>
-      <div className="h-6 truncate leading-6" title={usage}>{usage}</div>
+      <div className="h-6 truncate leading-6" title={pending ? t("agents.chat.context.tokensPending") : usage}>{usage}</div>
       <div className="mt-2 h-6 truncate leading-6" title={setting}>{setting}</div>
       {native && limit > 0 && (
         <input type="range" min={0} max={100} step={1} value={value} disabled={!adjustable}
@@ -1013,22 +1015,28 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
   });
   const compactChanged =
     part.autoCompactMode !== undefined || part.autoCompactThreshold !== undefined || part.autoCompactUnit !== undefined;
+  const modelChanged =
+    (part.model !== undefined && part.model !== chat.model) ||
+    (part.agentId !== undefined && part.agentId !== (chat.agentId ?? ""));
+  const nextLimit = modelChanged ? modelContextLimit(part.model !== undefined ? part.model : chat.model) : (chat.contextLimit ?? null);
+  const nextTokens = modelChanged ? null : (chat.contextTokens ?? null);
   const nextAutoCompact =
-    compactChanged && chat.autoCompact
+    (compactChanged || modelChanged) && chat.autoCompact
       ? evaluateChatAutoCompact({
           mode: compactCfg.autoCompactMode,
           customThreshold: compactCfg.autoCompactThreshold,
           customUnit: compactCfg.autoCompactUnit,
           chars: chat.autoCompact.chars,
           messageCount: chat.autoCompact.messageCount,
-          contextTokens: chat.contextTokens ?? null,
-          contextLimit: chat.contextLimit ?? null,
+          contextTokens: nextTokens,
+          contextLimit: nextLimit,
         })
       : chat.autoCompact;
   return {
     ...chat,
     ...part,
     ...compactCfg,
+    ...(modelChanged ? { contextTokens: nextTokens, contextLimit: nextLimit } : {}),
     ...(nextAutoCompact ? { autoCompact: nextAutoCompact } : {}),
     backupMode: nextMode,
     backupAgentId: nextBackupAgentId,
@@ -1414,9 +1422,10 @@ function Conversation({
     wasWaiting.current = waiting;
   }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
-  const previewContextLimit =
-    activeChat?.contextLimit ??
-    (agent ? modelContextLimit(chatModel || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null);
+  const catalogLimit = agent ? modelContextLimit(chatModel || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null;
+  const storedLimitMatches = !activeChat?.model || !chatModel || activeChat.model === chatModel || activeChat.model === set.model;
+  const previewContextLimit = (storedLimitMatches ? activeChat?.contextLimit : null) ?? catalogLimit;
+  const compactWarn = activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
   const triggerCompact = () => {
     if (!chat || waiting || say.isPending || agent?.kind !== "codex") return;
     say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });
@@ -2090,8 +2099,29 @@ function Conversation({
                     <ArrowDown size={16} />
                   </button>
                 )}
+                {compactWarn && (
+                  <div
+                    role="status"
+                    className="absolute right-0 bottom-full left-0 z-20 mb-2 flex h-9 min-w-0 items-center gap-2 rounded-xl border border-warn/25 bg-card px-3 text-xs text-warn"
+                    data-chat-compact-warn=""
+                  >
+                    <CircleAlert size={14} className="shrink-0" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate" title={t("agents.chat.context.approachingAutoCompact", { percent: Math.round((compactWarn.ratio ?? 0) * 100) })}>
+                      {t("agents.chat.context.approachingAutoCompact", { percent: Math.round((compactWarn.ratio ?? 0) * 100) })}
+                    </span>
+                    <button
+                      type="button"
+                      className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                      disabled={!chat || waiting || say.isPending || agent?.kind !== "codex"}
+                      onClick={triggerCompact}
+                    >
+                      {t("agents.chat.context.compactNow")}
+                    </button>
+                  </div>
+                )}
                 <ComposerErrorBar
                   error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
+                  className={compactWarn ? "mb-12" : ""}
                   onDismiss={() => {
                     approval.reset();
                     say.reset();
