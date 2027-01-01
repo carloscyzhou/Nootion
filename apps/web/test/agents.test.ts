@@ -30,7 +30,9 @@ import {
 import { standing } from "../src/agents/Board";
 import { nextProjectRailClick, nextRailOpen, RailSheet } from "../src/agents/pane";
 import { rollupProgress } from "../src/agents/CollaborationView";
-import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quotaText } from "../src/agents/parts";
+import { agentState, clock, kindName, loadOf, QuotaRing, quotaModelLayer, quotaRingWindows, quotaText } from "../src/agents/parts";
+import fs from "node:fs";
+import path from "node:path";
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
@@ -1126,6 +1128,31 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
         now,
       ).blocked,
     ).toBe(false);
+  });
+
+  it("names the model pool of a plan window so an exhausted pool is identifiable", () => {
+    expect(quotaModelLayer("Gemini Models")).toBe("Gemini");
+    expect(quotaModelLayer("Claude and GPT models")).toBe("Claude / GPT");
+    expect(quotaModelLayer("Pro+")).toBe("");
+    expect(quotaModelLayer("pay-as-you-go")).toBe("");
+    expect(quotaModelLayer("")).toBe("");
+  });
+
+  it("keeps CLI edit, terminal access, chat agents and disconnected accounts on one page, with MCP on one row", () => {
+    const quota = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/QuotaView.tsx"), "utf8");
+    const page = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
+    const runner = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/RunnerControlSection.tsx"), "utf8");
+    const connect = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/ConnectAgents.tsx"), "utf8");
+    expect(connect).toContain("data-mcp-access");
+    expect(quota).toContain("McpAccessRow");
+    expect(quota).toContain("data-terminal-access");
+    expect(quota).toContain("data-chat-agents");
+    expect(quota).toContain("data-disconnected-accounts");
+    expect(quota).toContain("data-cli-edit-modal");
+    expect(page).not.toContain("agents.team.global");
+    expect(runner).toContain("data-runner-log-slot");
+    expect(runner).toContain("data-quota-model");
+    expect(runner).toContain("data-workdir-paths");
   });
 
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {

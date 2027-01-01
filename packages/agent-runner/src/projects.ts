@@ -106,6 +106,8 @@ export function cloneRepository(
 ): string {
   const baseDir = currentWorkDir(home, dataDir);
   fs.mkdirSync(baseDir, { recursive: true });
+  // The working directory may already be this repository's checkout. Do not join the repo name again.
+  if (repositoryMatches(baseDir, info.cloneUrl)) return path.resolve(baseDir);
   const safeName = info.repo.replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
   const safeOwner = info.owner.replace(/[^A-Za-z0-9._-]/g, "_") || "owner";
   let target = path.join(baseDir, safeName);
@@ -660,6 +662,7 @@ export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWo
     defaultDirExists: Boolean(check.exists && check.isDirectory),
     defaultDirWritable: Boolean(check.writable),
     defaultDirIsGit: Boolean(check.isGitRepo),
+    checkoutDir: check.isGitRepo ? shown : null,
     reposDirExists: Boolean(check.exists && check.isDirectory),
     reposDirWritable: Boolean(check.writable),
     sizeBytes: currentWorkBytes(home, dataDir),
@@ -761,6 +764,18 @@ export function explicitSpaceProject(home: string, spaceId: string, dataDir?: st
   return check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
 }
 
+/** Whether `dir` is a checkout whose remote matches `cloneUrl`. */
+function repositoryMatches(dir: string, cloneUrl: string): boolean {
+  const wanted = repositoryKey(cloneUrl);
+  if (!wanted || !repositoryOf(dir)) return false;
+  try {
+    const remotes = execFileSync("git", ["remote", "-v"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return remotes.split("\n").some((line) => repositoryKey(line.split(/\s+/)[1] ?? "") === wanted);
+  } catch {
+    return false;
+  }
+}
+
 /** The git repository a folder is in, if any. */
 export function repositoryOf(dir: string): string | null {
   try {
@@ -801,6 +816,7 @@ export function repositoryFinder(home: string, also: string[] = [], dataDir?: st
     }
     if (!known.has(key) && Date.now() - lookedAt > 10 * 60_000) {
       if (reposDir && fs.existsSync(reposDir)) {
+        add(reposDir);
         for (const dir of findRepositories(reposDir, 200)) add(dir);
       }
       for (const dir of findRepositories(scanRoot, 200)) add(dir);

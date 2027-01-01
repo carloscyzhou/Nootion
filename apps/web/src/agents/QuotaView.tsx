@@ -52,6 +52,8 @@ import {
   type UnifiedAccountRow,
 } from "./RunnerControlSection";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
+import { McpAccessRow } from "./ConnectAgents";
+import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
 
 export const healthOf = healthOfAgent;
 
@@ -126,6 +128,8 @@ export function QuotaView({
   const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
   const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [editingCli, setEditingCli] = useState<AgentInfo | null>(null);
 
   const runnersQuery = usePersonalRunners();
   const personalRunners = runnersQuery.data?.runners ?? [];
@@ -269,7 +273,63 @@ export function QuotaView({
               setThresholdTarget(row);
             }}
             onRenameAccount={(row, name) => saveRename(row, name)}
+            onEditCli={(row) => {
+              if (row.shown) setEditingCli(row.shown);
+            }}
           />
+        </Section>
+
+        <McpAccessRow projectId={null} />
+
+        <div className={`${cardClass} overflow-hidden`} data-terminal-access>
+          <button
+            type="button"
+            className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+            aria-expanded={terminalOpen}
+            onClick={() => setTerminalOpen((open) => !open)}
+            data-terminal-toggle
+          >
+            <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${terminalOpen ? "rotate-90" : ""}`} />
+            <span className="min-w-0 flex-1 truncate">{t("agents.quota.terminal")}</span>
+          </button>
+          {terminalOpen && (
+            <div className="border-t border-line px-4 py-3">
+              <BindRunnerModal embedded onClose={() => setTerminalOpen(false)} />
+            </div>
+          )}
+        </div>
+
+        <Section title={t("agents.quota.chatAgents")}>
+          <ul className={`${cardClass} min-h-14 divide-y divide-line overflow-hidden`} data-chat-agents>
+            {team
+              .filter((a) => a.agent.scope === "conversation")
+              .map((a) => (
+                <li key={a.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-chat-agent={a.id}>
+                  <AgentMark kind={a.agent.kind} size={24} agent={a.agent} />
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate text-left text-sm font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                    title={a.agent.name}
+                    onClick={() => onOpenAgent(a.id)}
+                  >
+                    {a.agent.name}
+                  </button>
+                  {a.agent.ownerUserId === userId && (
+                    <IconButton
+                      label={t("agents.accounts.removeAgent")}
+                      className="size-8"
+                      onClick={() => {
+                        remove.reset();
+                        setRemoving(a.agent);
+                      }}
+                      data-chat-agent-remove={a.id}
+                    >
+                      <Trash2 size={15} />
+                    </IconButton>
+                  )}
+                </li>
+              ))}
+          </ul>
         </Section>
 
         {/* Legacy / unattached accounts compatibility section (shown only when unmatched accounts exist) */}
@@ -307,9 +367,8 @@ export function QuotaView({
           </Section>
         )}
 
-        {disconnected.length > 0 && (
-          <Section title={t("agents.quota.disconnected")}>
-            <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
+        <Section title={t("agents.quota.disconnected")}>
+          <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
               <button
                 type="button"
                 className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
@@ -386,12 +445,41 @@ export function QuotaView({
                 </ul>
               )}
               <ErrorText error={renameAccount.error || act.error} />
-            </div>
-          </Section>
-        )}
+          </div>
+        </Section>
       </div>
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
+
+      {editingCli && (
+        <Modal title={t("agents.quota.cliEdit")} onClose={() => setEditingCli(null)}>
+          <div className="space-y-3" data-cli-edit-modal={editingCli.identityId}>
+            {canChooseModel(editingCli) && (
+              <ModelPicker
+                setsDefault
+                agent={editingCli}
+                disabled={false}
+                onChange={(change) => {
+                  void api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change }).then(() => {
+                    void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+                  });
+                }}
+              />
+            )}
+            {canChooseEffort(editingCli) && (
+              <EffortPicker
+                agent={editingCli}
+                disabled={false}
+                onChange={(change) => {
+                  void api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change }).then(() => {
+                    void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+                  });
+                }}
+              />
+            )}
+          </div>
+        </Modal>
+      )}
 
       {thresholdTarget && (
         <ThresholdModal

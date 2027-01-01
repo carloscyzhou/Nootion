@@ -244,7 +244,7 @@ describe("agents tabs matching, deduplication and titles", () => {
       tooltip: "Nootion Core / agy-macmini",
       icon: "agent",
     });
-    expect(resolveAgentsTab("/agents?task=quota", meta)).toMatchObject({ title: "Accounts & Quota", icon: "quota" });
+    expect(resolveAgentsTab("/agents?task=quota", meta)).toMatchObject({ title: "Accounts, quota and access", icon: "quota" });
     expect(resolveAgentsTab("/agents?project=p1&task=activity", meta)).toMatchObject({ title: "Nootion Core / Activity", icon: "activity" });
     expect(resolveAgentsTab("/agents?project=p1&task=closed", meta)).toMatchObject({ title: "Nootion Core / Closed", icon: "closed" });
   });

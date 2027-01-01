@@ -76,6 +76,7 @@ function sanitizeWorkspaceConfig(cfg: RunnerWorkspaceConfig | null | undefined):
     defaultDirExists: Boolean(cfg.defaultDirExists),
     defaultDirWritable: Boolean(cfg.defaultDirWritable),
     defaultDirIsGit: Boolean(cfg.defaultDirIsGit),
+    checkoutDir: cfg.checkoutDir ? redactSecrets(cfg.checkoutDir).slice(0, 500) : cfg.defaultDirIsGit && cfg.defaultDir ? redactSecrets(cfg.defaultDir).slice(0, 500) : null,
     reposDirExists: Boolean(cfg.reposDirExists),
     reposDirWritable: Boolean(cfg.reposDirWritable),
     ...(typeof cfg.sizeBytes === "number" ? { sizeBytes: cfg.sizeBytes } : {}),

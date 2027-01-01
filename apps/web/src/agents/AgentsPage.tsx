@@ -291,9 +291,6 @@ export function AgentsPage() {
     );
   };
   const activeProjectIds = new Set(spaces.flatMap((s) => s.projects.filter((p) => !p.archivedAt).map((p) => p.id)));
-  const cli = top.filter((a) => a.agent.scope !== "conversation");
-  const archivedCli = cli.filter((a) => a.agent.archived);
-  const global = cli.filter((a) => !a.agent.archived).sort(presentFirst);
   const loose = top
     .filter((a) => a.agent.scope === "conversation" && (!a.agent.projectId || !activeProjectIds.has(a.agent.projectId)))
     .sort(presentFirst);
@@ -574,31 +571,6 @@ export function AgentsPage() {
         {opened.__history && spaces.map((s) => (
           <ArchivedChats key={s.spaceId} space={s} shown={!agent && !task && view === CHAT ? params.get("chat") : null} onOpen={(c) => openConversation(c.projectId, c.id)} />
         ))}
-      </RailSection>
-      <RailSection
-        title={t("agents.team.global")}
-        add={canEdit ? { label: t("agents.runner.bind"), onClick: () => select(QUOTA), data: "open-connect" } : null}
-      >
-        {global.map((a) =>
-          row(a, team, mostTelling(a), a.members.find((m) => m.status === "busy" && m.currentTaskTitle && !quotaOut(m.quota))?.currentTaskTitle),
-        )}
-        {archivedCli.length > 0 && (
-          <>
-            <RailRow expanded={opened.__cli ?? !!agent?.agent.archived}
-              onClick={() => setOpened((o) => ({ ...o, __cli: !(o.__cli ?? !!agent?.agent.archived) }))} data={{ "data-archived-cli": "" }}>
-              <Archive size={16} className="shrink-0 text-dim" />
-              <span className="min-w-0 flex-1 truncate">{t("agents.project.archived")} ({archivedCli.length})</span>
-              <ChevronRight size={14} className={`shrink-0 text-dim ${(opened.__cli ?? !!agent?.agent.archived) ? "rotate-90" : ""}`} />
-            </RailRow>
-            {(opened.__cli ?? !!agent?.agent.archived) && archivedCli.map((a) => row(a, team))}
-          </>
-        )}
-        {!cli.length && canEdit && (
-          <RailRow onClick={() => select(QUOTA)} data={{ "data-first-agent": "" }}>
-            <Plus size={16} className="shrink-0 text-link" />
-            <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.runner.bind")}</span>
-          </RailRow>
-        )}
       </RailSection>
       {(loose.length > 0 || canEdit) && (
         <RailSection

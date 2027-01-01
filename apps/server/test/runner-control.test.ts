@@ -680,6 +680,7 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
           defaultDirExists: true,
           defaultDirWritable: true,
           defaultDirIsGit: true,
+          checkoutDir: "/Users/owner/Work",
           reposDirExists: true,
           reposDirWritable: true,
           checkedAt: new Date().toISOString(),
@@ -693,6 +694,7 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
       cloneRoot: "/Users/owner/GitHub",
     });
     expect(ownerRunners[0].workspaceConfig.defaultDir).toBe("/Users/owner/Work");
+    expect(ownerRunners[0].workspaceConfig.checkoutDir).toBe("/Users/owner/Work");
     expect((await teammate.get("/api/runner-control/runners")).json().runners).toEqual([]);
   });
 
