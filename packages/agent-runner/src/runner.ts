@@ -1781,9 +1781,10 @@ export class AgentRunner {
       prompt: string,
       { model, effort }: { model: string; effort: string },
       sessionId?: string,
-      opts?: { fullAccess?: boolean; trackActivity?: boolean; updateContext?: boolean },
+      opts?: { fullAccess?: boolean; trackActivity?: boolean; updateContext?: boolean; signal?: AbortSignal },
     ) => {
-      signal.throwIfAborted();
+      const runSignal = opts?.signal ?? signal;
+      runSignal.throwIfAborted();
       const seen: RunProgress = {};
       const fallbackModel = model || me.tuning?.defaults?.model || this.usualModelNow();
       const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
@@ -1808,7 +1809,7 @@ export class AgentRunner {
         tune: { model, effort },
         ...(opts?.fullAccess ? { fullAccess: true } : {}),
         ...(opts?.trackActivity ? { onActivity: onChatActivity } : {}),
-        signal,
+        signal: runSignal,
         skillsDir: this.skillsDir(),
         cachedSkills: this.cachedSkills,
         ...(sessionId ? { sessionId } : {}),
@@ -1997,7 +1998,8 @@ export class AgentRunner {
     if (ctx.chat.summary || before.some((m) => m.fromType === "agent") || now.id.startsWith(CHAT_WAKEUP_PREFIX)) return;
     // The first answer: what it is about is known now. Nobody waits for the name.
     const light = lightModel(me.tuning);
-    void ask(buildTitlePrompt(together.map((m) => m.body).join("\n"), said), light ? modelToRun(me.tuning, light.id, "low") : tune)
+    // Naming must outlive this turn: the reply is already sent, and a later interrupt must not cancel it.
+    void ask(buildTitlePrompt(together.map((m) => m.body).join("\n"), said), light ? modelToRun(me.tuning, light.id, "low") : tune, undefined, { signal: new AbortController().signal })
       .then(async ({ text: named }) => {
         const title = readTitle(named);
         if (title) await this.api("PATCH", chatUrl, { title });

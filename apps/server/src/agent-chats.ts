@@ -1460,6 +1460,7 @@ export function createAgentChats(app: FastifyInstance) {
       };
       const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
       const modelChanged = input.model !== undefined && input.model !== chat.model;
+      const titleChanged = input.title !== undefined && input.title !== chat.title;
       const nextAgentId = input.agentId ?? chat.agentId;
       const nextModel = input.model ?? chat.model;
       const updated = db.transaction(() => {
@@ -1488,7 +1489,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
         return result;
       });
-      if (compactChanged || modelChanged || agentChanged) {
+      if (compactChanged || modelChanged || agentChanged || titleChanged) {
         app.liveEvents?.notifyAgentsChanged(spaceId);
       }
 
@@ -1548,7 +1549,9 @@ export function createAgentChats(app: FastifyInstance) {
         .limit(1)
         .get();
       if (chat.title && chat.title !== firstTitle(first?.body ?? "")) return toInfo(chat);
-      return toInfo(db.update(agentChats).set({ title }).where(eq(agentChats.id, id)).returning().get());
+      const named = toInfo(db.update(agentChats).set({ title, updatedAt: new Date() }).where(eq(agentChats.id, id)).returning().get());
+      app.liveEvents?.notifyAgentsChanged(spaceId);
+      return named;
     },
 
     read(

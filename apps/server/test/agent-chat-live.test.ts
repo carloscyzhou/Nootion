@@ -114,6 +114,7 @@ it("shows a picture on the agent's computer in the answer, and names the convers
   expect((await admin.get(answer.files[0]!.url)).statusCode).toBe(200);
   expect(fs.existsSync(path.join(repoDir, "fig 1.png"))).toBe(true);
   await soon(async () => expect((await read()).chat.title).toBe("动机图与总览图"));
+  expect(((await admin.get(url("/chats"))).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)?.title).toBe("动机图与总览图");
 
   await admin.patch(url(`/chats/${chat.id}`), { title: "Mine" });
   await say("再来一次");
