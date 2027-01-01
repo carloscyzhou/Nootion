@@ -1153,6 +1153,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(runner).toContain("data-runner-log-slot");
     expect(runner).toContain("data-quota-model");
     expect(runner).toContain("data-workdir-paths");
+    expect(runner).toContain("checkoutDirs");
   });
 
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {

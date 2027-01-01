@@ -1657,12 +1657,14 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
           <div className="space-y-2" data-workdir-paths>
             {[
               [t("agents.runner.workdirRepos"), ws?.cloneRoot],
-              [t("agents.runner.workdirCheckout"), ws?.checkoutDir || (ws?.defaultDirIsGit ? ws.defaultDir : null)],
+              ...((ws?.checkoutDirs?.length ? ws.checkoutDirs : [ws?.checkoutDir || (ws?.defaultDirIsGit ? ws.defaultDir : null)]).map(
+                (dir) => [t("agents.runner.workdirCheckout"), dir] as [string, string | null | undefined],
+              )),
               [t("agents.runner.workdirDefault"), ws?.chatRoot],
             ]
               .filter((entry): entry is [string, string] => Boolean(entry[1]))
               .map(([label, dir]) => (
-                <CopyLine key={label} label={label} text={dir} />
+                <CopyLine key={`${label}:${dir}`} label={label} text={dir} />
               ))}
           </div>
           <div className="flex h-8 items-center text-xs text-dim" data-workdir-size>

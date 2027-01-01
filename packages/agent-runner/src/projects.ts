@@ -648,12 +648,33 @@ export function migrateWorkDir(home: string, nextDir: string, dataDir?: string, 
   return { from, to, bytes };
 }
 
+/**
+ * Git checkouts of a working directory: the directory itself when it is a checkout,
+ * otherwise each immediate child that is a checkout.
+ * @param workDir Working directory to inspect.
+ * @returns Absolute checkout paths, sorted.
+ */
+export function checkoutDirsOf(workDir: string): string[] {
+  const resolved = path.resolve(workDir);
+  if (repositoryOf(resolved)) return [resolved];
+  try {
+    return fs
+      .readdirSync(resolved, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && Boolean(repositoryOf(path.join(resolved, entry.name))))
+      .map((entry) => path.resolve(resolved, entry.name))
+      .sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
 /** Returns the current sanitized workspace directory configuration and validation status for this runner. */
 export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWorkspaceConfig {
   const workDir = savedWorkDir(home, dataDir);
   const fallback = defaultCloneRoot(home, dataDir);
   const shown = workDir || fallback;
   const check = inspectWorkDir(shown, home, dataDir);
+  const checkoutDirs = checkoutDirsOf(shown);
   return {
     chatRoot: chatWorkspaceRoot(home, dataDir),
     cloneRoot: shown,
@@ -662,7 +683,8 @@ export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWo
     defaultDirExists: Boolean(check.exists && check.isDirectory),
     defaultDirWritable: Boolean(check.writable),
     defaultDirIsGit: Boolean(check.isGitRepo),
-    checkoutDir: check.isGitRepo ? shown : null,
+    checkoutDir: checkoutDirs.length === 1 ? checkoutDirs[0]! : check.isGitRepo ? shown : null,
+    checkoutDirs,
     reposDirExists: Boolean(check.exists && check.isDirectory),
     reposDirWritable: Boolean(check.writable),
     sizeBytes: currentWorkBytes(home, dataDir),

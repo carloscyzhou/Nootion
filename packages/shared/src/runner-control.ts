@@ -157,6 +157,7 @@ export const runnerWorkspaceConfigSchema = z.object({
   defaultDirWritable: z.boolean().default(false),
   defaultDirIsGit: z.boolean().default(false),
   checkoutDir: z.string().trim().max(500).nullable().optional(),
+  checkoutDirs: z.array(z.string().trim().max(500)).max(50).optional(),
   reposDirExists: z.boolean().default(false),
   reposDirWritable: z.boolean().default(false),
   sizeBytes: z.number().nonnegative().optional(),

@@ -1019,6 +1019,23 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(found).toBe(path.resolve(checkout));
     expect(fs.existsSync(path.join(checkout, "Nootion"))).toBe(false);
     expect(currentWorkspaceConfig(home).checkoutDir).toBe(path.resolve(checkout));
+    expect(currentWorkspaceConfig(home).checkoutDirs).toEqual([path.resolve(checkout)]);
+  });
+
+  it("lists each project checkout under a parent working directory", () => {
+    const root = path.join(home, "GitHub");
+    const nootion = path.join(root, "Nootion");
+    const other = path.join(root, "Other");
+    for (const dir of [nootion, other]) {
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+    }
+    saveWorkDir(home, root);
+    const ws = currentWorkspaceConfig(home);
+    expect(ws.cloneRoot).toBe(path.resolve(root));
+    expect(ws.checkoutDir).toBeNull();
+    expect(ws.checkoutDirs).toEqual([path.resolve(nootion), path.resolve(other)].sort((a, b) => a.localeCompare(b)));
+    expect(ws.checkoutDirs?.some((dir) => dir.endsWith(`${path.sep}Nootion${path.sep}Nootion`))).toBe(false);
   });
 
   it("shares one working directory across chats and still honours an explicit directory", () => {
