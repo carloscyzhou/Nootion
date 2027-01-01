@@ -4136,7 +4136,7 @@ export const zh: Catalogue = {
   "agents.chat.ref.emptyMessages": "暂无可引用的消息",
   "agents.chat.ref.loadFailed": "消息加载失败",
   "agents.chat.ref.person": "成员",
-  "agents.chat.ref.quoteToChat": "从此引用到对话",
+  "agents.chat.ref.quoteToChat": "从此引用",
   "agents.chat.ref.pickTargetChat": "选择目标对话",
   "agents.chat.ref.fork": "分叉成新对话",
   "agents.chat.copyMarkdown": "复制 Markdown",

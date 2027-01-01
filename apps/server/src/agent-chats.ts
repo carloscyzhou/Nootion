@@ -2020,7 +2020,7 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       const tools = live?.tools.length && pending.some((m) => m.id === live.replyToId)
         ? live.tools : pending.find((m) => m.activity?.length)?.activity;
-      // Extract referenced project conversations from recent messages (most recently referenced first, capped at 5).
+      // Extract referenced conversations from recent messages (most recently referenced first, capped at 5).
       const refRefs: ChatMentionRef[] = [];
       const refIndex = new Map<string, number>();
       for (const m of [...visible].reverse()) {
@@ -2041,9 +2041,9 @@ export function createAgentChats(app: FastifyInstance) {
         .filter((item): item is { ref: ChatMentionRef; row: Row } => {
           const refChat = item.row;
           if (!refChat || refChat.spaceId !== spaceId) return false;
-          // Project chat references stay within the same project; others' private chats are never injected.
+          // Project chats only take same-project references. A private chat may take the owner's own chats, including other private ones.
           if (chat.projectId) return refChat.projectId === chat.projectId;
-          return refChat.ownerUserId === chat.ownerUserId && !!refChat.projectId;
+          return refChat.ownerUserId === chat.ownerUserId;
         });
       const refShared = refItems.some((item) => item.row.ownerUserId !== chat.ownerUserId) ? sharedNames(spaceId, chat.ownerUserId) : null;
       const referencedChats = refItems.map((item) => buildReferencedChat(item.row, item.ref, chat.ownerUserId, names, refShared));

@@ -76,7 +76,7 @@ export type ChatMentionScope =
   | { mode: "recent"; turns?: number }
   | { mode: "messages"; messageIds: string[] };
 
-/** Structured markdown reference inserted when a project conversation is picked from `@` or quoted by message. */
+/** Structured markdown reference inserted when a conversation is picked from `@` or quoted by message. */
 export function formatChatMention(
   chat: Pick<AgentChatInfo, "id" | "spaceId" | "projectId" | "title">,
   scope?: ChatMentionScope,
