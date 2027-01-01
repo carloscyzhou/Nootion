@@ -4,7 +4,6 @@ import { and, asc, desc, eq, inArray, isNotNull, lte, or } from "drizzle-orm";
 import {
   CHAT_WAKEUP_PREFIX,
   computeNextScheduleRun,
-  quotaLow,
   quotaOut,
   type AgentScheduleCreateInput,
   type AgentScheduleInfo,
@@ -636,7 +635,7 @@ export function createAgentSchedules(app: FastifyInstance) {
     | { kind: "skip"; targetId: string | null; reason: string }
     | { kind: "invalid"; targetId: string | null; error: string };
 
-  function checkAgentAvailability(agentId: string, targetId: string | null, now: Date): { ok: true; agent: typeof agents.$inferSelect } | { ok: false; outcome: TargetCheck } {
+  function checkAgentAvailability(agentId: string, targetId: string | null): { ok: true; agent: typeof agents.$inferSelect } | { ok: false; outcome: TargetCheck } {
     const agent = db.select().from(agents).where(eq(agents.id, agentId)).get();
     if (!agent || agent.revokedAt) {
       return { ok: false, outcome: { kind: "invalid", targetId, error: "Target agent is deleted or revoked." } };
@@ -659,19 +658,8 @@ export function createAgentSchedules(app: FastifyInstance) {
         },
       };
     }
-    if (quotaLow(quota, now)) {
-      const until = quota?.resetsAt && !Number.isNaN(Date.parse(quota.resetsAt)) ? new Date(quota.resetsAt) : null;
-      return {
-        ok: false,
-        outcome: {
-          kind: "defer",
-          status: "deferred_quota",
-          targetId,
-          reason: `Target agent "${agent.name}" quota is low${until ? ` until ${until.toISOString()}` : ""}.`,
-          until,
-        },
-      };
-    }
+    // Scheduled wakeups continue existing work, like conversation messages.
+    // A low-quota warning still has usable capacity; only hard limits defer delivery.
     if (agent.paused || agent.status === "offline") {
       return {
         ok: false,
@@ -687,7 +675,7 @@ export function createAgentSchedules(app: FastifyInstance) {
     return { ok: true, agent };
   }
 
-  function evaluateTarget(row: ScheduleRow, now: Date): TargetCheck {
+  function evaluateTarget(row: ScheduleRow): TargetCheck {
     // Re-check creator user account & space membership at execution time.
     const owner = db.select().from(users).where(eq(users.id, row.ownerUserId)).get();
     if (!owner || owner.disabled || !getWorkspaceRole(db, row.ownerUserId, row.spaceId)) {
@@ -698,7 +686,7 @@ export function createAgentSchedules(app: FastifyInstance) {
       if (!row.targetAgentId) {
         return { kind: "ready", targetId: row.ownerUserId, recipientAgentId: null, pushType: "message_received", threadId: `schedule:${row.id}`, projectId: row.projectId ?? null };
       }
-      const avail = checkAgentAvailability(row.targetAgentId, row.targetAgentId, now);
+      const avail = checkAgentAvailability(row.targetAgentId, row.targetAgentId);
       if (!avail.ok) return avail.outcome;
       if (avail.agent.spaceId !== row.spaceId || avail.agent.ownerUserId !== row.ownerUserId) {
         return { kind: "invalid", targetId: row.targetAgentId, error: "Target agent no longer belongs to schedule owner in this space." };
@@ -716,7 +704,7 @@ export function createAgentSchedules(app: FastifyInstance) {
         if (proj?.archivedAt) return { kind: "invalid", targetId: chat.id, error: "Target conversation's project is archived." };
       }
       if (!chat.agentId) return { kind: "invalid", targetId: chat.id, error: "Target conversation has no assigned agent." };
-      const avail = checkAgentAvailability(chat.agentId, chat.id, now);
+      const avail = checkAgentAvailability(chat.agentId, chat.id);
       if (!avail.ok) return avail.outcome;
 
       // Avoid flooding the chat if an earlier wakeup from this same schedule is still unanswered.
@@ -753,7 +741,7 @@ export function createAgentSchedules(app: FastifyInstance) {
     if (!recipientId) {
       return { kind: "skip", targetId: task.id, reason: "Target task has no assigned agent; skipped wakeup." };
     }
-    const avail = checkAgentAvailability(recipientId, task.id, now);
+    const avail = checkAgentAvailability(recipientId, task.id);
     if (!avail.ok) return avail.outcome;
     return {
       kind: "ready",
@@ -841,7 +829,7 @@ export function createAgentSchedules(app: FastifyInstance) {
       if (!runRow) return { executed: false };
     }
 
-    const check = evaluateTarget(row, now);
+    const check = evaluateTarget(row);
 
     if (check.kind === "defer") {
       const changed = runRow.status !== check.status || runRow.error !== check.reason;

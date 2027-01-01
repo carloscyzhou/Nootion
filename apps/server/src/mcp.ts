@@ -3701,7 +3701,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Create a scheduled wakeup",
       description:
-        "Creates a server-persisted one-shot or recurring wakeup schedule targeting yourself (self), a conversation (chat), or a task (task). Respects timezone, offline waiting, quota, and deduplication.",
+        "Creates a server-persisted one-shot or recurring wakeup schedule targeting yourself (self), a conversation (chat), or a task (task). Respects timezone, offline waiting, exhausted quota (low quota allows delivery), and deduplication.",
       inputSchema: {
         title: z.string().min(1).max(200),
         prompt: z.string().max(4000).optional().describe("Instructions or reminder text delivered when woken up."),

@@ -191,6 +191,41 @@ describe("Server-persisted scheduled wakeups (Web API + MCP + scheduler edge cas
     }
   });
 
+  it.each(["self", "chat"] as const)("delivers %s wakeups with low quota and recovers an already deferred trigger exactly once", async (targetType) => {
+    const agent = await makeAgent(alice, spaceS, `low-${targetType}`);
+    const chat =
+      targetType === "chat" ? ((await alice.post(url(spaceS, "/chats"), { agentId: agent.id, title: "Scheduled review" })).json().chat as AgentChatInfo) : null;
+    const runAt = new Date(Date.now() + 60_000);
+    const schedule = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "Continue review",
+        kind: "once",
+        runAt: runAt.toISOString(),
+        timeZone: "UTC",
+        targetType,
+        ...(chat ? { targetChatId: chat.id } : { targetAgentId: agent.id }),
+      })
+    ).json().schedule as AgentScheduleInfo;
+    await agent.api("POST", "/api/agents/heartbeat", {
+      status: "idle",
+      quota: { state: "exhausted", reason: "Limit", resetsAt: new Date(runAt.getTime() + 3600_000).toISOString() },
+    });
+    app.agentSchedules.tick(new Date(runAt.getTime() + 1_000));
+    expect((await alice.get(url(spaceS, `/schedules/${schedule.id}`))).json().schedule.lastRunStatus).toBe("deferred_quota");
+    await agent.api("POST", "/api/agents/heartbeat", {
+      status: "idle",
+      quota: { state: "low", reason: "7% remains", resetsAt: new Date(runAt.getTime() + 3600_000).toISOString() },
+    });
+    app.agentSchedules.tick(new Date(runAt.getTime() + 2_000));
+    app.agentSchedules.tick(new Date(runAt.getTime() + 3_000));
+    const result = (await alice.get(url(spaceS, `/schedules/${schedule.id}`))).json();
+    expect(result.schedule.status).toBe("completed");
+    expect(result.schedule.runCount).toBe(1);
+    expect(result.schedule.lastError).toBeNull();
+    expect(result.runs).toHaveLength(1);
+    expect(result.runs[0].status).toBe("succeeded");
+  });
+
   it("defers when target agent is offline or quota-exhausted and delivers once on recovery (never if cancelled/paused)", async () => {
     const aliceAgent = await makeAgent(alice, spaceS, "alice-offline-agent");
     const runAt = new Date(Date.now() + 60_000);
@@ -420,7 +455,10 @@ describe("Server-persisted scheduled wakeups (Web API + MCP + scheduler edge cas
       await app1.ready();
       const admin1 = await setupAdmin(app1);
       const sp = (await admin1.post("/api/workspaces", { name: "Restart Space" })).json().workspace.id as string;
-      const { agent, token } = (await admin1.post(url(sp, "/tokens"), { name: "restart-agent", kind: "claude-code" })).json() as { agent: AgentInfo; token: string };
+      const { agent, token } = (await admin1.post(url(sp, "/tokens"), { name: "restart-agent", kind: "claude-code" })).json() as {
+        agent: AgentInfo;
+        token: string;
+      };
       await app1.inject({ method: "POST", url: "/api/agents/heartbeat", headers: { authorization: `Bearer ${token}` }, payload: { status: "idle" } });
 
       const activeRec = (
@@ -453,7 +491,8 @@ describe("Server-persisted scheduled wakeups (Web API + MCP + scheduler edge cas
       // and insert a stale "running" run row (simulating crash mid-flight).
       const past = new Date(Date.now() - 2 * 3600_000);
       db1.update(agentSchedules).set({ nextRunAt: past }).where(eq(agentSchedules.id, activeRec.id)).run();
-      db1.insert(agentScheduleRuns)
+      db1
+        .insert(agentScheduleRuns)
         .values({
           id: "stale-running-1",
           scheduleId: activeRec.id,

@@ -3623,7 +3623,7 @@ export const zh: Catalogue = {
   "agents.schedules.target.task": "指定任务",
   "agents.schedules.prompt": "唤醒内容",
   "agents.schedules.promptPlaceholder": "到达时间后需要检查或执行的事项",
-  "agents.schedules.status.active": "运行中",
+  "agents.schedules.status.active": "已启用",
   "agents.schedules.status.paused": "已暂停",
   "agents.schedules.status.completed": "已完成",
   "agents.schedules.status.cancelled": "已取消",

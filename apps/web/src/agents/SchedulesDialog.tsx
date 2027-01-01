@@ -1,16 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import {
-  ChevronLeft,
-  CircleAlert,
-  Clock,
-  History,
-  Pause,
-  Pencil,
-  Play,
-  Plus,
-  XCircle,
-} from "lucide-react";
+import { ChevronLeft, CircleAlert, Clock, History, Pause, Pencil, Play, Plus, XCircle } from "lucide-react";
 import {
   isValidTimeZone,
   t,
@@ -137,16 +127,7 @@ export function mergeRunsPages(pages: RunsPage[] | undefined): AgentScheduleRunI
   return out;
 }
 
-const COMMON_TIMEZONES = [
-  "Asia/Shanghai",
-  "UTC",
-  "America/New_York",
-  "America/Los_Angeles",
-  "Europe/London",
-  "Europe/Paris",
-  "Asia/Tokyo",
-  "Australia/Sydney",
-];
+const COMMON_TIMEZONES = ["Asia/Shanghai", "UTC", "America/New_York", "America/Los_Angeles", "Europe/London", "Europe/Paris", "Asia/Tokyo", "Australia/Sydney"];
 
 const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 
@@ -227,15 +208,15 @@ const RUN_TONE: Record<AgentScheduleRunInfo["status"], BadgeVariant> = {
 };
 
 function timingSummary(s: AgentScheduleInfo): string {
-  if (s.kind === "once") return `${t("agents.schedules.kind.once")} ${formatDateTime(s.runAt, s.timeZone)} (${s.timeZone})`;
+  if (s.kind === "once") return `${t("agents.schedules.kind.once")} ${formatDateTime(s.runAt, s.timeZone)}`;
   const freq = s.frequency ?? "daily";
-  if (freq === "interval") return `${t("agents.schedules.freq.interval", { count: s.intervalValue })} (${s.timeZone})`;
-  if (freq === "daily") return `${t("agents.schedules.freq.daily")} ${s.time} (${s.timeZone})`;
+  if (freq === "interval") return `${t("agents.schedules.freq.interval", { count: s.intervalValue })}`;
+  if (freq === "daily") return `${t("agents.schedules.freq.daily")} ${s.time}`;
   if (freq === "weekly") {
     const days = s.weekdays.map((d) => t(`agents.schedules.weekday.${WEEKDAY_KEYS[d] ?? "mon"}` as Parameters<typeof t>[0])).join(", ");
-    return `${t("agents.schedules.freq.weekly")} ${days} ${s.time} (${s.timeZone})`;
+    return `${t("agents.schedules.freq.weekly")} ${days} ${s.time}`;
   }
-  return `${t("agents.schedules.freq.monthly", { day: String(s.monthDay) })} ${s.time} (${s.timeZone})`;
+  return `${t("agents.schedules.freq.monthly", { day: String(s.monthDay) })} ${s.time}`;
 }
 
 function targetSummary(s: AgentScheduleInfo): string {
@@ -330,7 +311,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
   }
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col" data-agent-schedules>
+    <div className="flex min-h-0 flex-1 flex-col bg-card" data-agent-schedules>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 pr-14 md:pr-16">
         <div className="flex min-w-0 items-center gap-2">
           <Clock size={16} className="shrink-0 text-dim" />
@@ -363,11 +344,11 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
       >
         <ErrorText error={act.error ?? (visible.length ? error : null)} />
         {loading ? (
-          <Crossfade state="loading">
+          <Crossfade surface="card" state="loading">
             <SkeletonLines count={5} className="p-2" />
           </Crossfade>
         ) : error && !visible.length ? (
-          <Crossfade state="error">
+          <Crossfade surface="card" state="error">
             <Empty
               icon={CircleAlert}
               title={t("agents.loadFailed")}
@@ -376,7 +357,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
             />
           </Crossfade>
         ) : !visible.length ? (
-          <Crossfade state="empty">
+          <Crossfade surface="card" state="empty">
             <Empty
               icon={Clock}
               title={t("agents.schedules.empty")}
@@ -389,25 +370,30 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
             />
           </Crossfade>
         ) : (
-          <Crossfade state="ready">
+          <Crossfade surface="card" state="ready">
             <ul className="min-w-0 divide-y divide-line">
               {visible.map((s) => {
                 const terminal = s.status === "cancelled" || s.status === "completed";
                 const runsOpen = runsFor?.id === s.id;
+                const waiting = s.status === "active" && (s.lastRunStatus === "deferred_quota" || s.lastRunStatus === "deferred_offline");
                 return (
                   <li key={s.id} className="flex min-w-0 flex-col gap-1 py-3 text-sm" data-schedule-row={s.id}>
                     <div className="flex min-w-0 items-center gap-2">
                       <span className="min-w-0 flex-1 truncate font-semibold text-ink" title={s.title}>
                         {s.title}
                       </span>
-                      <Badge variant={STATUS_TONE[s.status]}>{t(`agents.schedules.status.${s.status}` as Parameters<typeof t>[0])}</Badge>
+                      <Badge variant={waiting ? "warn" : STATUS_TONE[s.status]}>
+                        {waiting
+                          ? t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])
+                          : t(`agents.schedules.status.${s.status}` as Parameters<typeof t>[0])}
+                      </Badge>
                     </div>
 
                     <div className="grid min-w-0 grid-cols-1 gap-1 text-xs text-dim">
                       <span className="truncate" title={targetSummary(s)}>
                         {targetSummary(s)}
                       </span>
-                      <span className="truncate tabular-nums" title={timingSummary(s)}>
+                      <span className="truncate tabular-nums" title={`${timingSummary(s)} (${s.timeZone})`}>
                         {timingSummary(s)}
                       </span>
                       {s.nextRunAt && (s.kind !== "once" || s.nextRunAt !== s.runAt) && (
@@ -415,15 +401,14 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
                           {t("agents.schedules.nextRun")} {formatDateTime(s.nextRunAt, s.timeZone)}
                         </span>
                       )}
-                      {s.lastRunStatus && (
-                        <span className="truncate tabular-nums">
-                          {t("agents.schedules.lastRun")}: {t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])} (
-                          {formatDateTime(s.lastRunAt, s.timeZone)})
-                        </span>
-                      )}
                     </div>
 
-                    <div className="flex h-8 shrink-0 items-center justify-end gap-2">
+                    <div className="flex h-9 min-w-0 shrink-0 items-center gap-1">
+                      <span className="min-w-0 flex-1 truncate text-xs text-dim tabular-nums">
+                        {s.lastRunAt && s.lastRunStatus
+                          ? `${t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])} ${formatDateTime(s.lastRunAt, s.timeZone)}`
+                          : ""}
+                      </span>
                       <IconButton
                         label={t("agents.schedules.runs")}
                         className="size-8 rounded-lg"
@@ -479,16 +464,20 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
                         </IconButton>
                       )}
                     </div>
-                    {s.lastError && (
-                      <p
-                        className={`line-clamp-2 text-xs [overflow-wrap:anywhere] ${
-                          s.lastRunStatus === "deferred_offline" || s.lastRunStatus === "deferred_quota" ? "text-warn" : "text-bad"
-                        }`}
-                        title={s.lastError}
-                      >
-                        {s.lastError}
-                      </p>
-                    )}
+                    <details className="min-w-0 text-xs text-dim">
+                      <summary className="h-8 cursor-pointer leading-8 outline-none focus-visible:ring-2 focus-visible:ring-accent">
+                        {t("agents.view.details")}
+                      </summary>
+                      <div className="max-h-40 space-y-2 overflow-y-auto py-2 [overflow-wrap:anywhere]">
+                        <p>{s.title}</p>
+                        <p>{targetSummary(s)}</p>
+                        <p className="tabular-nums">
+                          {timingSummary(s)} ({s.timeZone})
+                        </p>
+                        {s.prompt && <p className="whitespace-pre-wrap">{s.prompt}</p>}
+                        {s.lastError && <p className={waiting ? "text-warn" : "text-bad"}>{s.lastError}</p>}
+                      </div>
+                    </details>
 
                     {runsOpen && <ScheduleRunsPanel schedule={s} />}
                   </li>
@@ -537,11 +526,7 @@ function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
   if (!items.length) return <p className="py-1 text-xs text-dim">{t("agents.schedules.runsEmpty")}</p>;
 
   return (
-    <div
-      ref={runsBox}
-      className="ag-scroll mt-1 max-h-48 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-2"
-      data-schedule-runs-list={schedule.id}
-    >
+    <div ref={runsBox} className="ag-scroll mt-1 max-h-48 overflow-y-auto overscroll-contain border-t border-line p-2" data-schedule-runs-list={schedule.id}>
       <ul className="divide-y divide-line">
         {items.map((r) => (
           <li key={r.id} className="flex flex-col gap-1 py-2 text-xs first:pt-0 last:pb-0">
@@ -778,13 +763,7 @@ function ScheduleForm({
                   <label htmlFor="schedule-time" className="h-4 text-xs font-medium text-dim">
                     {t("agents.schedules.time")}
                   </label>
-                  <input
-                    id="schedule-time"
-                    type="time"
-                    value={time}
-                    onChange={(e) => setTime(e.target.value)}
-                    className={`${inputClass} h-9 tabular-nums`}
-                  />
+                  <input id="schedule-time" type="time" value={time} onChange={(e) => setTime(e.target.value)} className={`${inputClass} h-9 tabular-nums`} />
                 </div>
               )}
             </div>
@@ -850,10 +829,7 @@ function ScheduleForm({
                 label={t("agents.schedules.targetValue")}
                 value={targetAgentId}
                 onChange={([id]) => setTargetAgentId(id ?? "")}
-                options={[
-                  { value: "", label: t("agents.schedules.targetSelfMe") },
-                  ...ownAgents.map((a) => ({ value: a.id, label: a.name })),
-                ]}
+                options={[{ value: "", label: t("agents.schedules.targetSelfMe") }, ...ownAgents.map((a) => ({ value: a.id, label: a.name }))]}
               />
             )}
             {targetType === "chat" && (
@@ -873,11 +849,7 @@ function ScheduleForm({
                 label={t("agents.schedules.targetValue")}
                 value={targetTaskId}
                 onChange={([id]) => setTargetTaskId(id ?? "")}
-                options={
-                  openTasks.length
-                    ? openTasks.map((x) => ({ value: x.id, label: x.title }))
-                    : [{ value: "", label: t("agents.schedules.noTasks") }]
-                }
+                options={openTasks.length ? openTasks.map((x) => ({ value: x.id, label: x.title })) : [{ value: "", label: t("agents.schedules.noTasks") }]}
               />
             )}
           </div>
