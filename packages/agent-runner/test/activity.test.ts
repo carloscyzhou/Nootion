@@ -260,6 +260,27 @@ describe("what a command line does", () => {
     expect(out.map((u) => u.what)).toEqual(["Checking tests", "pnpm"]);
   });
 
+  it("keeps Claude Code public progress and tool events in order and leaves the final reply separate", () => {
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    const assistant = (id: string, content: object[]) => ({ type: "assistant", message: { id, content } });
+    const progress = (text: string) => ({ type: "text", text });
+    const tool = (id: string) => ({ type: "tool_use", id, name: "Read", input: { file_path: `/w/${id}` } });
+    const result = (id: string) => ({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: "ok" }] } });
+    const stream = lines(
+      assistant("a", [{ type: "thinking", thinking: "private" }, progress("Checking config"), tool("config")]), result("config"),
+      assistant("b", [progress("Checking tests")]), assistant("b", [tool("tests")]), result("tests"),
+      assistant("c", [progress("All done")]), { type: "result", result: "All done" },
+    );
+    read(Buffer.from(stream));
+    read.flush();
+    expect(out.map((u) => [u.id, u.status, u.what ?? ""])).toEqual([
+      ["said-1", "success", "Checking config"], ["config", "running", "config"], ["config", "success", ""],
+      ["said-2", "success", "Checking tests"], ["tests", "running", "tests"], ["tests", "success", ""],
+    ]);
+    expect(parseCliUsageAndOutput(asOneAnswer(stream)).text).toBe("All done");
+  });
+
   it("shows a progress sentence with a live checklist before the next tool", () => {
     const body = "Checking files\n- [x] Inspect\n- [ ] Verify";
     for (const event of [
@@ -440,8 +461,7 @@ describe("real-time activity flush throttling and serialization", () => {
 
       // 1. First tool start flushes immediately (0ms, not 45s)
       follow.seen({ id: "step-1", name: "read_file", what: "activity.ts", status: "running" });
-      await new Promise((r) => setTimeout(r, 30));
-      expect(posts).toHaveLength(1);
+      await vi.waitFor(() => expect(posts).toHaveLength(1), { timeout: 1000 });
       expect(posts[0]!.tools).toMatchObject([{ id: expect.stringMatching(/^step-1-/), name: "read_file", status: "running" }]);
 
       // 2. While first POST is still in-flight, tool finishes and Thinking starts -> must NOT be dropped

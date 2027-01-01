@@ -264,27 +264,31 @@ describe("unresponsive detection, heartbeat separation, and recovery", () => {
     );
     expect(app.agentCollab.sweepTimeouts(t3).unresponsiveTasks).toEqual([]);
 
-    // At T0 + 6m: agent keeps sending ordinary heartbeats (online/busy, NOT timed out),
-    // and heartbeat-only activity ping — still zero substantive progress since T0!
-    const t6 = new Date(t0.getTime() + 6 * 60_000);
-    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t6);
+    // A task activity ping can arrive late. Its receipt resets the report timer, not the progress timer.
+    const t4 = new Date(t0.getTime() + 4 * 60_000);
     app.agentCollab.reportActivity(
       caller,
       space,
       taskId,
-      { at: t6.toISOString(), substantive: false, toolCalls: 0, filesChanged: 0, tools: [], last: false },
-      t6,
+      { at: t0.toISOString(), substantive: false, toolCalls: 0, filesChanged: 0, tools: [], last: false },
+      t4,
     );
+    const t8 = new Date(t0.getTime() + 8 * 60_000);
+    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t8);
+    expect(app.agentCollab.sweepTimeouts(t8).unresponsiveTasks).toEqual([]);
 
-    const firstSweep = app.agentCollab.sweepTimeouts(t6);
+    // The ordinary Agent heartbeat keeps it online but does not count as a task execution report.
+    const t9 = new Date(t0.getTime() + 9 * 60_000);
+    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t9);
+    const firstSweep = app.agentCollab.sweepTimeouts(t9);
     expect(firstSweep.timedOutAgents).toEqual([]);
     expect(firstSweep.unresponsiveTasks).toEqual([taskId]);
 
     const stalledTask = (await admin.get(url(`/tasks/${taskId}`))).json().task as AgentTaskInfo;
     expect(stalledTask.activity?.progressAt).toBe(t0.toISOString());
-    expect(stalledTask.activity?.heartbeatAt).toBe(t6.toISOString());
+    expect(stalledTask.activity?.heartbeatAt).toBe(t4.toISOString());
     expect(stalledTask.activity?.unresponsive).toMatchObject({
-      since: t6.toISOString(),
+      since: t9.toISOString(),
       lastProgressAt: t0.toISOString(),
       lastProgress: "Bash: pnpm test",
       actions: expect.arrayContaining(["steer", "pause", "reassign", "cancel"]),
@@ -305,41 +309,41 @@ describe("unresponsive detection, heartbeat separation, and recovery", () => {
     const chatCtx = await lead.api("GET", url(`/chats/${chat.id}/context`));
     expect(chatCtx.context.tasks).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: taskId, lastProgress: "Bash: pnpm test", unresponsiveSince: t6.toISOString() }),
+        expect.objectContaining({ id: taskId, lastProgress: "Bash: pnpm test", unresponsiveSince: t9.toISOString() }),
       ]),
     );
 
-    // At T0 + 7m: another sweep must NOT duplicate the alert!
-    const t7 = new Date(t0.getTime() + 7 * 60_000);
-    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t7);
-    expect(app.agentCollab.sweepTimeouts(t7).unresponsiveTasks).toEqual([]);
+    // At T0 + 10m: another sweep must NOT duplicate the alert!
+    const t10 = new Date(t0.getTime() + 10 * 60_000);
+    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t10);
+    expect(app.agentCollab.sweepTimeouts(t10).unresponsiveTasks).toEqual([]);
     const threadAgain = (await admin.get(url(`/messages/thread?taskId=${taskId}`))).json().messages as AgentMessageInfo[];
     expect(threadAgain.filter((m) => m.id.startsWith("task-stall-"))).toHaveLength(1);
 
-    // At T0 + 8m: worker resumes real progress -> unresponsive clears and recovery notice is posted once.
-    const t8 = new Date(t0.getTime() + 8 * 60_000);
+    // At T0 + 11m: worker resumes real progress -> unresponsive clears and recovery notice is posted once.
+    const t11 = new Date(t0.getTime() + 11 * 60_000);
     app.agentCollab.reportActivity(
       caller,
       space,
       taskId,
       {
-        at: t8.toISOString(),
-        progressAt: t8.toISOString(),
+        at: t11.toISOString(),
+        progressAt: t11.toISOString(),
         substantive: true,
         toolCalls: 1,
         filesChanged: 1,
         tools: [
-          { id: "step-1", at: t0.toISOString(), name: "Bash", what: "pnpm test", status: "success", finishedAt: t8.toISOString() },
-          { id: "step-2", at: t8.toISOString(), name: "Edit", what: "index.ts", status: "running" },
+          { id: "step-1", at: t0.toISOString(), name: "Bash", what: "pnpm test", status: "success", finishedAt: t11.toISOString() },
+          { id: "step-2", at: t11.toISOString(), name: "Edit", what: "index.ts", status: "running" },
         ],
         last: false,
       },
-      t8,
+      t11,
     );
 
     const recoveredTask = (await admin.get(url(`/tasks/${taskId}`))).json().task as AgentTaskInfo;
     expect(recoveredTask.activity?.unresponsive).toBeUndefined();
-    expect(recoveredTask.activity?.progressAt).toBe(t8.toISOString());
+    expect(recoveredTask.activity?.progressAt).toBe(t11.toISOString());
 
     const threadAfter = (await admin.get(url(`/messages/thread?taskId=${taskId}`))).json().messages as AgentMessageInfo[];
     expect(threadAfter.filter((m) => m.id.startsWith("task-rec-"))).toHaveLength(1);
@@ -347,10 +351,10 @@ describe("unresponsive detection, heartbeat separation, and recovery", () => {
     const chatAfter = (await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] };
     expect(chatAfter.messages.some((m) => m.id.startsWith("rcpt-") && m.body.includes("Edit: index.ts"))).toBe(true);
 
-    // Normal progress continues at T0 + 10m -> no false alert!
-    const t10 = new Date(t0.getTime() + 10 * 60_000);
-    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t10);
-    expect(app.agentCollab.sweepTimeouts(t10).unresponsiveTasks).toEqual([]);
+    // Normal progress continues at T0 + 13m -> no false alert!
+    const t13 = new Date(t0.getTime() + 13 * 60_000);
+    app.agentCollab.heartbeatAgent(caller, { status: "busy", runningTaskIds: [taskId], currentTaskId: taskId }, t13);
+    expect(app.agentCollab.sweepTimeouts(t13).unresponsiveTasks).toEqual([]);
   });
 
   it("detects unresponsive waiting chats despite ordinary heartbeats, avoids duplicates, and recovers on substantive progress", async () => {

@@ -174,8 +174,9 @@ async function idbReadDraftBlob(key: string) {
 function saveDraftBlob(draftKey: string, itemKey: string, blob: Blob) {
   if (!draftPrefix) return;
   const key = blobKey(itemKey);
+  // Drafts are saved on each upload tick: the bytes are written once.
+  if (pendingBlobs.has(key)) return;
   pendingBlobs.set(key, blob);
-  if (pendingWrites.has(key) || (typeof indexedDB === "undefined" && pendingDataUrls.has(key))) return;
   const write = (async () => {
     try {
       if (typeof indexedDB !== "undefined") await idbDraftBlob(key, blob);

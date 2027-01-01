@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,7 +22,7 @@ import {
   withServer,
   withCodexServer,
 } from "@nootion/agent-runner";
-import type { AgentInfo, NewAgentPairing } from "@nootion/shared";
+import type { AgentInfo, AgentTaskInfo, NewAgentPairing } from "@nootion/shared";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -45,6 +45,7 @@ beforeEach(async () => {
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
+  app.server.closeAllConnections();
   await app.close();
   fs.rmSync(home, { recursive: true, force: true });
 });
@@ -65,6 +66,66 @@ const mcp = async (token: string) => {
 };
 
 describe("connecting agents without a key", () => {
+  it("reuses an authorized Claude Code account after restart, goes online, and runs an assigned task", async () => {
+    const bin = path.join(home, "bin");
+    fs.mkdirSync(bin);
+    fs.writeFileSync(path.join(bin, "claude"), `#!/bin/sh
+for flag do
+  if [ "$flag" = "-p" ]; then
+    echo '{"type":"result","result":"Claude verification complete","is_error":false}'
+    exit 0
+  fi
+done
+`, { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}:${process.env.PATH}`);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", undefined);
+    fs.writeFileSync(path.join(home, ".claude.json"), JSON.stringify({
+      oauthAccount: { accountUuid: "test-account", organizationUuid: "test-org", emailAddress: "example@example.com" },
+    }));
+    const repo = path.join(home, "repo");
+    fs.mkdirSync(repo);
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-qm", "Init"], { cwd: repo });
+    const p = await pairing();
+    await admin.put(`/api/spaces/${space}/agents/pairings/${p.id}`, { spaceIds: [space], kinds: ["claude-code"] });
+    const connections = await connectComputer({
+      baseUrl: base, code: codeOf(p), home, clis: ["claude-code"], run: () => {}, log: () => {},
+    });
+    const fleet = () => new Fleet({
+      home, background: false, useLock: false, log: () => {},
+      configOf: () => ({
+        repoDir: repo, isolateWorktree: false, disableQuotaProbe: true, heartbeatIntervalMs: 250, fallbackPollIntervalMs: 250,
+      }),
+    });
+    const first = fleet();
+    let agent: AgentInfo | undefined;
+    try {
+      await first.start();
+      await expect.poll(async () => {
+        [agent] = await roster();
+        return agent;
+      }).toMatchObject({ kind: "claude-code", status: "online", sharedAccount: { label: "claude-code · ex***e@example.com" } });
+    } finally {
+      await first.stop();
+    }
+    const restarted = fleet();
+    try {
+      await restarted.start();
+      await expect.poll(async () => (await roster())[0]).toMatchObject({
+        id: agent!.id, status: "online", sharedAccount: { fingerprint: agent!.sharedAccount!.fingerprint },
+      });
+      expect(savedConnections(home)).toEqual(connections);
+      const tasks = `/api/spaces/${space}/agents/tasks`;
+      const task = (await admin.post(tasks, {
+        title: "Verify Claude Code", acceptanceCriteria: "Return a verification receipt", assigneeAgentIds: [agent!.id], skipReview: true,
+      })).json().task as AgentTaskInfo;
+      await expect.poll(async () => (await admin.get(`${tasks}/${task.id}`)).json().task as AgentTaskInfo, { timeout: 8000 })
+        .toMatchObject({ status: "done", resultSummary: "Claude verification complete" });
+    } finally {
+      await restarted.stop();
+    }
+  }, 15_000);
+
   it("gives each CLI of a computer its own identity, once, and keeps it when connected again", async () => {
     const p = await pairing();
     expect(p.status).toBe("waiting");

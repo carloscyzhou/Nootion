@@ -239,6 +239,7 @@ it("answers one after the other, or stops at once for a message that interrupts;
   });
   const slow = await say("slow one");
   await soon(async () => {
+    expect(asked).toEqual(["slow one"]);
     const now = await me();
     expect(now).toMatchObject({ status: "busy", runningTaskIds: [`chat:${chat.id}`] });
     expect(asked).toEqual(["slow one"]);
@@ -353,12 +354,14 @@ it("streams live thinking/tool activity with replyToId and persists it onto the 
   let release = () => {};
   const { chat, say, read } = await begin(async ({ prompt, onActivity }) => {
     if (naming(prompt)) return result("思考过程");
-    onActivity?.({ id: "think-1", name: "Thinking", what: "Inspecting chat pipeline", status: "running", output: "Inspecting chat pipeline\nStep 2" });
+    onActivity?.({ id: "said-1", name: "Thinking", what: "Inspecting chat pipeline", status: "success", output: "Inspecting chat pipeline" });
     onActivity?.({ id: "tool-1", name: "Read", what: "ChatView.tsx", status: "running" });
     await new Promise<void>((done) => {
       release = done;
     });
     onActivity?.({ id: "tool-1", name: "Read", what: "ChatView.tsx", status: "success", output: "ok" });
+    onActivity?.({ id: "said-2", name: "Thinking", what: "Verifying the render", status: "success", output: "Verifying the render" });
+    onActivity?.({ id: "tool-2", name: "Read", what: "ToolLog.tsx", status: "success" });
     return result("检查完毕");
   });
 
@@ -370,7 +373,9 @@ it("streams live thinking/tool activity with replyToId and persists it onto the 
     };
     expect(state.chat.waiting).toBe(true);
     expect(state.liveActivity?.replyToId).toBe(asked.id);
-    expect(state.liveActivity?.tools.some((t) => t.name === "Thinking" && t.what === "Inspecting chat pipeline")).toBe(true);
+    expect(state.liveActivity?.tools.map((t) => [t.name, t.what])).toEqual([
+      ["Thinking", "Inspecting chat pipeline"], ["Read", "ChatView.tsx"],
+    ]);
   });
 
   release();
@@ -379,8 +384,10 @@ it("streams live thinking/tool activity with replyToId and persists it onto the 
     expect(state.chat.waiting).toBe(false);
     const reply = state.messages.find((m) => m.fromType === "agent" && m.replyToId === asked.id);
     expect(reply?.body).toBe("检查完毕");
-    expect(reply?.activity?.some((t) => t.name === "Thinking" && t.status === "success")).toBe(true);
-    expect(reply?.activity?.some((t) => t.name === "Read" && t.status === "success")).toBe(true);
+    expect(reply?.activity?.map((t) => [t.name, t.what, t.status])).toEqual([
+      ["Thinking", "Inspecting chat pipeline", "success"], ["Read", "ChatView.tsx", "success"],
+      ["Thinking", "Verifying the render", "success"], ["Read", "ToolLog.tsx", "success"],
+    ]);
   });
 });
 
@@ -488,6 +495,7 @@ it("lets go of messages it couldn't answer together, so that they can be taken b
 });
 
 it("force-recalls an actively processing chat message, aborts the turn, and clears waiting state", async () => {
+  let started = false;
   let aborted = false;
   const { chat, say, read, me } = await begin(async ({ prompt, signal }) => {
     if (naming(prompt)) return result("收回测试");
@@ -496,12 +504,14 @@ it("force-recalls an actively processing chat message, aborts the turn, and clea
         aborted = true;
         fail(new Error("aborted"));
       });
+      started = true;
     });
     return result("never");
   });
 
   const asked = await say("wrong wording while processing");
   await soon(async () => {
+    expect(started).toBe(true);
     const now = await me();
     expect(now.runningTaskIds).toContain(`chat:${chat.id}`);
   });

@@ -79,7 +79,7 @@ import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
 import { sortAgentsForPicker } from "./cliOrder";
-import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
+import { AgentSpaceProvider, lastSign, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
@@ -3433,6 +3433,7 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
   /** One conversation task row: title, holder, and progress, fixed height so the overlay can show 3–4 items. */
   const row = (x: AgentTaskInfo) => {
     const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
+    const reportedAt = lastSign(x);
     return (
       <li key={x.id} data-chat-task-row={x.id}>
         <button
@@ -3458,7 +3459,9 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
                 {x.progressNote}
               </span>
             )}
-            <Ago at={x.updatedAt} className="ml-auto shrink-0" />
+            <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
+              {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
+            </span>
           </div>
           <TaskProgress task={x} />
         </button>

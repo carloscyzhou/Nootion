@@ -83,6 +83,8 @@ export function undoRemoveChosen(
 const chosen = (f: AgentFile): Chosen => ({ key: f.id, name: f.name, mimeType: f.mimeType, size: f.size, url: f.url, file: f, error: null });
 
 const NONE: Chosen[] = [];
+/** Draft files being read back after a reload: shared, so that a remount doesn't send them twice. */
+const resuming = new Set<string>();
 const [textOf, filesOf] = [(draft: string) => `${draft}:text`, (draft: string) => `${draft}:files`];
 
 /**
@@ -100,7 +102,6 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
   const removedRef = useRef(removed);
   removedRef.current = removed;
   const urls = useRef<string[]>([]);
-  const resumed = useRef(new Set<string>());
   useEffect(() => () => void (draft || urls.current.forEach((u) => URL.revokeObjectURL(u))), [draft]);
 
   /** Sent as soon as it is chosen: nobody waits for it once the message is written. */
@@ -120,27 +121,24 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     );
   };
 
+  // Files still on their way when the page was reloaded start anew.
   useEffect(() => {
     if (!draft) return;
-    let gone = false;
     for (const item of items) {
-      if (item.file || item.source || item.error || resumed.current.has(item.key)) continue;
-      resumed.current.add(item.key);
+      if (item.file || item.source || item.error || resuming.has(item.key)) continue;
+      resuming.add(item.key);
       void loadDraftFile(filesOf(draft), item).then((file) => {
-        if (gone || !file) {
-          resumed.current.delete(item.key);
+        resuming.delete(item.key);
+        if (!file) {
+          setItems((all) => all.map((x) => (x.key === item.key ? { ...x, error: t("error.fileNotFound") } : x)));
           return;
         }
         const url = item.url || URL.createObjectURL(file);
-        if (!item.url) urls.current.push(url);
         const next = { ...item, source: file, url, percent: 0 };
         setItems((all) => all.map((x) => (x.key === item.key ? next : x)));
         start(file, next);
       });
     }
-    return () => {
-      gone = true;
-    };
   }, [draft, items, spaceId]);
   const retry = (key: string) => {
     const item = itemsRef.current.find((x) => x.key === key);

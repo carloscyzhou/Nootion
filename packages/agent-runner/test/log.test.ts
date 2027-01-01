@@ -32,6 +32,17 @@ describe("runner logs", () => {
     expect(cliExitHint("grok", 1, "boom")).toBe("boom");
   });
 
+  it("reports the HTTP status without publishing a gateway error page", () => {
+    const card = formatFailureCard({
+      kind: "codex",
+      detail: 'CLI error: <!DOCTYPE html><html><head><title>502 - Web error</title><style>body{}</style></head>',
+      logFile: "/tmp/runner.log",
+    });
+    expect(card).toContain("HTTP 502");
+    expect(card).not.toMatch(/DOCTYPE|<style>/);
+    expect(card).toContain("](/tmp/runner.log)");
+  });
+
   it("puts the isolated log path on the failure card as a file link", () => {
     const card = formatFailureCard({
       kind: "grok-build",
