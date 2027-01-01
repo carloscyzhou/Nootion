@@ -346,11 +346,11 @@ function ThinkingProseBody({
  * @param task The task whose tools are shown.
  * @param defaultOpen Starts expanded (useful in tests).
  */
-export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: AgentTaskInfo; defaultOpen?: boolean; currentIdx?: number }) {
+export function ToolLog({ task, defaultOpen, currentIdx = -1 }: { task: AgentTaskInfo; defaultOpen?: boolean; currentIdx?: number }) {
   const { spaceId } = useAgentSpace();
   const active = isAtWork(task);
-  const [open, setOpen] = useState(defaultOpen);
-  useEffect(() => setOpen(defaultOpen), [defaultOpen, task.id]);
+  const [open, setOpen] = useState(defaultOpen ?? active);
+  useEffect(() => setOpen(defaultOpen ?? active), [active, defaultOpen, task.id]);
   const query = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
@@ -457,13 +457,19 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
       );
     });
 
-  const latestProgress = active ? [...tools].reverse().find((u) => u.name === "Thinking")?.output : undefined;
+  const latestProgress = !open && active ? [...tools].reverse().find((u) => u.name === "Thinking")?.output : undefined;
+  const latest = !open && !active ? visible.at(-1) : undefined;
   return (
     <div className="space-y-2" data-tool-log>
-      {latestProgress && !open && (
+      {latestProgress && (
         <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={latestProgress} data-task-progress>
           {latestProgress}
         </p>
+      )}
+      {latest && (
+        <div className="space-y-2" data-latest-interactions>
+          {renderBurst([latest])}
+        </div>
       )}
 
       {stepPlan.length > 0 && <StepList steps={stepPlan} />}
@@ -771,7 +777,7 @@ export function ChatProcessLog({
   queuedBehind = false,
   updated,
   heartbeat,
-  defaultOpen = false,
+  defaultOpen,
 }: {
   tools: AgentToolUse[];
   active: boolean;
@@ -789,8 +795,8 @@ export function ChatProcessLog({
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
   const tools = all.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
   // While it works, thinking and tools stay in view one after another; once the reply is out, all of it folds away.
-  const [open, setOpen] = useState(defaultOpen);
-  useEffect(() => setOpen(defaultOpen), [defaultOpen]);
+  const [open, setOpen] = useState(defaultOpen ?? active);
+  useEffect(() => setOpen(defaultOpen ?? active), [active, defaultOpen]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
@@ -846,8 +852,11 @@ export function ChatProcessLog({
   const label = active && !claimed
     ? t(queuedBehind ? "agents.chat.queuedBehind" : "agents.chat.unconfirmed", { duration: totalDur })
     : t(active ? "agents.chat.working" : "agents.chat.worked", { duration: totalDur });
-  const now = active ? ([...tools].reverse().find((u) => toolOutcome(u, active) === "running") ?? tools.at(-1)) : undefined;
-  const progress = active ? [...tools].reverse().find((u) => u.id?.startsWith("said-"))?.output : undefined;
+  const latest = open ? undefined : tools.at(-1);
+  const progress = !open && active
+    ? [...tools].reverse().find((u) => u.name === "Thinking")?.output
+    : latest?.id?.startsWith("said-") ? latest.output : undefined;
+  const now = progress ? undefined : latest;
   const doingLabel = now ? (now.name === "Thinking" ? t("agents.chat.thinking") : now.name) : "";
   const doingDetail = now?.what ?? "";
   const doingTitle = [doingLabel, doingDetail].filter(Boolean).join(" ");
@@ -980,7 +989,7 @@ export function ChatProcessLog({
             {doingDetail && <span className="min-w-0 truncate">{doingDetail}</span>}
           </span>
         )}
-        {!doingLabel && doneCounts.length > 0 && (
+        {doneCounts.length > 0 && (
           <span className="flex min-w-0 items-center gap-2 truncate" title={doneCounts.join(" ")} data-chat-summary-counts>
             {doneCounts.map((part) => (
               <span key={part} className="shrink-0 whitespace-nowrap tabular-nums">

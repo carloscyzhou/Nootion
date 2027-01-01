@@ -514,10 +514,10 @@ export const watchStream = (cwd: string, onActivity: OnActivity) =>
 /** One public progress piece: protocol deltas append, snapshots replace the same segment. */
 type SaidPiece = { id: string; text: string; kind: "delta" | "snapshot" | "grok"; stamped?: boolean };
 
-/** Buffered public progress for the sentence between two tools. */
-type SaidBuf = { id: string; text: string; kind: SaidPiece["kind"] | ""; grokParts: { text: string; stamped: boolean }[] };
+/** Buffered public progress for the sentence between two tools. `published` is how far of a Grok sentence is already shown. */
+type SaidBuf = { id: string; text: string; kind: SaidPiece["kind"] | ""; grokParts: { text: string; stamped: boolean }[]; published: number };
 
-const emptySaid = (): SaidBuf => ({ id: "", text: "", kind: "", grokParts: [] });
+const emptySaid = (): SaidBuf => ({ id: "", text: "", kind: "", grokParts: [], published: 0 });
 
 /**
  * Rebuilds a Grok sentence from `--include-partial-messages`: incremental deltas, then the whole message.
@@ -566,7 +566,7 @@ function textIn(event: Event): SaidPiece | null {
 
 /**
  * Merges one protocol piece into the current public-progress segment.
- * `text_delta` always appends; a snapshot replaces that segment; Grok keeps deltas and drops the trailing whole message.
+ * `text_delta` always appends; a snapshot replaces that segment; Grok keeps every fragment so a trailing whole message can be recognized, and `published` hides the prefix already shown.
  * Tool boundaries clear the buffer so the next sentence is a new entry. Replay of a new watcher keeps the same said ids.
  * @param said Current segment buffer.
  * @param next Newly arrived delta, snapshot, or Grok piece.
@@ -575,10 +575,11 @@ function textIn(event: Event): SaidPiece | null {
 function mergeSaid(said: SaidBuf, next: SaidPiece): SaidBuf {
   if (next.kind === "grok") {
     const grokParts = said.kind === "grok" ? [...said.grokParts, { text: next.text, stamped: next.stamped !== false }] : [{ text: next.text, stamped: next.stamped !== false }];
-    return { id: "", text: grokSaidText(grokParts), kind: "grok", grokParts };
+    const published = said.kind === "grok" ? said.published : 0;
+    return { id: "", text: grokSaidText(grokParts).slice(published), kind: "grok", grokParts, published };
   }
   const sameSegment = Boolean(said.text) && Boolean(next.id) && next.id === said.id && said.kind === next.kind;
-  if (!sameSegment) return { id: next.id, text: next.text, kind: next.kind, grokParts: [] };
+  if (!sameSegment) return { id: next.id, text: next.text, kind: next.kind, grokParts: [], published: 0 };
   if (next.kind === "delta") return { ...said, text: said.text + next.text };
   return { ...said, text: next.text };
 }
@@ -620,7 +621,7 @@ export const watchToolStream = (
         // The sentence before a checklist is complete even when the list is streaming.
         const start = said.text.search(/^[-*] \[[ xX]\] /m);
         if (start > 0 && said.text.slice(0, start).trim()) {
-          const remaining = { ...said, text: said.text.slice(start), grokParts: [] as SaidBuf["grokParts"] };
+          const remaining = { ...said, text: said.text.slice(start), published: said.published + start };
           publishProgress(said.text.slice(0, start).trim());
           said = remaining;
         }

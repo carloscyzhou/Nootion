@@ -5614,7 +5614,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         activity: {
           at: nextProgressIso,
           progressAt: nextProgressIso,
-          heartbeatAt: at.toISOString(),
+          heartbeatAt: now.toISOString(),
           unresponsive: isSubstantive || stopped ? null : (before?.unresponsive ?? null),
           toolCalls,
           filesChanged: input.filesChanged,
@@ -8364,7 +8364,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (why && !agentRow(agent.id)!.revokedAt) reclaim(agent, why, now);
     }
 
-    // Detect active tasks that have gone >= TASK_STALLED_MS without substantive progress (distinct from ordinary heartbeats).
+    // Detect missing task execution reports independently of the runner’s ordinary online heartbeat.
     const activeTasks = db
       .select()
       .from(agentTasks)
@@ -8374,21 +8374,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const assignee = task.assigneeAgentId ? agentRow(task.assigneeAgentId) : undefined;
       if (assignee && (assignee.status === "offline" || quotaOut(quotaOf(assignee)))) continue;
       const lastProgressIso = task.activity?.progressAt ?? task.activity?.at ?? (task.claimedAt ?? task.updatedAt).toISOString();
-      const lastProgressMs = Date.parse(lastProgressIso);
-      const liveBeatMs = task.activity?.heartbeatAt ? Date.parse(task.activity.heartbeatAt) : 0;
-      /** CLI stdout keeps heartbeatAt fresh while the command line is still working. */
-      if (Number.isFinite(liveBeatMs) && nowMs - liveBeatMs < TASK_STALLED_MS) continue;
-      if (!Number.isFinite(lastProgressMs) || nowMs - lastProgressMs < TASK_STALLED_MS) continue;
+      const lastReportMs = Date.parse(task.activity?.heartbeatAt ?? lastProgressIso);
+      if (!Number.isFinite(lastReportMs) || nowMs - lastReportMs < TASK_STALLED_MS) continue;
       if (task.activity?.unresponsive?.lastProgressAt === lastProgressIso) continue;
       const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, task.ownerUserId)).get()?.locale ?? "zh") as Locale;
-      const minutes = Math.max(1, Math.floor((nowMs - lastProgressMs) / 60_000));
+      const minutes = Math.max(1, Math.floor((nowMs - lastReportMs) / 60_000));
       const lastProgress = describeTaskLastProgress(task, locale);
       const actionsText = tIn(locale, "agents.task.unresponsiveActions");
       const unresponsiveInfo: AgentUnresponsiveInfo = {
         since: now.toISOString(),
         lastProgressAt: lastProgressIso,
         lastProgress,
-        heartbeatAt: task.activity?.heartbeatAt ?? assignee?.lastHeartbeatAt?.toISOString() ?? null,
+        heartbeatAt: task.activity?.heartbeatAt ?? null,
         actions: ["steer", "pause", "reassign", "cancel"],
       };
       const updatedTask = db
@@ -8396,7 +8393,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .set({
           activity: {
             at: lastProgressIso,
-            progressAt: lastProgressIso,
+            ...(task.activity ? { progressAt: lastProgressIso } : {}),
             ...(task.activity?.heartbeatAt ? { heartbeatAt: task.activity.heartbeatAt } : {}),
             unresponsive: unresponsiveInfo,
             toolCalls: task.activity?.toolCalls ?? 0,

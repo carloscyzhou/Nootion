@@ -212,7 +212,7 @@ export function RunnerGuide({
       {mode === "login" && (
         <div className="space-y-4">
           <Section title={t("agents.guide.cli")}>
-            <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label={t("agents.guide.cli")}>
+            <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label={t("agents.guide.cli")}>
               {visibleCliKinds.map((k) => {
                 const active = kind === k;
                 return (
@@ -230,7 +230,7 @@ export function RunnerGuide({
                     <span className={`flex shrink-0 ${active ? "" : "opacity-60 grayscale"}`}>
                       <AgentMark kind={k} size={24} />
                     </span>
-                    <span className="min-w-0 truncate">{kindName(k)}</span>
+                    <span className="min-w-0 truncate" title={kindName(k)}>{kindName(k)}</span>
                     {active && <Check size={14} className="ml-auto shrink-0 text-link" />}
                   </button>
                 );

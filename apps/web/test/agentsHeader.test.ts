@@ -6,7 +6,7 @@ const src = path.join(import.meta.dirname, "../src/agents");
 const read = (file: string) => fs.readFileSync(path.join(src, file), "utf8");
 
 describe("project header layout", () => {
-  it("uses the conversation bar height on every project view and puts the tabs on the left", () => {
+  it("uses the conversation bar height and puts the tabs between the project name and settings", () => {
     const page = read("AgentsPage.tsx");
     expect(page).toContain('const HEADER = "flex h-10 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-4"');
     expect(page).not.toContain("HEADER_CHAT");
@@ -14,8 +14,9 @@ describe("project header layout", () => {
     const header = page.slice(page.indexOf("data-agents-detail"));
     const tabsAt = header.indexOf("viewSegments()");
     const titleAt = header.indexOf("{place}</h1>");
-    expect(tabsAt).toBeGreaterThan(-1);
-    expect(titleAt).toBeGreaterThan(tabsAt);
+    expect(titleAt).toBeGreaterThan(-1);
+    expect(tabsAt).toBeGreaterThan(titleAt);
+    expect(header.indexOf("data-edit-project")).toBeGreaterThan(tabsAt);
   });
 
   it("puts tab counts next to the label and leaves the conversation clear", () => {

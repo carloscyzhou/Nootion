@@ -64,6 +64,26 @@ describe("Grok Build stream-json", () => {
     expect(seen.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["哈哈"]);
   });
 
+  it("keeps a streaming Grok checklist intact after the sentence before it is published", () => {
+    const seen: { id?: string; name: string; output?: string; steps?: { title: string }[] }[] = [];
+    const frag = (text: string, timestamp_ms?: number) => ({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+      ...(timestamp_ms != null ? { timestamp_ms } : {}),
+    });
+    const tool = { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" } } } };
+    const fragments = [frag("先看代码。\n", 1), frag("- [ ] 第一步\n", 1), frag("- [ ] 第二步\n", 1), frag("- [ ] 第三步\n", 1)];
+    const check = (events: object[]) => {
+      seen.length = 0;
+      const read = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+      read(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+      expect(seen.filter((a) => a.id === "plan").at(-1)?.steps?.map((s) => s.title)).toEqual(["第一步", "第二步", "第三步"]);
+      expect(seen.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["先看代码。"]);
+    };
+    check([...fragments, tool]);
+    check([...fragments, frag("先看代码。\n- [ ] 第一步\n- [ ] 第二步\n- [ ] 第三步\n"), tool]);
+  });
+
   it("gives each Grok public sentence its own thought id", () => {
     const seen: { id?: string; name: string; output?: string }[] = [];
     const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
