@@ -41,7 +41,7 @@ import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, CopyMarkdownB
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
-import { ChatProcessLog, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
+import { ChatProcessLog, groupProcessSegments, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
 const answer = (id: string, seq: number, replyToId: string) => message(id, seq, { fromType: "agent", replyToId });
@@ -716,15 +716,18 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
-it("lists each tool call as its own thin row and keeps thoughts outside", () => {
+it("folds consecutive tool calls into one thin group and keeps thoughts outside", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });
   const thought: AgentToolUse = { id: "said-x", at, name: "Thinking", what: "Next", output: "Next step", status: "success" };
-  const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [tool("a"), tool("b"), thought, tool("c")], active: true }));
-  expect(html.split("data-chat-process-item=\"run_command\"").length - 1).toBe(3);
-  expect(html).not.toContain("data-chat-tool-group");
+  const tools = [tool("a"), tool("b"), thought, tool("c")];
+  expect(groupProcessSegments(tools).map((seg) => seg.map(({ use }) => use.id))).toEqual([["a", "b"], ["said-x"], ["c"]]);
+  const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
+  expect(html).toContain("data-chat-tool-group");
+  expect(html).toContain("2 calls");
+  expect(html.split("data-chat-process-item=\"run_command\"").length - 1).toBe(1);
   expect(html).toContain("h-7");
-  expect(html.indexOf("run_command")).toBeLessThan(html.indexOf("Next step"));
+  expect(html.indexOf("data-chat-tool-group")).toBeLessThan(html.indexOf("Next step"));
   expect(html.indexOf("Next step")).toBeLessThan(html.lastIndexOf("run_command"));
 });
 

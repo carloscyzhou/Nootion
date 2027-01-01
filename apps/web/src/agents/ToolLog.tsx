@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
 import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
@@ -134,6 +134,55 @@ function StepList({ steps }: { steps: AgentPlanStep[] }) {
   );
 }
 
+/**
+ * Thoughts stand alone. Consecutive tool calls fold into one segment so a burst of reads
+ * does not pile up as a long list.
+ * @param tools Visible process items, already without the plan and private Grok thoughts.
+ * @returns Segments in chronological order; a thinking item is always its own segment.
+ */
+export function groupProcessSegments(tools: AgentToolUse[]): { use: AgentToolUse; i: number }[][] {
+  const segments: { use: AgentToolUse; i: number }[][] = [];
+  tools.forEach((use, i) => {
+    const last = segments.at(-1);
+    if (use.name !== "Thinking" && last && last[0]!.use.name !== "Thinking") last.push({ use, i });
+    else segments.push([{ use, i }]);
+  });
+  return segments;
+}
+
+/**
+ * Renders one process segment: a thought, a single tool, or a folded group of consecutive tools.
+ * @param seg One segment from {@link groupProcessSegments}.
+ * @param expanded Which group keys are open.
+ * @param setExpanded Toggles a group open or closed.
+ * @param renderItem Renders one thought or tool row.
+ * @param active Whether the turn or task is still running.
+ * @param scope Chat process log or task tool log.
+ */
+function renderProcessSegment(
+  seg: { use: AgentToolUse; i: number }[],
+  expanded: Record<string, boolean>,
+  setExpanded: (update: (prev: Record<string, boolean>) => Record<string, boolean>) => void,
+  renderItem: (use: AgentToolUse, i: number) => ReactNode,
+  active: boolean,
+  scope: "chat" | "task",
+) {
+  if (seg.length === 1 || seg[0]!.use.name === "Thinking") return seg.map(({ use, i }) => renderItem(use, i));
+  const key = `g-${seg[0]!.i}`;
+  return (
+    <ToolGroup
+      key={key}
+      scope={scope}
+      items={seg}
+      active={active}
+      open={!!expanded[key]}
+      onToggle={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+    >
+      {seg.map(({ use, i }) => renderItem(use, i))}
+    </ToolGroup>
+  );
+}
+
 function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: boolean; scope: "chat" | "task" }) {
   const prose = (use.output || use.what || "").trim();
   if (!prose) return null;
@@ -220,6 +269,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
 
   const thinkingCount = tools.filter((u) => u.name === "Thinking").length;
   const toolCount = tools.length - thinkingCount;
+  const segments = groupProcessSegments(tools);
   const renderTaskItem = (use: AgentToolUse, i: number) => {
     const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
     if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" />;
@@ -256,7 +306,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
           <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
         ) : (
           <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-2" data-live-tools>
-            {tools.map((use, i) => renderTaskItem(use, i))}
+            {segments.map((seg) => renderProcessSegment(seg, expanded, setExpanded, renderTaskItem, active, "task"))}
           </div>
         )}
 
@@ -605,6 +655,7 @@ export function ChatProcessLog({
           </div>
         );
   };
+  const segments = groupProcessSegments(tools);
   const list = (
     <div
       ref={scrollRef}
@@ -615,7 +666,7 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {tools.map((use, i) => renderItem(use, i))}
+      {segments.map((seg) => renderProcessSegment(seg, expanded, setExpanded, renderItem, active, "chat"))}
     </div>
   );
 
@@ -700,4 +751,52 @@ export function withoutAsides(body: string, activity: AgentToolUse[] | null | un
     break;
   }
   return stripped && rest.trim() ? rest.trimStart() : body;
+}
+
+/**
+ * Consecutive tool calls as one thin row: how many, and which names. Open it for the individual rows.
+ */
+function ToolGroup({
+  items,
+  active,
+  open,
+  onToggle,
+  scope = "chat",
+  children,
+}: {
+  items: { use: AgentToolUse }[];
+  active: boolean;
+  open: boolean;
+  onToggle: () => void;
+  scope?: "chat" | "task";
+  children: ReactNode;
+}) {
+  const outcomes = items.map(({ use }) => toolOutcome(use, active));
+  const running = outcomes.includes("running");
+  const failed = outcomes.some((o) => o === "failed" || o === "timeout");
+  const names = [...new Set(items.map(({ use }) => use.name))].join(", ");
+  return (
+    <div className="min-w-0" data-tool-group="" data-chat-tool-group={scope === "chat" ? "" : undefined}>
+      <button
+        type="button"
+        onClick={onToggle}
+        aria-expanded={open}
+        className="flex h-7 w-full items-center gap-2 px-1 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+      >
+        <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        {running ? (
+          <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+        ) : failed ? (
+          <XCircle size={14} className="shrink-0 text-bad" aria-hidden />
+        ) : (
+          <CheckCircle2 size={14} className="shrink-0 text-good" aria-hidden />
+        )}
+        <span className="shrink-0 whitespace-nowrap tabular-nums text-ink">{t("agents.tools.count", { count: items.length })}</span>
+        <span className="min-w-0 flex-1 truncate font-mono text-dim" title={names}>
+          {names}
+        </span>
+      </button>
+      {open && <div className="min-w-0 pl-3">{children}</div>}
+    </div>
+  );
 }
