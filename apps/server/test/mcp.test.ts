@@ -586,6 +586,106 @@ describe("OAuth", () => {
     expect(seen.worktree ?? null).toBeNull();
     expect(JSON.stringify(seen)).not.toMatch(/ntr_|nta_|api[_-]?key|password/i);
   });
+
+  it("keeps review with the giver after handoff, rejects unauthorized review, and removes relations only for the director", async () => {
+    const client = await connect(await token([personal], false));
+    const { agent_id: director } = (await call(client, "agent_register", { name: "Director", space_id: personal })).json();
+    const workerA = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "WorkerA", kind: "claude-code" })).json() as {
+      token: string;
+      agent: { id: string };
+    };
+    const workerB = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "WorkerB", kind: "codex" })).json() as {
+      token: string;
+      agent: { id: string };
+    };
+    const outsider = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "Outsider", kind: "antigravity" })).json() as {
+      token: string;
+      agent: { id: string };
+    };
+    const mcpA = await connect(workerA.token);
+    const mcpB = await connect(workerB.token);
+    const mcpOut = await connect(outsider.token);
+
+    const task = (
+      await call(client, "task_create", {
+        as_agent: director,
+        title: "Handoff then review",
+        acceptance_criteria: "- done",
+        assignee_agent_id: workerA.agent.id,
+        space_id: personal,
+      })
+    ).json().task;
+    expect((await call(mcpA, "task_claim", { task_id: task.id, space_id: personal })).error).toBe(false);
+    const handed = (await call(mcpA, "task_handoff", {
+      task_id: task.id,
+      to_agent_id: workerB.agent.id,
+      handoff_note: "Parser done; B should finish the export.",
+      space_id: personal,
+    })).json().task;
+    expect(handed.pendingHandoffToAgentId).toBe(workerB.agent.id);
+    expect((await call(mcpOut, "task_handoff", {
+      task_id: task.id,
+      to_agent_id: outsider.agent.id,
+      handoff_note: "steal",
+      space_id: personal,
+    })).error).toBe(true);
+    expect((await call(mcpB, "task_claim", { task_id: task.id, space_id: personal })).json().task.assigneeAgentId).toBe(workerB.agent.id);
+    expect((await call(mcpB, "task_submit", { task_id: task.id, result_summary: "export done", space_id: personal })).error).toBe(false);
+
+    const after = (await call(client, "task_get", { task_id: task.id, space_id: personal })).json().task;
+    expect(after.status).toBe("in_review");
+    expect(after.createdById).toBe(director);
+
+    const stolenA = await call(mcpA, "task_review", { task_id: task.id, verdict: "approve", comment: "mine now", space_id: personal });
+    expect(stolenA.error).toBe(true);
+    expect(stolenA.text).toMatch(/self_review_forbidden|reviewer_required|not_yours/);
+    const stolenB = await call(mcpB, "task_review", { task_id: task.id, verdict: "approve", comment: "I did it", space_id: personal });
+    expect(stolenB.error).toBe(true);
+    expect(stolenB.text).toMatch(/self_review_forbidden|reviewer_required/);
+    const stolenOut = await call(mcpOut, "task_review", { task_id: task.id, verdict: "approve", comment: "ok", space_id: personal });
+    expect(stolenOut.error).toBe(true);
+    expect(stolenOut.text).toMatch(/self_review_forbidden|reviewer_required|not_yours/);
+
+    const approved = await call(client, "task_review", {
+      as_agent: director,
+      task_id: task.id,
+      verdict: "approve",
+      comment: "handoff kept review with the giver",
+      space_id: personal,
+    });
+    expect(approved.error).toBe(false);
+    expect(approved.json().task.status).toBe("done");
+
+    const left = (
+      await call(client, "task_create", { as_agent: director, title: "Left", acceptance_criteria: "- a", space_id: personal })
+    ).json().task;
+    const right = (
+      await call(client, "task_create", { as_agent: director, title: "Right", acceptance_criteria: "- b", space_id: personal })
+    ).json().task;
+    const added = (
+      await call(client, "task_relations", {
+        as_agent: director,
+        task_id: left.id,
+        add_to_task_id: right.id,
+        relation_type: "reference",
+        space_id: personal,
+      })
+    ).json().relation;
+    expect(added.id).toBeTruthy();
+    const denied = await call(mcpA, "task_relations", { task_id: left.id, remove_relation_id: added.id, space_id: personal });
+    expect(denied.error).toBe(true);
+    expect(denied.text).toMatch(/not_yours|Only the agent that gave/);
+    expect((await call(client, "task_relations", { task_id: left.id, space_id: personal })).json().relations.some((r: { id: string }) => r.id === added.id)).toBe(true);
+    const removed = await call(client, "task_relations", {
+      as_agent: director,
+      task_id: left.id,
+      remove_relation_id: added.id,
+      space_id: personal,
+    });
+    expect(removed.error).toBe(false);
+    expect(removed.json()).toMatchObject({ ok: true });
+    expect((await call(client, "task_relations", { task_id: left.id, space_id: personal })).json().relations.some((r: { id: string }) => r.id === added.id)).toBe(false);
+  });
 });
 
 describe("an agent joined through MCP", () => {

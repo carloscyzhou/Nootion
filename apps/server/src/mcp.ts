@@ -1535,7 +1535,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List runner accounts",
       description:
-        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Never includes keys, tokens, passwords, or local paths. Login, workdir, pause, delete, and quota floors stay with the person in Accounts & Quota.",
+        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Never includes keys, tokens, passwords, or local paths. Login, API-key and gateway login, workdir, runner update receipts, pause, delete, and quota floors stay with the person in Accounts & Quota.",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -1699,7 +1699,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Read a conversation's messages",
       description:
-        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
+        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Messages include files and page links; a linked task's result files are on task_get. Chat metadata includes auto-compact mode and thresholds to read; changing them stays with the person. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
       inputSchema: {
         chat_id: id("conversation"),
         limit: z.number().int().min(1).max(100).optional().describe("Maximum messages per page (default 30)."),
@@ -3208,7 +3208,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_review",
     {
       title: "Review submitted task",
-      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. What an agent did itself it reviews only when it also gave the task.",
+      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. What an agent did itself it reviews only when it also gave the task. A handoff moves the work, not the review: the previous or new assignee cannot approve it.",
       inputSchema: {
         task_id: id("task"),
         verdict: z.enum(["approve", "request_changes"]),
@@ -3292,7 +3292,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_handoff",
     {
       title: "Hand off task to another agent",
-      description: "Initiates a structured handoff of a task to another agent (handoff_note is mandatory: what is done, where it is stuck, suggested next steps, branch/files). Completes once the recipient confirms via task_claim.",
+      description: "Initiates a structured handoff of a task to another agent (handoff_note is mandatory: what is done, where it is stuck, suggested next steps, branch/files). Completes once the recipient confirms via task_claim. Review stays with whoever gave the task or the named reviewer.",
       inputSchema: {
         task_id: id("task"),
         to_agent_id: id("recipient agent"),
