@@ -993,12 +993,49 @@ const NO_TUNE = {
 export type ChatTune = typeof NO_TUNE;
 
 /**
+ * Target agent fields used to resolve an empty conversation model the same way the server does.
+ */
+export type ChatTuneAgent = Pick<AgentInfo, "model" | "tuning">;
+
+/**
+ * Reads CLI metadata and the identity model from either a target agent or a bare tuning object.
+ * @param source Target agent, its tuning, or nothing when the conversation has no agent.
+ */
+function chatTuneSource(source?: ChatTuneAgent | Pick<AgentTuning, "models" | "defaults"> | null): {
+  identityModel: string;
+  tuning: Pick<AgentTuning, "models" | "defaults"> | null;
+} {
+  if (!source) return { identityModel: "", tuning: null };
+  if ("models" in source) return { identityModel: "", tuning: source };
+  return { identityModel: source.model ?? "", tuning: source.tuning ?? null };
+}
+
+/**
+ * Resolves the model whose window the server would use: explicit chat model, else the target agent's identity model, else the CLI default.
+ * @param chatModel Model stored on the conversation; empty means "use the agent's default".
+ * @param identityModel Target agent's configured model.
+ * @param tuning Target agent's CLI metadata, including `defaults.model`.
+ */
+export function chatEffectiveModel(
+  chatModel: string | null | undefined,
+  identityModel?: string | null,
+  tuning?: Pick<AgentTuning, "defaults"> | null,
+): string {
+  return chatModel?.trim() || identityModel?.trim() || tuning?.defaults?.model?.trim() || "";
+}
+
+/**
  * Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind.
  * @param chat Cached conversation being patched.
  * @param part Fields the composer is changing.
- * @param tuning Current target agent model metadata; used so a model switch prefers CLI `contextWindow` over the static table.
+ * @param agent Current target agent, or its tuning; an empty model falls back to the agent's identity/default model before resolving the window.
  */
-export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>, tuning?: Pick<AgentTuning, "models"> | null): AgentChatInfo {
+export function applyChatTune(
+  chat: AgentChatInfo,
+  part: Partial<ChatTune>,
+  agent?: ChatTuneAgent | Pick<AgentTuning, "models" | "defaults"> | null,
+): AgentChatInfo {
+  const { identityModel, tuning } = chatTuneSource(agent);
   const currentMode = normalizeChatBackupMode(chat);
   const nextMode: ChatBackupMode =
     part.backupMode === "auto"
@@ -1026,7 +1063,8 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>, tuni
   const modelChanged =
     (part.model !== undefined && part.model !== chat.model) ||
     (part.agentId !== undefined && part.agentId !== (chat.agentId ?? ""));
-  const nextLimit = modelChanged ? modelContextLimit(part.model !== undefined ? part.model : chat.model, tuning) : (chat.contextLimit ?? null);
+  const nextModel = part.model !== undefined ? part.model : chat.model;
+  const nextLimit = modelChanged ? modelContextLimit(chatEffectiveModel(nextModel, identityModel, tuning), tuning) : (chat.contextLimit ?? null);
   const nextTokens = modelChanged ? null : (chat.contextTokens ?? null);
   const nextAutoCompact =
     (compactChanged || modelChanged) && chat.autoCompact
@@ -1244,7 +1282,7 @@ function Conversation({
       const prevList = qc.getQueryData<AgentChatInfo[]>(listKey);
       const tuneLimit = (row: AgentChatInfo) => {
         const targetId = part.agentId !== undefined ? part.agentId : row.agentId;
-        return applyChatTune(row, part, allAgents.find((a) => a.id === targetId)?.tuning);
+        return applyChatTune(row, part, allAgents.find((a) => a.id === targetId));
       };
       qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: tuneLimit(now.chat) } : now));
       qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? tuneLimit(c) : c)));
@@ -1456,7 +1494,7 @@ function Conversation({
     wasWaiting.current = waiting;
   }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
-  const previewModel = chatModel || agent?.model || agent?.tuning?.defaults?.model;
+  const previewModel = chatEffectiveModel(chatModel, agent?.model, agent?.tuning);
   const catalogLimit = agent ? modelContextLimit(previewModel, agent.tuning) : null;
   const storedLimitMatches = !activeChat?.model || !chatModel || activeChat.model === chatModel || activeChat.model === set.model;
   const previewContextLimit = chatPreviewContextLimit(activeChat?.contextLimit, storedLimitMatches, activeChat?.contextTokens, catalogLimit, modelContextLimit(previewModel));

@@ -1079,6 +1079,53 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(chatPreviewContextLimit(258_400, false, null, 200_000, 128_000)).toBe(200_000);
   });
 
+  it("recalculates auto-compact from the target agent's default model when the picker sends an empty model", () => {
+    const tunedChat: AgentChatInfo = {
+      id: "c-default",
+      spaceId: "s1",
+      projectId: null,
+      title: "GPT-6",
+      agentId: "a1",
+      model: "gpt-6.3-astra",
+      effort: "",
+      summary: "",
+      summarizedSeq: 0,
+      waiting: false,
+      contextTokens: 160_000,
+      contextLimit: 258_400,
+      autoCompactMode: "auto",
+      autoCompactThreshold: null,
+      autoCompactUnit: "chars",
+      autoCompact: evaluateChatAutoCompact({ mode: "auto", chars: 25_400, messageCount: 10, contextTokens: 160_000, contextLimit: 258_400 }),
+      createdAt: "2026-12-31T00:00:00.000Z",
+      updatedAt: "2026-12-31T00:00:00.000Z",
+    };
+    expect(tunedChat.autoCompact?.nearThreshold).toBe(true);
+    const target = {
+      model: "gpt-6.2-sol",
+      tuning: {
+        model: true,
+        models: [{ id: "gpt-6.2-sol", contextWindow: 475_000 }],
+        efforts: ["low"],
+        defaults: { model: "gpt-6.3-astra" },
+      },
+    };
+    const switched = applyChatTune(tunedChat, { agentId: "a2", model: "", effort: "" }, target);
+    expect(switched).toMatchObject({ agentId: "a2", model: "", contextTokens: null, contextLimit: 475_000 });
+    expect(switched.autoCompact).toMatchObject({ unit: "chars", basis: "model_chars", threshold: 356_250, nearThreshold: false });
+    const catalogLimit = 475_000;
+    expect(chatPreviewContextLimit(switched.contextLimit, true, switched.contextTokens, catalogLimit, 475_000)).toBe(475_000);
+    const defaultsOnly = applyChatTune(tunedChat, { agentId: "a2", model: "", effort: "" }, {
+      model: "",
+      tuning: { ...target.tuning, defaults: { model: "gpt-6.2-sol" } },
+    });
+    expect(defaultsOnly).toMatchObject({ contextTokens: null, contextLimit: 475_000 });
+    expect(defaultsOnly.autoCompact).toMatchObject({ basis: "model_chars", threshold: 356_250, nearThreshold: false });
+    const unknownDefault = applyChatTune(tunedChat, { agentId: "a3", model: "", effort: "" }, { model: "", tuning: { model: true, models: [], efforts: [] } });
+    expect(unknownDefault.contextLimit).toBeNull();
+    expect(unknownDefault.autoCompact).toMatchObject({ basis: "fallback_chars", threshold: 24_000, nearThreshold: true });
+  });
+
   it("trims chat slash commands to /compact, /plan, /new by default and adds /review, /test only for repo-bound projects", () => {
     const noop = () => {};
     const names = (hasChat: boolean, hasRepoWorkspace: boolean) =>
