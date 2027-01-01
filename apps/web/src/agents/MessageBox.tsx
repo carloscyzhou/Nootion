@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { ArrowUp, CircleAlert, X } from "lucide-react";
 import { t } from "@nootion/shared";
 import { useShown } from "../lib/shown";
-import { AttachButton, ChosenFiles, RemovedFileBar, type Files } from "./Files";
+import { AttachButton, ChosenFiles, type Files } from "./Files";
 import type { useMentions } from "./Mentions";
 
 /** Always this tall, however much is written: it scrolls inside. */
@@ -93,7 +93,6 @@ export function MessageBox({
         className={`@container relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-1 ring-accent" : "border-line focus-within:border-dim/50"}`}
       >
         {mentions.list}
-        <RemovedFileBar files={files} />
         <div>
           {head}
           <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />

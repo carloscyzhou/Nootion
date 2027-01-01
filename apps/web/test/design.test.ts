@@ -30,4 +30,28 @@ describe("DESIGN.md", () => {
     for (const [name, seconds] of Object.entries(DURATION)) expect(css).toContain(`--nt-dur-${name}: ${Math.round(seconds * 1000)}ms;`);
     expect(css).toContain(`--nt-ease-out: cubic-bezier(${EASE_OUT.join(", ")});`);
   });
+
+  it("keeps remaining task-list status columns reserved, and no longer lists estimated quota tasks", () => {
+    const quota = read("agents/QuotaView.tsx");
+    expect(quota).not.toContain("data-quota-tasks");
+    expect(quota).not.toContain("agents.quota.panel.overBudget");
+    expect(quota).not.toContain("agents.quota.panel.estimated");
+    expect(quota).toContain('data-left-cell');
+    expect(quota).toContain("w-40 shrink-0");
+    expect(quota).toContain('data-today-cell');
+    expect(quota).toContain("w-56 shrink-0");
+
+    const chat = read("agents/ChatView.tsx");
+    expect(chat).toContain('data-chat-task-row');
+    expect(chat).toContain("min-w-0 flex-1 truncate");
+    expect(chat).toContain("TASK_STATUS_COL");
+    expect(chat.match(/TASK_STATUS_COL/g)?.length).toBeGreaterThanOrEqual(2);
+
+    const rail = read("agents/AgentsPage.tsx");
+    expect(rail).toContain('data-chat-task');
+    expect(rail).toContain("TASK_STATUS_COL");
+
+    const parts = read("agents/parts.tsx");
+    expect(parts).toContain('export const TASK_STATUS_COL = "w-24 shrink-0 truncate text-right"');
+  });
 });

@@ -4103,6 +4103,7 @@ export const zh: Catalogue = {
   "agents.chat.queue.promote": "改为立即发送",
   "agents.chat.queue.remove": "从队列撤回",
   "agents.chat.queue.edit": "拉回编辑",
+  "agents.chat.queue.alreadyProcessing": "消息已开始处理，无法收回",
   "agents.files.uploading": "正在上传 {done}/{total}，完成后可发送",
   "agents.files.uploadFailed": "{count} 个上传失败，重试或移除后再发送",
   "agents.files.uploaded": "已上传 {count} 个",

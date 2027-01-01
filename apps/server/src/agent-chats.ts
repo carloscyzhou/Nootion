@@ -2565,7 +2565,14 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       const queued = chatTurnOf(all, live?.replyToId).queued.filter((m) => m.fromType === "human");
       const idx = queued.findIndex((m) => m.id === input.messageId);
-      if (idx < 0) throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
+      if (idx < 0) {
+        const turn = chatTurnOf(all, live?.replyToId);
+        const inActiveTurn = unanswered(all).some((m) => m.id === input.messageId && m.fromType === "human") && !turn.queued.some((m) => m.id === input.messageId);
+        if (inActiveTurn) {
+          throw new HttpError(409, "already_processing", "This message has started processing and cannot be recalled.");
+        }
+        throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
+      }
       const target = queued[idx]!;
       if (input.action === "remove") {
         db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();

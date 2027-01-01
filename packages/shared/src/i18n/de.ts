@@ -4195,6 +4195,7 @@ export const de: Catalogue = {
   "agents.chat.queue.promote": "Sofort senden",
   "agents.chat.queue.remove": "Aus Warteschlange entfernen",
   "agents.chat.queue.edit": "Zum Bearbeiten zurückholen",
+  "agents.chat.queue.alreadyProcessing": "Die Nachricht wird bereits verarbeitet und kann nicht zurückgenommen werden",
   "agents.files.uploading": "Upload {done}/{total}, danach kann gesendet werden",
   "agents.files.uploadFailed": "{count} fehlgeschlagen: vor dem Senden wiederholen oder entfernen",
   "agents.files.uploaded": "Hochgeladen: {count}",
