@@ -85,14 +85,14 @@ const UPLOADED = /^\/api\/attachments\/[\w-]+$/;
 /** An internal Nootion page link inserted via `@` mention. */
 const NOOTION_PAGE = /^\/page\/([\w-]+)\/?(?:[?#].*)?$/;
 
-function PageLinkChip({ href, pageId, label }: { href: string; pageId: string; label: string }) {
+export function PageLinkChip({ href, pageId, label, rowClass }: { href: string; pageId: string; label: string; rowClass?: string }) {
   const inRouter = useInRouterContext();
-  const cls =
+  const cls = rowClass ??
     "inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 text-xs font-medium text-link underline-offset-2 hover:underline focus-visible:ring-2 focus-visible:ring-accent focus-visible:outline-none";
   const content = (
     <>
-      <FileText size={12} className="shrink-0 self-center text-dim" aria-hidden />
-      <span>{label}</span>
+      <FileText size={rowClass ? 16 : 12} className="shrink-0 self-center text-dim" aria-hidden />
+      <span className={rowClass ? "min-w-0 truncate" : undefined} title={label}>{label}</span>
     </>
   );
   return inRouter ? (

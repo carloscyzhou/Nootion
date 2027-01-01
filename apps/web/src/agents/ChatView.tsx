@@ -1,3 +1,4 @@
+import { ChatOutputs, chatOutputs } from "./ChatOutputs";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -1554,7 +1555,8 @@ function Conversation({
     () => ({ ...(olderPages?.talks ?? {}), ...(read.data?.talks ?? {}) }),
     [olderPages?.talks, read.data?.talks],
   );
-  const convTasks = chatTaskList(mergedTasks, liveTasks, read.data?.allTasks);
+  const convTasks = useMemo(() => chatTaskList(mergedTasks, liveTasks, read.data?.allTasks), [mergedTasks, liveTasks, read.data?.allTasks]);
+  const [olderFailed, setOlderFailed] = useState(false);
   const loadingOlderRef = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pendingAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
@@ -1862,6 +1864,7 @@ function Conversation({
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
     loadingOlderRef.current = true;
+    setOlderFailed(false);
     setLoadingOlder(true);
     try {
       const res = await api<Read>(spacePath(spaceId, `/chats/${chat.id}?limit=30&beforeSeq=${nextBeforeSeq}`));
@@ -1879,12 +1882,15 @@ function Conversation({
       }));
       if (res.messages.length > 0) setPrependVersion((v) => v + 1);
     } catch {
+      setOlderFailed(true);
       pendingAnchorRef.current = null;
     } finally {
       loadingOlderRef.current = false;
       setLoadingOlder(false);
     }
   }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
+  const outputs = useMemo(() => chatOutputs(rawServerMessages, convTasks), [rawServerMessages, convTasks]);
+  const outputPanel = chat && <ChatOutputs key={chat.id} chatId={chat.id} items={outputs} more={hasMoreOlder} loading={loadingOlder} failed={olderFailed} load={loadOlder} />;
 
   useEffect(() => {
     const el = scroller.current;
@@ -2149,12 +2155,17 @@ function Conversation({
         )}
         {showTasksMobile && (
           <div className="min-h-0 flex-1 @5xl:hidden">
-            <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
+            <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
           </div>
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
-          {chat && !memory && !showTasksDesktop && <ChatTasksOverlay tasks={convTasks} />}
+          {chat && !memory && !showTasksDesktop && (
+            <div className="absolute top-3 right-4 z-20 flex max-h-[calc(100%-1.5rem)] w-72 flex-col gap-2 @max-5xl:hidden">
+              <ChatTasksOverlay tasks={convTasks} />
+              {outputPanel}
+            </div>
+          )}
           <div
             ref={scroller}
             data-chat-scroller=""
@@ -2473,7 +2484,7 @@ function Conversation({
       )}
       {showTasksDesktop && (
         <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-card @max-5xl:hidden" data-chat-tasks-panel="">
-          <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
+          <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
         </aside>
       )}
       {canEdit && (annotating || selection) && (
@@ -3521,7 +3532,7 @@ export function ChatTasksOverlay({ tasks }: { tasks: AgentTaskInfo[] }) {
   const visible = showDone ? tasks : pending;
   return (
     <div
-      className="absolute top-3 right-4 z-20 flex max-h-[min(24rem,calc(100%-1.5rem))] w-72 flex-col overflow-hidden rounded-xl border border-line bg-card @max-5xl:hidden"
+      className="flex max-h-96 min-h-10 flex-col overflow-hidden rounded-xl border border-line bg-card"
       data-chat-tasks-overlay=""
     >
       <div className="flex items-center gap-2 border-b border-line px-3 py-2 text-xs">
@@ -3571,7 +3582,7 @@ export function ChatTasksOverlay({ tasks }: { tasks: AgentTaskInfo[] }) {
 }
 
 /** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
-function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: () => void }) {
+function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode; tasks: AgentTaskInfo[]; onClose: () => void }) {
   const { openTask, allAgents } = useAgentSpace();
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -3625,6 +3636,7 @@ function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: (
           </ul>
         )}
       </div>
+      {outputs}
     </div>
   );
 }

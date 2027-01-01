@@ -1,0 +1,82 @@
+import { useState } from "react";
+import { ChevronRight, Files, Paperclip } from "lucide-react";
+import { t, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
+import { LazyScroll } from "./LazyScroll";
+import { PageLinkChip } from "./RichText";
+
+type Output = { href: string; label: string; pageId?: string };
+
+export function chatOutputs(
+  messages: readonly Pick<AgentMessageInfo, "fromType" | "kind" | "body" | "files">[],
+  tasks: readonly Pick<AgentTaskInfo, "resultFiles" | "resultSummary">[],
+) {
+  const items = new Map<string, Output>();
+  function add(url: string, label: string) {
+    const href = typeof window !== "undefined" && url.startsWith(window.location.origin + "/") ? url.slice(window.location.origin.length) : url;
+    const pageId = /^\/page\/([\w-]+)\/?(?:[?#].*)?$/.exec(href)?.[1];
+    if (!pageId && !/^\/api\/attachments\/[\w-]+$/.test(href)) return;
+    if (pageId === "." || pageId === "..") return;
+    const key = pageId ? "/page/" + pageId : href;
+    if (!items.has(key)) items.set(key, { href, label: label || key.split("/").pop()!, pageId });
+  }
+  function collect(body: string, files: AgentMessageInfo["files"]) {
+    for (const file of files) add(file.url, file.name);
+    let fenced = false;
+    for (const line of body.split("\n")) {
+      if (/^\s*```/.test(line)) {
+        fenced = !fenced;
+        continue;
+      }
+      if (fenced) continue;
+      const prose = line.replace(/`[^`]*`/g, "");
+      for (const match of prose.matchAll(/\[([^\]]*)\]\(([^)]+)\)/g)) {
+        add(match[2]!.trim().replace(/\s+"[^"]*"$/, "").replace(/^<(.*)>$/, "$1"), match[1]!);
+      }
+    }
+  }
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i]!;
+    if (m.fromType === "agent" && m.kind !== "status_update") collect(m.body, m.files);
+  }
+  for (const task of tasks) collect(task.resultSummary ?? "", task.resultFiles ?? []);
+  return [...items.values()];
+}
+
+const row = "flex h-9 min-w-0 items-center gap-2 rounded-lg px-2 text-xs text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent";
+
+export function ChatOutputs({ chatId, items, more, loading, failed, load }: {
+  chatId: string;
+  items: Output[];
+  more: boolean;
+  loading: boolean;
+  failed: boolean;
+  load: () => void;
+}) {
+  const [expanded, setExpanded] = useState<boolean>();
+  if (!items.length && !more) return null;
+  const open = expanded ?? items.length > 0;
+  return (
+    <section className="flex min-h-10 min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-card" data-chat-outputs="">
+      <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)}
+        className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs font-medium outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent">
+        <Files size={16} className="shrink-0 text-dim" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-left">{t("agents.chat.outputs")}</span>
+        {items.length > 0 && <span className="shrink-0 text-dim tabular-nums">{items.length}</span>}
+        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} aria-hidden />
+      </button>
+      {open && <LazyScroll name={`outputs:${chatId}`} total={items.length} className="max-h-48 min-h-0 border-t border-line p-1">
+        {(shown) => <>
+          {items.slice(0, shown).map(({ href, label, pageId }) => pageId
+            ? <PageLinkChip key={href} href={href} pageId={pageId} label={label} rowClass={row} />
+            : <a key={href} href={href} title={label} target="_blank" rel="noopener noreferrer" className={row}>
+                <Paperclip size={16} className="shrink-0 text-dim" aria-hidden />
+                <span className="min-w-0 truncate">{label}</span>
+              </a>)}
+          {more && shown >= items.length && <button type="button" disabled={loading} onClick={load} className={`${row} w-full justify-center text-dim`}>
+            {loading ? t("common.loading") : failed ? t("agents.chat.outputsRetry") : t("agents.chat.outputsOlder")}
+          </button>}
+        </>}
+      </LazyScroll>}
+    </section>
+  );
+}
