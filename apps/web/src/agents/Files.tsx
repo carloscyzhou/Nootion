@@ -278,41 +278,6 @@ export function AttachButton({ files, label, className = "" }: { files: Files; l
   );
 }
 
-/** Floating hint above the composer after removing an attachment, with one-click undo (zero layout shift). */
-export function RemovedFileBar({ files, className = "" }: { files: Pick<Files, "lastRemoved" | "undoRemove" | "dismissUndo">; className?: string }) {
-  if (!files.lastRemoved) return null;
-  return (
-    <div
-      role="status"
-      className={`absolute right-0 bottom-full left-0 z-10 mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl bg-card px-3 text-xs text-dim ring-1 ring-line ${className}`}
-      data-files-undo-bar=""
-    >
-      <span className="min-w-0 truncate" title={files.lastRemoved.name}>
-        {t("agents.files.removed", { name: files.lastRemoved.name })}
-      </span>
-      <span className="flex shrink-0 items-center gap-1">
-        <button
-          type="button"
-          onClick={() => files.undoRemove()}
-          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-medium whitespace-nowrap text-link transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-          data-files-undo=""
-        >
-          <RotateCcw size={12} aria-hidden />
-          {t("agents.files.undo")}
-        </button>
-        <button
-          type="button"
-          onClick={() => files.dismissUndo()}
-          aria-label={t("common.close")}
-          className="flex size-5 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-        >
-          <X size={12} />
-        </button>
-      </span>
-    </div>
-  );
-}
-
 /** Whether all of them are there: nothing is sent before. Always one line, so that nothing moves when they are. */
 function UploadState({ files }: { files: Files }) {
   const total = files.items.length;

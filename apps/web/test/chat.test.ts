@@ -868,7 +868,7 @@ it("says a waiting chat is queued when the agent is busy elsewhere", () => {
   expect(html).not.toContain("Awaiting confirmation");
 });
 
-it("keeps the pending queue short, without reorder, and says the waiting messages go together", () => {
+it("keeps the pending queue short, with reorder, and says the waiting messages go together", () => {
   const items = [
     message("q1", 2, { body: "first waiting", files: [] }),
     message("q2", 3, { body: "second waiting", files: [] }),
@@ -886,8 +886,8 @@ it("keeps the pending queue short, without reorder, and says the waiting message
   expect(html).toContain("data-chat-queue-together");
   expect(html).toContain("Sent together after this turn");
   expect(html).toContain("max-h-16");
-  expect(html).not.toContain("data-queue-up");
-  expect(html).not.toContain("data-queue-down");
+  expect(html).toContain("data-queue-up");
+  expect(html).toContain("data-queue-down");
   expect(html).toContain("data-queue-promote");
   expect(html).toContain("first waiting");
   const quoted = renderToStaticMarkup(

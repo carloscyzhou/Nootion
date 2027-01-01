@@ -5,7 +5,9 @@ import {
   ArrowDown,
   ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
   CornerDownRight,
   FileDiff,
@@ -1359,6 +1361,18 @@ function Conversation({
           messages: now.messages.map((m) => (m.id === body.messageId ? { ...m, interrupt: true, interruptAfterSeq: turn.now?.seq ?? null } : m)),
         };
       }
+      if (body.action === "reorder") {
+        const queued = turnOf(now.messages, now.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
+        const idx = queued.findIndex((m) => m.id === body.messageId);
+        const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
+        const target = queued[idx];
+        const other = queued[swapIdx];
+        if (!target || !other) return now;
+        return {
+          ...now,
+          messages: now.messages.map((m) => (m.id === target.id ? { ...m, seq: other.seq } : m.id === other.id ? { ...m, seq: target.seq } : m)),
+        };
+      }
       return now;
     });
     queueAct.mutate(
@@ -2630,7 +2644,7 @@ function Summary({ text }: { text: string }) {
   );
 }
 
-/** Visible pending message queue above the composer: take back to edit, withdraw, or promote to immediate send. */
+/** Visible pending message queue above the composer: take back to edit, reorder, withdraw, or promote to immediate send. */
 export function PendingQueueBar({
   items,
   busy,
@@ -2662,6 +2676,24 @@ export function PendingQueueBar({
               {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
+              <IconButton
+                label={t("agents.chat.queue.up")}
+                disabled={busy || idx === 0}
+                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-up={m.id}
+              >
+                <ChevronUp size={13} />
+              </IconButton>
+              <IconButton
+                label={t("agents.chat.queue.down")}
+                disabled={busy || idx === items.length - 1}
+                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-down={m.id}
+              >
+                <ChevronDown size={13} />
+              </IconButton>
               <IconButton
                 label={t("agents.chat.queue.edit")}
                 disabled={busy || m.files.length > room}
