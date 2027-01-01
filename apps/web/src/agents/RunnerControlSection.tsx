@@ -65,12 +65,13 @@ import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { mostTelling } from "./AgentView";
 import type { AgentInSpaces } from "./data";
+import { canChooseEffort, canChooseModel } from "./ModelPicker";
 import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaModelLayer, quotaText, Segments } from "./parts";
 import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
-import { cliOrderIndex, hasSavedCliOrder, readCliOrder, reorderDisplayedCliKinds, rowQuotaLeft, shiftDisplayedCliKind, writeCliOrder } from "./cliOrder";
+import { visibleCli, cliOrderIndex, hasSavedCliOrder, readCliOrder, reorderDisplayedCliKinds, rowQuotaLeft, shiftDisplayedCliKind, writeCliOrder } from "./cliOrder";
 
 export type QuotaHealth = "ok" | "low" | "out" | "offline";
 
@@ -205,10 +206,12 @@ export function groupAccountsByRunnerAndCli(
 
   for (const row of allRows) {
     const conversation = row.shown?.scope === "conversation";
-    const hasAccount = Boolean(row.account || row.shown?.plan?.account?.fingerprint || row.shown?.sharedAccount?.fingerprint);
     if (conversation) continue;
-    // Global agents without a CLI account are dropped once they are gone. A live login still waiting for its fingerprint stays.
-    if (!hasAccount && row.shown?.scope === "global" && (row.shown.revokedAt || row.shown.archived || row.shown.status === "offline")) continue;
+    // Archived or revoked global CLIs stay findable, including those without an account record.
+    if (row.shown?.scope === "global" && (row.shown.archived || row.shown.revokedAt)) {
+      removed.push(row);
+      continue;
+    }
     kept.push(row);
     let targetRunnerId: string | null = null;
     if (row.runnerId && runnerIds.has(row.runnerId)) {
@@ -526,7 +529,7 @@ export function RunnerControlSection({
       )}
       {runners.map((runner) => {
         const online = runner.status === "online";
-        const tools = normalizedTools(runner);
+        const tools = normalizedTools(runner).filter((tool) => visibleCli(tool.kind));
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
         const activeCmd = visibleRunnerCommand(runnerCmds, online ? runner.lastSeenAt : null);
         const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
@@ -537,10 +540,11 @@ export function RunnerControlSection({
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
-        const workdirSummary = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot || t("agents.runner.workdirMissing");
+        const workdirPath = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot || "";
+        const workdirSummary = workdirPath || t("agents.runner.workdirMissing");
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
-        const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
+        const extraKinds = [...cliAccountsMap.keys()].filter((k) => visibleCli(k) && !(AGENT_CLI_KINDS as readonly string[]).includes(k));
         const byVendor = (a: RunnerCliToolInfo, b: RunnerCliToolInfo) => cliOrderIndex(a.kind, cliOrder) - cliOrderIndex(b.kind, cliOrder);
         const connectedTools = tools.filter((tool) => (cliAccountsMap.get(tool.kind) ?? []).some((row) => !row.account?.deletedAt)).sort(byVendor);
         const idleTools = tools.filter((tool) => !connectedTools.includes(tool)).sort(byVendor);
@@ -648,16 +652,18 @@ export function RunnerControlSection({
               <span className="min-w-0 flex-1 truncate text-xs text-dim" title={workdirSummary} data-workdir-summary={runner.id}>
                 {workdirSummary}
               </span>
-              {workdirSummary && (
-                <IconButton
-                  label={t("common.copy")}
-                  onClick={() => void navigator.clipboard.writeText(workdirSummary)}
-                  className="size-8"
-                  data-workdir-copy={runner.id}
-                >
-                  <Copy size={15} />
-                </IconButton>
-              )}
+              <IconButton
+                label={t("common.copy")}
+                disabled={!workdirPath}
+                onClick={() => {
+                  if (!workdirPath) return;
+                  void navigator.clipboard.writeText(workdirPath);
+                }}
+                className="size-8 disabled:opacity-50"
+                data-workdir-copy={runner.id}
+              >
+                <Copy size={15} />
+              </IconButton>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
                   size="sm"
@@ -919,7 +925,11 @@ export function RunnerControlSection({
                             }
                             onEditThreshold={() => onEditThreshold(row)}
                             onRename={row.shown ? (name) => onRenameAccount(row, name) : undefined}
-                            onEditCli={row.shown && onEditCli ? () => onEditCli(row) : undefined}
+                            onEditCli={
+                              row.shown && onEditCli && (canChooseModel(row.shown) || canChooseEffort(row.shown))
+                                ? () => onEditCli(row)
+                                : undefined
+                            }
                           />
                         ))}
                       </ul>

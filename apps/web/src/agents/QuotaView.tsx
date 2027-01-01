@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { ChevronRight, MessageSquare, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import {
   dateTimeFormat,
   isApiKeyAccountLabel,
@@ -21,6 +21,7 @@ import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Empty } from "../ui/empty";
 import { Progress } from "../ui/progress";
 import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
 import {
@@ -53,6 +54,7 @@ import {
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
 import { McpAccessRow } from "./ConnectAgents";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
+import { visibleCli } from "./cliOrder";
 
 export const healthOf = healthOfAgent;
 
@@ -109,11 +111,13 @@ export function QuotaView({
   team,
   spaces,
   onOpenAgent,
+  onOpenChat,
 }: {
   team: AgentInSpaces[];
   tasks?: AgentTaskInfo[];
   spaces: AgentSpace[];
   onOpenAgent: (identityId: string) => void;
+  onOpenChat?: () => void;
   /** Kept optional for caller compatibility; Runner binding is handled directly here. */
   onConnect?: (() => void) | null;
 }) {
@@ -128,7 +132,8 @@ export function QuotaView({
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
   const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
-  const [editingCli, setEditingCli] = useState<AgentInfo | null>(null);
+  const [editingCliId, setEditingCliId] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
 
   const runnersQuery = usePersonalRunners();
   const personalRunners = runnersQuery.data?.runners ?? [];
@@ -139,7 +144,8 @@ export function QuotaView({
     queryFn: () => api<{ accounts: RunnerAccountInfo[] }>(spacePath(spaceId!, "/runner-accounts")),
     enabled: !!spaceId,
   });
-  const accounts = accountsQuery.data?.accounts ?? [];
+  /** Hidden CLI kinds stay in storage; this page only lists the four visible CLIs. */
+  const accounts = (accountsQuery.data?.accounts ?? []).filter((account) => visibleCli(account.kind));
 
   const invalidateAccounts = () => {
     void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
@@ -203,13 +209,34 @@ export function QuotaView({
     },
   });
 
+  const visibleTeam = team.filter((entry) => visibleCli(entry.agent.kind));
+  const grouped = groupAccountsByRunnerAndCli(personalRunners, visibleTeam, accounts);
+  const rows = grouped.allRows;
+  const editingCli =
+    (editingCliId &&
+      (team.find((entry) => entry.id === editingCliId || entry.agent.identityId === editingCliId)?.agent ??
+        rows.find((row) => row.shown && (row.shown.identityId === editingCliId || row.shown.id === editingCliId))?.shown ??
+        grouped.removed.find((row) => row.shown && (row.shown.identityId === editingCliId || row.shown.id === editingCliId))?.shown)) ||
+    null;
+
+  /** Saves the CLI model or effort and keeps the dialog on the live agent record. */
+  const saveCli = useMutation({
+    mutationFn: (change: { model?: string; effort?: string }) => {
+      if (!editingCli) throw new Error("No CLI to update.");
+      return api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+    },
+  });
+
   /** Saves a new agent name and keeps the editor open when the server refuses it. */
   const saveRename = (row: UnifiedAccountRow, name: string) => renameAccount.mutateAsync({ row, name });
 
-  const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
-  const rows = grouped.allRows;
   /** Removed CLI records that once showed a signed-in account. Conversation agents stay off this list. */
   const disconnected = accounts.filter((account) => account.deletedAt && Boolean(account.maskedHandle || account.plan?.account?.label));
+  const chatAgents = team.filter((a) => a.agent.scope === "conversation" && visibleCli(a.agent.kind));
+  const archivedCli = grouped.removed;
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
   // Only what is online, not paused, not limited, and not held by its own threshold counts as available.
@@ -273,7 +300,10 @@ export function QuotaView({
             }}
             onRenameAccount={(row, name) => saveRename(row, name)}
             onEditCli={(row) => {
-              if (row.shown) setEditingCli(row.shown);
+              if (!row.shown) return;
+              if (!canChooseModel(row.shown) && !canChooseEffort(row.shown)) return;
+              saveCli.reset();
+              setEditingCliId(row.shown.identityId);
             }}
           />
         </Section>
@@ -299,10 +329,9 @@ export function QuotaView({
         </div>
 
         <Section title={t("agents.quota.chatAgents")}>
-          <ul className={`${cardClass} min-h-14 divide-y divide-line overflow-hidden`} data-chat-agents>
-            {team
-              .filter((a) => a.agent.scope === "conversation")
-              .map((a) => (
+          {chatAgents.length ? (
+            <ul className={`${cardClass} min-h-14 divide-y divide-line overflow-hidden`} data-chat-agents>
+              {chatAgents.map((a) => (
                 <li key={a.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-chat-agent={a.id}>
                   <AgentMark kind={a.agent.kind} size={24} agent={a.agent} />
                   <button
@@ -328,7 +357,22 @@ export function QuotaView({
                   )}
                 </li>
               ))}
-          </ul>
+            </ul>
+          ) : (
+            <div className={`${cardClass} overflow-hidden`} data-chat-agents-empty>
+              <Empty
+                icon={MessageSquare}
+                title={t("agents.quota.chatAgentsEmpty")}
+                action={
+                  onOpenChat ? (
+                    <Button onClick={onOpenChat} data-chat-agents-go>
+                      {t("agents.quota.chatAgentsGo")}
+                    </Button>
+                  ) : null
+                }
+              />
+            </div>
+          )}
         </Section>
 
         {/* Legacy / unattached accounts compatibility section (shown only when unmatched accounts exist) */}
@@ -363,6 +407,41 @@ export function QuotaView({
                 />
               ))}
             </ul>
+          </Section>
+        )}
+
+        {archivedCli.length > 0 && (
+          <Section title={t("agents.quota.archivedCli")}>
+            <div className={`${cardClass} overflow-hidden`} data-archived-cli>
+              <button
+                type="button"
+                className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                aria-expanded={archivedOpen}
+                onClick={() => setArchivedOpen((open) => !open)}
+                data-archived-cli-toggle
+              >
+                <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${archivedOpen ? "rotate-90" : ""}`} />
+                <span className="min-w-0 flex-1 truncate">{t("agents.quota.archivedCli")}</span>
+                <span className="shrink-0 text-xs text-dim tabular-nums">{archivedCli.length}</span>
+              </button>
+              {archivedOpen && (
+                <ul className="divide-y divide-line border-t border-line">
+                  {archivedCli.map((row) => (
+                    <li key={row.key} className="flex h-14 min-w-0 items-center gap-3 px-4" data-archived-cli-row={row.key}>
+                      <AgentMark kind={row.kind} size={24} agent={row.shown ?? undefined} />
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 truncate text-left text-sm font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                        title={row.name}
+                        onClick={() => onOpenAgent(row.key)}
+                      >
+                        {row.name}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
           </Section>
         )}
 
@@ -450,31 +529,31 @@ export function QuotaView({
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
 
-      {editingCli && (
-        <Modal title={t("agents.quota.cliEdit")} onClose={() => setEditingCli(null)}>
+      {editingCli && (canChooseModel(editingCli) || canChooseEffort(editingCli)) && (
+        <Modal title={t("agents.quota.cliEdit")} onClose={() => setEditingCliId(null)}>
           <div className="space-y-3" data-cli-edit-modal={editingCli.identityId}>
             {canChooseModel(editingCli) && (
               <ModelPicker
                 setsDefault
                 agent={editingCli}
-                disabled={false}
-                onChange={(change) => {
-                  void api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change }).then(() => {
-                    void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
-                  });
-                }}
+                disabled={saveCli.isPending}
+                onChange={(change) => saveCli.mutate(change)}
               />
             )}
             {canChooseEffort(editingCli) && (
               <EffortPicker
                 agent={editingCli}
-                disabled={false}
-                onChange={(change) => {
-                  void api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change }).then(() => {
-                    void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
-                  });
-                }}
+                disabled={saveCli.isPending}
+                onChange={(change) => saveCli.mutate(change)}
               />
+            )}
+            <ErrorText error={saveCli.error} />
+            {saveCli.isError && saveCli.variables && (
+              <div className="flex justify-end">
+                <Button size="sm" disabled={saveCli.isPending} onClick={() => saveCli.mutate(saveCli.variables!)} data-cli-edit-retry>
+                  {t("connectors.retry")}
+                </Button>
+              </div>
             )}
           </div>
         </Modal>
