@@ -125,10 +125,11 @@ describe("a conversation", () => {
 
     // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
     const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true, defaultOpen: true }));
-    // While working, thoughts are in view without opening anything; tools stay folded rows.
+    // While working, thoughts are in view without opening anything; tools stay thin rows.
     const working = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true }));
     expect(working.split("data-chat-process-list")[1]).toContain("Analyze bug");
     expect(working).not.toContain("data-chat-progress");
+    expect(working).toContain('data-chat-process-item="Bash"');
     expect(working).toContain('aria-expanded="false"');
     expect(live).toContain("data-chat-thinking-prose");
     const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
@@ -716,19 +717,46 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
-it("folds consecutive tool calls into one thin group and keeps thoughts outside", () => {
+it("shows thinking then tools one after another, with thoughts outside the tool box", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });
-  const thought: AgentToolUse = { id: "said-x", at, name: "Thinking", what: "Next", output: "Next step", status: "success" };
-  const tools = [tool("a"), tool("b"), thought, tool("c")];
-  expect(groupProcessSegments(tools).map((seg) => seg.map(({ use }) => use.id))).toEqual([["a", "b"], ["said-x"], ["c"]]);
+  const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
+  const tools = [thought("said-1", "先看仓库"), tool("a"), tool("b"), thought("said-2", "再核对测试"), tool("c")];
+  expect(groupProcessSegments(tools).map((seg) => seg.map(({ use }) => use.id))).toEqual([["said-1"], ["a", "b"], ["said-2"], ["c"]]);
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
-  expect(html).toContain("data-chat-tool-group");
-  expect(html).toContain("2 calls");
-  expect(html.split("data-chat-process-item=\"run_command\"").length - 1).toBe(1);
+  expect(html).toContain("data-chat-thinking-outside");
+  expect(html).toContain("data-chat-tool-container");
+  expect(html.split('data-chat-process-item="run_command"').length - 1).toBe(3);
   expect(html).toContain("h-7");
-  expect(html.indexOf("data-chat-tool-group")).toBeLessThan(html.indexOf("Next step"));
-  expect(html.indexOf("Next step")).toBeLessThan(html.lastIndexOf("run_command"));
+  expect(html).not.toContain("data-chat-tool-group");
+  const firstThought = html.indexOf("先看仓库");
+  const firstBox = html.indexOf("data-chat-tool-container");
+  const secondThought = html.indexOf("再核对测试");
+  const lastTool = html.lastIndexOf('data-chat-process-item="run_command"');
+  expect(firstThought).toBeGreaterThan(-1);
+  expect(firstThought).toBeLessThan(firstBox);
+  expect(firstBox).toBeLessThan(secondThought);
+  expect(secondThought).toBeLessThan(lastTool);
+  const outside = html.split("data-chat-tool-container")[0] ?? "";
+  expect(outside).toContain("先看仓库");
+  expect(outside).not.toContain('data-chat-process-item="run_command"');
+});
+
+it("folds the whole process once the reply is out", () => {
+  const at = "2026-12-30T00:00:00.000Z";
+  const tools: AgentToolUse[] = [
+    { id: "said-1", at, name: "Thinking", what: "先看仓库", output: "先看仓库", status: "success" },
+    { id: "a", at, name: "Read", what: "ToolLog.tsx", status: "success" },
+  ];
+  const done = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false }));
+  expect(done).not.toContain("data-chat-process-list");
+  expect(done).not.toContain("先看仓库");
+  expect(done).not.toContain('data-chat-process-item="Read"');
+  expect(done).toContain("data-chat-summary-counts");
+  const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
+  expect(opened).toContain("data-chat-process-list");
+  expect(opened).toContain("先看仓库");
+  expect(opened).toContain('data-chat-process-item="Read"');
 });
 
 it("says a waiting chat is queued when the agent is busy elsewhere", () => {

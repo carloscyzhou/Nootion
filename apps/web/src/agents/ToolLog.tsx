@@ -135,8 +135,8 @@ function StepList({ steps }: { steps: AgentPlanStep[] }) {
 }
 
 /**
- * Thoughts stand alone. Consecutive tool calls fold into one segment so a burst of reads
- * does not pile up as a long list.
+ * Thoughts stand alone. Consecutive tool calls share one segment so thinking can sit
+ * between tool bursts: 思考, then tools, then 思考, then tools.
  * @param tools Visible process items, already without the plan and private Grok thoughts.
  * @returns Segments in chronological order; a thinking item is always its own segment.
  */
@@ -151,7 +151,7 @@ export function groupProcessSegments(tools: AgentToolUse[]): { use: AgentToolUse
 }
 
 /**
- * Renders one process segment: a thought, a single tool, or a folded group of consecutive tools.
+ * Renders one task-log segment: a thought, a single tool, or a folded group of consecutive tools.
  * @param seg One segment from {@link groupProcessSegments}.
  * @param expanded Which group keys are open.
  * @param setExpanded Toggles a group open or closed.
@@ -183,6 +183,26 @@ function renderProcessSegment(
   );
 }
 
+/**
+ * Chat process: thinking stays outside the tool box; each tool in a burst is its own thin row.
+ * @param seg One segment from {@link groupProcessSegments}.
+ * @param renderItem Renders one thought or tool row.
+ */
+function renderChatSegment(seg: { use: AgentToolUse; i: number }[], renderItem: (use: AgentToolUse, i: number) => ReactNode) {
+  if (seg[0]!.use.name === "Thinking") {
+    return (
+      <div key={`t-${seg[0]!.i}`} data-chat-thinking-outside="">
+        {seg.map(({ use, i }) => renderItem(use, i))}
+      </div>
+    );
+  }
+  return (
+    <div key={`c-${seg[0]!.i}`} className="overflow-hidden rounded-xl border border-line bg-canvas" data-chat-tool-container="">
+      {seg.map(({ use, i }) => renderItem(use, i))}
+    </div>
+  );
+}
+
 function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: boolean; scope: "chat" | "task" }) {
   const prose = (use.output || use.what || "").trim();
   if (!prose) return null;
@@ -191,6 +211,7 @@ function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: bool
     <div
       data-chat-process-item={scope === "chat" ? "Thinking" : undefined}
       data-chat-thinking-prose={scope === "chat" ? "" : undefined}
+      data-chat-thinking-outside={scope === "chat" ? "" : undefined}
       data-task-thinking-prose={scope === "task" ? "" : undefined}
       data-thinking-prose=""
       className="flex items-start gap-2 text-xs leading-relaxed text-dim"
@@ -516,7 +537,7 @@ export function ChatProcessLog({
 }) {
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
   const tools = all.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalGrokThought(u));
-  // While it works its thoughts are in view (each tool a folded row); once answered, all of it folds away.
+  // While it works, thinking and tools stay in view one after another; once the reply is out, all of it folds away.
   const [open, setOpen] = useState(defaultOpen || active);
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -659,14 +680,14 @@ export function ChatProcessLog({
   const list = (
     <div
       ref={scrollRef}
-      className="ag-scroll max-h-[min(24rem,40dvh)] overflow-y-auto overscroll-contain"
+      className="ag-scroll max-h-[min(24rem,40dvh)] space-y-2 overflow-y-auto overscroll-contain"
       onScroll={(event) => {
         const el = event.currentTarget;
         follow.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
       }}
       data-chat-process-list
     >
-      {segments.map((seg) => renderProcessSegment(seg, expanded, setExpanded, renderItem, active, "chat"))}
+      {segments.map((seg) => renderChatSegment(seg, renderItem))}
     </div>
   );
 
