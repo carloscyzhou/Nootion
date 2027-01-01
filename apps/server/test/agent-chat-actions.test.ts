@@ -386,6 +386,27 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(flushed?.activity?.some((item) => item.id === "said-1")).toBe(true);
   });
 
+  it("keeps later chat tools when a nameless plan-tool completion is in the same activity post", async () => {
+    const lead = await makeAgent("lead-nameless-activity-chat");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Nameless process chat" })).json().chat as { id: string };
+    await admin.post(url(`/chats/${chat.id}/messages`), { body: "继续上报" });
+    const t0 = new Date().toISOString();
+    const liveRes = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
+      at: t0,
+      tools: [
+        { id: "plan", at: t0, name: "Plan", what: "读文件", status: "running" },
+        { id: "call-todo", at: t0, name: "", what: "", status: "success" },
+        { id: "call-read", at: t0, name: "Read", what: "package.json", status: "running" },
+      ],
+      last: false,
+    });
+    expect(liveRes.status).toBe(200);
+    const whileWaiting = (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      liveActivity: { tools: { id?: string; name: string }[] } | null;
+    };
+    expect(whileWaiting.liveActivity?.tools.map((tool) => tool.id)).toEqual(["plan", "call-read"]);
+  });
+
   it("auto-wakes the originating chat agent when a dispatched task blocks and escalates to human after the loop cap", async () => {
     const lead = await makeAgent("lead-wake-block");
     const worker = await makeAgent("worker-wake-block", "antigravity");

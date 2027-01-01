@@ -920,9 +920,20 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/quota-handoff", async (req) =>
     chats.quotaHandoff(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatRecallInput, req.body).messageId),
   );
-  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/activity", async (req) =>
-    chats.reportActivity(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActivityInput, req.body)),
-  );
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/activity", async (req) => {
+    /**
+     * Older runners still post a nameless completion after a plan tool. Drop those rows so the
+     * rest of the live trace keeps updating until the runner itself is replaced.
+     * @param body Raw activity payload from the runner.
+     * @returns The same payload without tools whose name is empty.
+     */
+    const withoutNamelessTools = (body: unknown) => {
+      if (!body || typeof body !== "object" || !Array.isArray((body as { tools?: unknown }).tools)) return body;
+      const raw = body as { tools: unknown[] };
+      return { ...raw, tools: raw.tools.filter((tool) => tool && typeof tool === "object" && typeof (tool as { name?: unknown }).name === "string" && (tool as { name: string }).name.trim()) };
+    };
+    return chats.reportActivity(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatActivityInput, withoutNamelessTools(req.body)));
+  });
   /** Where the code a conversation is about is on this computer; "new" is one that isn't begun yet. */
   const chatRoot = (req: FastifyRequest<InChat & { Querystring: { projectId?: string; path?: string; commit?: string } }>) => {
     const { spaceId, chatId } = req.params;

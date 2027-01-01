@@ -717,6 +717,86 @@ describe("real-time activity flush throttling and serialization", () => {
     }
   });
 
+  it("keeps reporting chat tools after a plan-tool completion arrives without a name", async () => {
+    const posts: { last: boolean; tools: { id?: string; name: string; status?: string }[] }[] = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+        const sendJson = (obj: unknown) => {
+          res.writeHead(200, { "content-type": "application/json" });
+          res.end(JSON.stringify(obj));
+        };
+        if (req.url?.endsWith("/activity")) {
+          const tools = Array.isArray(body.tools) ? (body.tools as { name?: string }[]) : [];
+          if (tools.some((tool) => !String(tool.name ?? "").trim())) {
+            res.writeHead(400, { "content-type": "application/json" });
+            res.end(JSON.stringify({ error: "invalid_input", message: "tools.0.name" }));
+            return;
+          }
+          posts.push(body as (typeof posts)[number]);
+          return sendJson({ ok: true });
+        }
+        if (req.url?.endsWith("/messages")) return sendJson({ message: { id: "reply-plan", seq: 2 } });
+        sendJson({ ok: true });
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      const runner = new AgentRunner({
+        baseUrl: `http://127.0.0.1:${port}`,
+        agentToken: "nta_test",
+        kind: "grok-build",
+        repoDir: process.cwd(),
+        answerer: async (input) => {
+          if (input.prompt?.includes("Name the conversation")) return { text: "Chat", tokensUsed: 0, costCentsUsed: 0 };
+          input.onActivity?.({ id: "plan", name: "Plan", what: "读文件", status: "running" });
+          input.onActivity?.({ id: "call-todo", name: "", what: "", status: "success", output: "ok" });
+          input.onActivity?.({ id: "call-read", name: "Read", what: "package.json", status: "running" });
+          input.onActivity?.({ id: "call-read", name: "", what: "", status: "success", output: "{}" });
+          return { text: "done", tokensUsed: 0, costCentsUsed: 0 };
+        },
+      });
+      const msg = {
+        id: "m-plan",
+        seq: 1,
+        threadId: "chat:c-plan",
+        spaceId: "s1",
+        fromType: "human",
+        senderName: "Carlos",
+        body: "check",
+        kind: "message",
+        createdAt: new Date().toISOString(),
+        mentions: [],
+        readBy: [],
+      };
+      const ctx = {
+        chat: { id: "c-plan", spaceId: "s1", projectId: null, title: "Chat", summary: "", summarySeq: 0, model: "", effort: "" },
+        rules: "",
+        team: [],
+        tasks: [],
+        memory: [],
+        messages: [{ id: "m-plan", seq: 1, fromType: "human", senderName: "Carlos", body: "check" }],
+      };
+      const me = { id: "a1", name: "gb", kind: "grok-build", duty: "", model: "", effort: "", capabilities: [] };
+      await (
+        runner as unknown as {
+          answerTogether: (s: string, b: unknown[], c: unknown, r: () => Promise<unknown>, m: unknown, sig: AbortSignal) => Promise<void>;
+        }
+      ).answerTogether("s1", [msg], ctx, async () => ctx, me, new AbortController().signal);
+
+      expect(posts.some((post) => post.tools.some((tool) => tool.id === "call-read" && tool.name === "Read"))).toBe(true);
+      expect(posts.at(-1)).toMatchObject({ last: true, messageId: "reply-plan" });
+      expect(posts.at(-1)?.tools.some((tool) => !tool.name.trim())).toBe(false);
+      expect(posts.at(-1)?.tools.find((tool) => tool.id === "call-read")).toMatchObject({ name: "Read", status: "success" });
+    } finally {
+      server.close();
+    }
+  });
+
   it("marks raw stdout liveness as substantive=false while advancing progressAt on real tool updates and retrying after 503 disconnect", async () => {
     const posts: { substantive?: boolean; progressAt?: string; tools: { id?: string; name: string }[]; last: boolean }[] = [];
     let failNext = false;

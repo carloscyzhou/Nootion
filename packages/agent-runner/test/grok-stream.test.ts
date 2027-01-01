@@ -55,4 +55,18 @@ describe("Grok Build stream-json", () => {
     expect(mcp.at(-1)?.status).not.toBe("error");
     expect(seen.some((a) => a.name === "Tool")).toBe(false);
   });
+
+  it("turns todo_write into a plan and leaves the completion without a tool name", () => {
+    const seen: { id?: string; name: string; status?: string }[] = [];
+    const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+    const events = [
+      { type: "tool_call", subtype: "started", call_id: "call-todo", tool_call: { function: { name: "todo_write", arguments: "{\"todos\":[{\"content\":\"读文件\",\"status\":\"pending\"},{\"content\":\"结束\",\"status\":\"pending\"}]}" } } },
+      { type: "tool_call", subtype: "completed", call_id: "call-todo", tool_call: { function: { name: "todo_write", arguments: "{}", result: { success: "ok" } } } },
+      { type: "tool_call", subtype: "started", call_id: "call-read", tool_call: { readToolCall: { args: { path: "/tmp/package.json" } } } },
+    ];
+    feed(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    expect(seen[0]).toMatchObject({ id: "plan", name: "Plan" });
+    expect(seen.find((a) => a.id === "call-todo")).toMatchObject({ name: "", status: "success" });
+    expect(seen.find((a) => a.id === "call-read")).toMatchObject({ name: "Read", status: "running" });
+  });
 });

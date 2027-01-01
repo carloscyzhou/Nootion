@@ -1615,7 +1615,7 @@ export class AgentRunner {
           at: nowIso,
           ...(progressed && liveProgressAt ? { progressAt: liveProgressAt } : {}),
           substantive: progressed,
-          tools: capChatTrace(liveTools),
+          tools: capChatTrace(liveTools).filter((tool) => tool.name.trim()),
           last,
           replyToId: message.id,
           ...(messageId ? { messageId } : {}),
@@ -1625,7 +1625,9 @@ export class AgentRunner {
         if (!last && !(err instanceof HttpStatusError && err.status < 500)) {
           liveDirty = true;
           scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
-        } else if (last) {
+        } else if (!last) {
+          this.log("warn", `Couldn't report conversation progress: ${short((err as Error).message)}`);
+        } else {
           this.log("warn", `Couldn't keep the conversation process: ${short((err as Error).message)}`);
         }
       }
@@ -1687,6 +1689,19 @@ export class AgentRunner {
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();
       const idx = update.id ? liveById.get(update.id) : undefined;
+      /**
+       * Completions arrive with an empty name and only update a tool that already started.
+       * Plan tools such as Grok `todo_write` keep the plan row, not the original call, so that
+       * completion must not become a nameless record: the chat activity schema rejects it and
+       * every later flush of this turn fails with it.
+       * @returns Nothing; the nameless completion is dropped when no start record exists.
+       */
+      if (!String(update.name ?? "").trim() && idx === undefined) {
+        liveDirty = true;
+        liveProgressAt = nowIso;
+        scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
+        return;
+      }
       let statusChanged = idx === undefined;
       if (idx !== undefined) {
         const cur = liveTools[idx]!;
