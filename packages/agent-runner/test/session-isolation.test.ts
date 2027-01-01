@@ -410,7 +410,8 @@ describe("multi-user runner profile & service isolation", () => {
     // 2. Default project repos & repos-dir settings are isolated; Alice's repo scan never leaks Bob's repos.
     const projA = chooseProject({ home, dataDir: p1.dataDir, defaultRepoDir: p1.defaultRepoDir })("space-1");
     const projB = chooseProject({ home, dataDir: p2.dataDir, defaultRepoDir: p2.defaultRepoDir })("space-1");
-    expect(projA).toBe(p1.defaultRepoDir);
+    // The machine profile keeps no-project work under the working directory; a second Nootion user stays on its own default repo.
+    expect(projA).toBe(path.join(home, "GitHub", "Nootion-Tasks"));
     expect(projB).toBe(p2.defaultRepoDir);
     expect(projA).not.toBe(projB);
 

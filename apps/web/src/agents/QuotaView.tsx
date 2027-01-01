@@ -1,4 +1,3 @@
-import { visibleCli } from "./cliOrder";
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
@@ -140,7 +139,7 @@ export function QuotaView({
     queryFn: () => api<{ accounts: RunnerAccountInfo[] }>(spacePath(spaceId!, "/runner-accounts")),
     enabled: !!spaceId,
   });
-  const accounts = accountsQuery.data?.accounts.filter((account) => visibleCli(account.kind)) ?? [];
+  const accounts = accountsQuery.data?.accounts ?? [];
 
   const invalidateAccounts = () => {
     void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
