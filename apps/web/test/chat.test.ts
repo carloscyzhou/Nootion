@@ -29,10 +29,22 @@ import {
   mergeOptimisticMessages,
   messageStates,
   parseReceipt,
+  queuedMessageStillWaiting,
+  isQueueAlreadyProcessing,
+  markQueuedMessageProcessing,
+  undoQueueEdit,
   resolveChatAgent,
   Said,
+  handoffQuoteFromHere,
+  openChatParams,
+  quoteFromHereMessageIds,
+  quoteTargetChats,
   turnOf,
 } from "../src/agents/ChatView";
+import { keep, takeKept } from "../src/lib/kept";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { ApiError } from "../src/lib/api";
 import { Avatar } from "../src/components/Avatar";
 import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
@@ -136,6 +148,56 @@ describe("a conversation", () => {
     expect(merged.messages.map((m) => m.id)).toEqual(["m1", "opt-3", "opt-4"]);
     expect(merged.optimisticById.get("opt-3")?.status).toBe("sending");
     expect(merged.optimisticById.get("opt-4")?.status).toBe("failed");
+
+    const first = message("q1", 1);
+    const second = message("q2", 2);
+    expect(queuedMessageStillWaiting([first, second], "q2")).toBe(true);
+    expect(queuedMessageStillWaiting([first, second, answer("r1", 3, "q1")], "q2")).toBe(false);
+
+    expect(isQueueAlreadyProcessing(new ApiError(409, "already_processing", "This message has started processing and cannot be recalled."))).toBe(true);
+    expect(isQueueAlreadyProcessing(new ApiError(409, "conflict", "busy"))).toBe(false);
+    expect(isQueueAlreadyProcessing(new ApiError(404, "not_found", "gone"))).toBe(false);
+    const kept = markQueuedMessageProcessing(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" },
+      },
+      second,
+    );
+    expect(kept?.messages.map((m) => m.id)).toEqual(["q1", "q2"]);
+    expect(kept?.liveActivity?.replyToId).toBe("q2");
+    expect(messageStates(kept!.messages, kept!.liveActivity?.replyToId).human.get("q2")).toMatchObject({ status: "processing" });
+
+    const later = message("q3", 3);
+    const undone = undoQueueEdit(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first, later],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [{ id: "t1", at: "2026-12-30T00:00:00.000Z", name: "Read", what: "ChatView.tsx", status: "running" }], replyToId: "q1" },
+      },
+      { action: "remove", message: second, liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" } },
+    );
+    expect(undone?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(undone?.liveActivity?.replyToId).toBe("q1");
+    expect(undone?.liveActivity?.tools).toHaveLength(1);
+
+    const promoted = message("q2", 2, { interrupt: true, interruptAfterSeq: 1, body: "server updated second", answeredAt: null });
+    const rolled = undoQueueEdit(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first, promoted, later],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [{ id: "t2", at: "2026-12-30T00:00:00.000Z", name: "Read", what: "queue.ts", status: "running" }], replyToId: "q1" },
+      },
+      { action: "promote", message: second, interruptAfterSeq: 1, liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" } },
+    );
+    expect(rolled?.messages.find((m) => m.id === "q2")).toMatchObject({
+      body: "server updated second",
+      interrupt: second.interrupt,
+      interruptAfterSeq: second.interruptAfterSeq,
+    });
+    expect(rolled?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(rolled?.liveActivity?.tools).toHaveLength(1);
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {
@@ -779,6 +841,63 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
+it("keeps each consecutive reply's thinking and tools on that reply after reload", () => {
+  const space = {
+    spaceId: "s1",
+    allAgents: [{ id: "a1", name: "claude", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
+    tasks: [],
+    openTask: () => {},
+  } as unknown as AgentSpace;
+  const at = "2026-12-30T00:00:00.000Z";
+  const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
+  const tool = (id: string, what: string): AgentToolUse => ({ id, at, name: "Read", what, status: "success" });
+  const first = message("r1", 2, {
+    fromType: "agent",
+    fromAgentId: "a1",
+    senderName: "claude",
+    replyToId: "q1",
+    body: "did first",
+    files: [],
+    createdAt: at,
+    activity: [thought("said-1", "先看第一条"), tool("t1", "first.ts")],
+  });
+  const second = message("r2", 4, {
+    fromType: "agent",
+    fromAgentId: "a1",
+    senderName: "claude",
+    replyToId: "q2",
+    body: "did second",
+    files: [],
+    createdAt: at,
+    activity: [thought("said-2", "再看第二条"), tool("t2", "second.ts")],
+  });
+  const htmlOf = (reply: AgentMessageInfo) =>
+    renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, { message: reply, tasks: [], talks: [], editing: false, onEdit: () => {}, busy: false }),
+      }),
+    );
+  const openOf = (reply: AgentMessageInfo) =>
+    renderToStaticMarkup(createElement(ChatProcessLog, { tools: reply.activity ?? [], active: false, defaultOpen: true }));
+  const firstHtml = htmlOf(first);
+  const secondHtml = htmlOf(second);
+  expect(firstHtml).toContain("data-chat-process");
+  expect(firstHtml).toContain("1 thought(s)");
+  expect(secondHtml).toContain("data-chat-process");
+  expect(secondHtml).toContain("1 thought(s)");
+  const firstOpen = openOf(first);
+  const secondOpen = openOf(second);
+  expect(firstOpen).toContain("先看第一条");
+  expect(firstOpen).toContain("first.ts");
+  expect(firstOpen).not.toContain("再看第二条");
+  expect(firstOpen).not.toContain("second.ts");
+  expect(secondOpen).toContain("再看第二条");
+  expect(secondOpen).toContain("second.ts");
+  expect(secondOpen).not.toContain("先看第一条");
+  expect(secondOpen).not.toContain("first.ts");
+});
+
 it("shows thinking then folded tool records one after another, with thoughts outside", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });
@@ -901,7 +1020,7 @@ it("says a waiting chat is queued when the agent is busy elsewhere", () => {
   expect(html).not.toContain("Awaiting confirmation");
 });
 
-it("keeps the pending queue short, without reorder, and says the waiting messages go together", () => {
+it("keeps the pending queue short, with reorder, and says the waiting messages go together", () => {
   const items = [
     message("q1", 2, { body: "first waiting", files: [] }),
     message("q2", 3, { body: "second waiting", files: [] }),
@@ -919,8 +1038,8 @@ it("keeps the pending queue short, without reorder, and says the waiting message
   expect(html).toContain("data-chat-queue-together");
   expect(html).toContain("Sent together after this turn");
   expect(html).toContain("max-h-16");
-  expect(html).not.toContain("data-queue-up");
-  expect(html).not.toContain("data-queue-down");
+  expect(html).toContain("data-queue-up");
+  expect(html).toContain("data-queue-down");
   expect(html).toContain("data-queue-promote");
   expect(html).toContain("first waiting");
   const quoted = renderToStaticMarkup(
@@ -1299,6 +1418,106 @@ describe("historical conversation per-message reference action", () => {
     expect(editableHtml).toContain("data-chat-retry");
     // A sent message can be edited and run again (bug cc26f69a): the pencil opens the editor.
     expect(editableHtml).toContain("data-chat-edit-open");
+    expect(agentHtml).toContain("Quote from here");
+  });
+
+  it("keeps the same six-message quote range on fork and existing-chat paths, and drops invisible messages", () => {
+    const source = {
+      id: "priv-1",
+      spaceId: "space-1",
+      projectId: null,
+      title: "Private notes",
+    };
+    const visible = Array.from({ length: 8 }, (_, i) => message(`m${i + 1}`, i + 1, { body: `line ${i + 1}`, kind: "message" }));
+    const messages = [
+      visible[0]!,
+      message("rcpt-1", 2, { fromType: "agent", kind: "message", body: "receipt" }),
+      visible[1]!,
+      message("sw-1", 4, { fromType: "system", kind: "status_update", body: "switched" }),
+      ...visible.slice(2),
+    ];
+    const ids = quoteFromHereMessageIds(messages, "m8");
+    expect(ids).toEqual(["m3", "m4", "m5", "m6", "m7", "m8"]);
+    expect(ids).not.toContain("rcpt-1");
+    expect(ids).not.toContain("sw-1");
+    expect(ids).not.toContain("m1");
+    expect(ids).not.toContain("m2");
+
+    const windowed = [
+      message("m1", 1, { body: "line 1", kind: "message" }),
+      message("m2", 2, { body: "line 2", kind: "message" }),
+      message("m3", 3, { body: "line 3", kind: "message" }),
+      message("m4", 4, { body: "line 4", kind: "message" }),
+      message("m5", 5, { body: "line 5", kind: "message" }),
+      message("rcpt-1", 6, { fromType: "agent", kind: "message", body: "receipt" }),
+      message("sw-1", 7, { fromType: "system", kind: "status_update", body: "switched" }),
+      message("m6", 8, { body: "line 6", kind: "message" }),
+    ];
+    expect(quoteFromHereMessageIds(windowed, "m6")).toEqual(["m1", "m2", "m3", "m4", "m5", "m6"]);
+
+    const chatView = readFileSync(path.join(import.meta.dirname, "../src/agents/ChatView.tsx"), "utf8");
+    expect(chatView).toContain("handoffQuoteFromHere({");
+    expect(chatView).toContain("onOpen(openChatId, { spaceId, projectId })");
+    // Begun from a project chat listed outside its project, the new chat opens where its draft was left.
+    expect(openChatParams(new URLSearchParams("task=chat&chat=a"), "new", "p1").toString()).toBe("task=chat&chat=new&project=p1");
+    expect(openChatParams(new URLSearchParams("task=chat&chat=a"), "new", null).toString()).toBe("task=chat&chat=new");
+
+    const fork = handoffQuoteFromHere({
+      messages: windowed,
+      messageId: "m6",
+      targetChatId: "new",
+      chat: source,
+      spaceId: "space-1",
+      projectId: null,
+      agentIds: ["agent-a"],
+    });
+    expect(fork.draftName).toBe("chat:space-1:agent-a");
+    expect(fork.openChatId).toBe("new");
+    expect(fork.messageIds).toEqual(["m1", "m2", "m3", "m4", "m5", "m6"]);
+    const forkDraft = takeKept(`${fork.draftName}:text`, "");
+    expect(forkDraft).toContain("ref=messages");
+    expect(forkDraft).toContain("msgs=m1%2Cm2%2Cm3%2Cm4%2Cm5%2Cm6");
+    expect(forkDraft).not.toContain("project=");
+
+    keep("chat:priv-2:text", "", () => "continue");
+    const existing = handoffQuoteFromHere({
+      messages: windowed,
+      messageId: "m6",
+      targetChatId: "priv-2",
+      chat: source,
+      spaceId: "space-1",
+      projectId: null,
+    });
+    expect(existing.draftName).toBe("chat:priv-2");
+    expect(existing.openChatId).toBe("priv-2");
+    expect(existing.messageIds).toEqual(fork.messageIds);
+    const existingDraft = takeKept(`${existing.draftName}:text`, "");
+    expect(existingDraft.startsWith("continue")).toBe(true);
+    expect(existingDraft).toContain("msgs=m1%2Cm2%2Cm3%2Cm4%2Cm5%2Cm6");
+
+    const targets = quoteTargetChats(
+      [
+        { id: "priv-1", projectId: null, archived: false, readOnly: false, updatedAt: "2026-01-02T00:00:00Z" },
+        { id: "priv-2", projectId: null, archived: false, readOnly: false, updatedAt: "2026-01-03T00:00:00Z" },
+        { id: "proj-1", projectId: "p1", archived: false, readOnly: false, updatedAt: "2026-01-04T00:00:00Z" },
+        { id: "peer-1", projectId: "p1", archived: false, readOnly: true, updatedAt: "2026-01-05T00:00:00Z" },
+        { id: "old-1", projectId: null, archived: true, readOnly: false, updatedAt: "2026-01-06T00:00:00Z" },
+      ] as AgentChatInfo[],
+      "priv-1",
+      null,
+    );
+    expect(targets.map((c) => c.id)).toEqual(["priv-2"]);
+    expect(
+      quoteTargetChats(
+        [
+          { id: "proj-a", projectId: "p1", archived: false, readOnly: false, updatedAt: "2026-01-02T00:00:00Z" },
+          { id: "proj-b", projectId: "p1", archived: false, readOnly: false, updatedAt: "2026-01-03T00:00:00Z" },
+          { id: "priv-2", projectId: null, archived: false, readOnly: false, updatedAt: "2026-01-04T00:00:00Z" },
+        ] as AgentChatInfo[],
+        "proj-a",
+        "p1",
+      ).map((c) => c.id),
+    ).toEqual(["proj-b"]);
   });
 });
 
