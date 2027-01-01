@@ -543,6 +543,35 @@ describe("API key login", () => {
     }
   });
 
+  it.each([
+    [[404, 401, 400], true],
+    [[405, 403, 422], true],
+    [[404, 401, 401], false],
+    [[404, 404], false],
+    [[404, 400], false],
+    [[403], false],
+    [[429], false],
+  ] as const)("checks gateway auth without falling back to OpenAI for %j", async (statuses, ok) => {
+    const base = "http://relay.example/prefix/v1";
+    const fetchMock = vi.fn();
+    for (const status of statuses) fetchMock.mockResolvedValueOnce(new Response(null, { status }));
+    vi.stubGlobal("fetch", fetchMock);
+    const run = vi.fn(async () => ({ ok: true, status: 0 }));
+    try {
+      const result = await loginAccountWithApiKey("codex", mkTmp(), { OPENAI_BASE_URL: base }, "test-key", run, "/bin/test");
+      expect(result.ok).toBe(ok);
+      expect(run).toHaveBeenCalledTimes(ok ? 2 : 0);
+      expect(result.error ?? "").not.toMatch(/OpenAI|test-key/);
+      expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(statuses.map((_, i) => base + (i ? "/responses" : "/models")));
+      if (statuses.length > 1) expect(fetchMock.mock.calls[1][1].headers.Authorization).toBeUndefined();
+      if (statuses.length > 2) expect(fetchMock.mock.calls[2][1]).toMatchObject({
+        headers: { Authorization: "Bearer test-key" }, redirect: "error", body: "{}", method: "POST",
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("stores the key privately, fingerprints the account, and injects CLI env", () => {
     const home = mkTmp();
     const account = createAccount(home, { kind: "claude-code", label: "Key", accountId: "claude-key" });

@@ -431,7 +431,13 @@ export async function loginAccountWithApiKey(
     writePrivateAtomic(file, `openai_base_url = ${JSON.stringify(env.OPENAI_BASE_URL)}\n${prev.replace(/^openai_base_url *=.*\n?/m, "")}`);
   }
   if (kind === "codex") {
-    const accepted = await checkProviderApiKey(`${env.OPENAI_BASE_URL || "https://api.openai.com/v1"}/models`, { Authorization: `Bearer ${apiKey}` }, "OpenAI");
+    const base = env.OPENAI_BASE_URL || "https://api.openai.com/v1";
+    const gateway = base !== "https://api.openai.com/v1";
+    const headers = { Authorization: `Bearer ${apiKey}` };
+    let accepted = await checkProviderApiKey(`${base}/models`, headers, gateway ? "Custom gateway" : "OpenAI");
+    if (gateway && (accepted.status === 404 || accepted.status === 405)) {
+      accepted = await checkGatewayResponses(base, headers);
+    }
     if (!accepted.ok) return accepted;
     const logged = await run(bin, ["login", "--with-api-key"], env, apiKey);
     if (!logged.ok) return logged;
@@ -459,6 +465,36 @@ export async function loginAccountWithApiKey(
   return { ok: false, status: null, error: `CLI "${kind}" does not support API key login.` };
 }
 
+/** Responses-only gateways may omit /models. Require evidence of auth before accepting a validation error. */
+async function checkGatewayResponses(base: string, headers: Record<string, string>): Promise<LoginRunnerResult> {
+  const signal = AbortSignal.timeout(15000);
+  const probe = async (auth: Record<string, string>) => {
+    const response = await fetch(`${base}/responses`, {
+      method: "POST", headers: { "Content-Type": "application/json", ...auth },
+      body: "{}", redirect: "error", signal,
+    });
+    await response.body?.cancel();
+    return response.status;
+  };
+  try {
+    const anonymous = await probe({});
+    if (anonymous === 401 || anonymous === 403) {
+      const status = await probe(headers);
+      if (status === 400 || status === 422) return { ok: true, status: 0 };
+      if (status === 401 || status === 403) return providerFailure("Custom gateway", status);
+      return { ok: false, status, error: `Custom gateway: /responses verification inconclusive (HTTP ${status}).` };
+    }
+    return { ok: false, status: anonymous, error: `Custom gateway: /models unavailable and /responses cannot confirm authentication (HTTP ${anonymous}). Check the Base URL including any /v1 prefix.` };
+  } catch {
+    return { ok: false, status: null, error: "Custom gateway: /responses verification failed. Check the Base URL and connection." };
+  }
+}
+
+function providerFailure(provider: string, status: number): LoginRunnerResult {
+  const reason = status === 401 ? "rejected the API key" : status === 403 ? "denied access" : "model list request failed";
+  return { ok: false, status, error: `${provider} ${reason} (HTTP ${status}).` };
+}
+
 /**
  * Asks xAI whether this API key is accepted. The key is sent only to xAI and is never logged.
  * @param apiKey xAI API key pasted by the person.
@@ -477,7 +513,7 @@ async function checkProviderApiKey(url: string, headers: Record<string, string>,
   try {
     const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15000) });
     if (res.ok) return { ok: true, status: res.status };
-    return { ok: false, status: res.status, error: `${provider} rejected the API key (HTTP ${res.status}).` };
+    return providerFailure(provider, res.status);
   } catch (err) {
     return { ok: false, status: null, error: (err as Error).message.slice(0, 400) };
   }
