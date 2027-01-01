@@ -39,7 +39,7 @@ import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
-import { moveCliKind, readCliOrder, sortAgentsForPicker } from "../src/agents/cliOrder";
+import { hasSavedCliOrder, moveCliKind, placeCliKind, readCliOrder, reorderDisplayedCliKinds, shiftDisplayedCliKind, sortAgentsForPicker } from "../src/agents/cliOrder";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
 import { TaskActions } from "../src/agents/TaskView";
@@ -866,6 +866,17 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     ];
     expect(sortAgentsForPicker(agents, ["claude-code", "grok-build"]).map((a) => a.name)).toEqual(["claude-high", "claude-low", "grok-low"]);
     expect(moveCliKind(["codex", "claude-code", "grok-build"], "grok-build", "up")).toEqual(["codex", "grok-build", "claude-code"]);
+    expect(placeCliKind(["codex", "claude-code", "grok-build"], "grok-build", "codex")).toEqual(["grok-build", "codex", "claude-code"]);
+    expect(placeCliKind(["codex", "claude-code", "grok-build"], "codex", "grok-build")).toEqual(["claude-code", "grok-build", "codex"]);
+    expect(reorderDisplayedCliKinds(["codex", "claude-code", "grok-build", "gemini-cli"], ["claude-code", "grok-build"], "grok-build", "claude-code")).toEqual([
+      "grok-build",
+      "claude-code",
+      "codex",
+      "gemini-cli",
+    ]);
+    expect(shiftDisplayedCliKind(["codex", "claude-code", "grok-build"], ["claude-code", "grok-build"], "grok-build", "up")).toEqual(["grok-build", "claude-code", "codex"]);
+    expect(hasSavedCliOrder({ getItem: () => null })).toBe(false);
+    expect(hasSavedCliOrder({ getItem: () => JSON.stringify(["grok-build"]) })).toBe(true);
     expect(readCliOrder({ getItem: () => JSON.stringify(["grok-build", "codex"]) }).slice(0, 2)).toEqual(["grok-build", "codex"]);
   });
 

@@ -41,6 +41,19 @@ export function writeCliOrder(order: readonly AgentCliKind[], storage?: Pick<Sto
   }
 }
 
+/**
+ * Whether this browser already stored a vendor order.
+ * Until then, Accounts & Quota still puts CLIs with accounts first.
+ */
+export function hasSavedCliOrder(storage?: Pick<Storage, "getItem"> | null): boolean {
+  try {
+    const store = storage === undefined ? globalThis.localStorage : storage;
+    return Boolean(store?.getItem(CLI_ORDER_KEY));
+  } catch {
+    return false;
+  }
+}
+
 /** Moves one CLI kind up or down in the saved order. */
 export function moveCliKind(order: readonly AgentCliKind[], kind: AgentCliKind, direction: "up" | "down"): AgentCliKind[] {
   const next = [...order];
@@ -50,6 +63,50 @@ export function moveCliKind(order: readonly AgentCliKind[], kind: AgentCliKind, 
   if (j < 0 || j >= next.length) return next;
   [next[i], next[j]] = [next[j]!, next[i]!];
   return next;
+}
+
+/**
+ * Moves `kind` onto `target`: before it when dragging up, after it when dragging down.
+ */
+export function placeCliKind(order: readonly AgentCliKind[], kind: AgentCliKind, target: AgentCliKind): AgentCliKind[] {
+  if (kind === target) return [...order];
+  const from = order.indexOf(kind);
+  const to = order.indexOf(target);
+  if (from < 0 || to < 0) return [...order];
+  const next = [...order];
+  next.splice(from, 1);
+  const insertAt = next.indexOf(target);
+  next.splice(from < to ? insertAt + 1 : insertAt, 0, kind);
+  return next;
+}
+
+/**
+ * Reorders the CLIs currently shown on one runner, then keeps any kinds that runner does not list.
+ */
+export function reorderDisplayedCliKinds(
+  order: readonly AgentCliKind[],
+  displayed: readonly AgentCliKind[],
+  kind: AgentCliKind,
+  target: AgentCliKind,
+): AgentCliKind[] {
+  const nextDisplayed = placeCliKind(displayed, kind, target);
+  const shown = new Set(nextDisplayed);
+  return [...nextDisplayed, ...order.filter((item) => !shown.has(item))];
+}
+
+/**
+ * Moves one displayed CLI up or down, using the rows the user actually sees.
+ */
+export function shiftDisplayedCliKind(
+  order: readonly AgentCliKind[],
+  displayed: readonly AgentCliKind[],
+  kind: AgentCliKind,
+  direction: "up" | "down",
+): AgentCliKind[] {
+  const i = displayed.indexOf(kind);
+  const j = direction === "up" ? i - 1 : i + 1;
+  if (i < 0 || j < 0 || j >= displayed.length) return [...order];
+  return reorderDisplayedCliKinds(order, displayed, kind, displayed[j]!);
 }
 
 /** Rank of a CLI kind in the saved order; unknown kinds go last. */

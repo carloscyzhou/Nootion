@@ -1,16 +1,15 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowUpCircle,
   CheckCircle2,
-  ChevronDown,
   ChevronRight,
-  ChevronUp,
   CircleAlert,
   Download,
   ExternalLink,
   FolderOpen,
+  GripVertical,
   Laptop,
   LoaderCircle,
   LogIn,
@@ -61,7 +60,7 @@ import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
-import { cliOrderIndex, moveCliKind, readCliOrder, rowQuotaLeft, writeCliOrder } from "./cliOrder";
+import { cliOrderIndex, hasSavedCliOrder, readCliOrder, reorderDisplayedCliKinds, rowQuotaLeft, shiftDisplayedCliKind, writeCliOrder } from "./cliOrder";
 
 export type QuotaHealth = "ok" | "low" | "out" | "offline";
 
@@ -331,13 +330,52 @@ export function RunnerControlSection({
   const [showLogsFor, setShowLogsFor] = useState<Record<string, boolean>>({});
   const [openCli, setOpenCli] = useState<Record<string, boolean>>({});
   const [cliOrder, setCliOrder] = useState(() => readCliOrder());
-  /** Moves one CLI kind in the saved vendor order used by Accounts & Quota and the model picker. */
-  const shiftCli = (kind: AgentCliKind, direction: "up" | "down") => {
-    setCliOrder((now) => {
-      const next = moveCliKind(now, kind, direction);
-      writeCliOrder(next);
-      return next;
-    });
+  const [cliOrderSaved, setCliOrderSaved] = useState(() => hasSavedCliOrder());
+  const [cliDrag, setCliDrag] = useState<AgentCliKind | null>(null);
+  const [cliOver, setCliOver] = useState<AgentCliKind | null>(null);
+  const cliDragRef = useRef<{ kind: AgentCliKind; displayed: AgentCliKind[] } | null>(null);
+  const cliOverRef = useRef<AgentCliKind | null>(null);
+
+  /** Saves a new vendor order used by Accounts & Quota and the model picker. */
+  const saveCliOrder = (next: AgentCliKind[]) => {
+    writeCliOrder(next);
+    setCliOrder(next);
+    setCliOrderSaved(true);
+  };
+
+  /** Starts dragging one CLI row by its grip. */
+  const startCliDrag = (kind: AgentCliKind, displayed: AgentCliKind[]) => {
+    cliDragRef.current = { kind, displayed };
+    cliOverRef.current = kind;
+    setCliDrag(kind);
+    setCliOver(kind);
+  };
+
+  /** Tracks the CLI row under the pointer while a grip is being dragged. */
+  const moveCliDrag = (clientX: number, clientY: number) => {
+    if (!cliDragRef.current) return;
+    const group = document.elementFromPoint(clientX, clientY)?.closest("[data-runner-cli-group]");
+    const kind = group?.getAttribute("data-runner-cli-group");
+    if (!kind || !(AGENT_CLI_KINDS as readonly string[]).includes(kind)) return;
+    cliOverRef.current = kind as AgentCliKind;
+    setCliOver(kind as AgentCliKind);
+  };
+
+  /** Drops the dragged CLI onto the row under the pointer and saves the new order. */
+  const endCliDrag = () => {
+    const drag = cliDragRef.current;
+    const target = cliOverRef.current;
+    cliDragRef.current = null;
+    cliOverRef.current = null;
+    setCliDrag(null);
+    setCliOver(null);
+    if (!drag || !target || drag.kind === target) return;
+    saveCliOrder(reorderDisplayedCliKinds(cliOrder, drag.displayed, drag.kind, target));
+  };
+
+  /** Keyboard fallback on the grip: move the focused CLI among the rows currently shown. */
+  const nudgeCli = (kind: AgentCliKind, displayed: AgentCliKind[], direction: "up" | "down") => {
+    saveCliOrder(shiftDisplayedCliKind(cliOrder, displayed, kind, direction));
   };
 
   const invalidateAll = () => {
@@ -431,7 +469,8 @@ export function RunnerControlSection({
         const byVendor = (a: RunnerCliToolInfo, b: RunnerCliToolInfo) => cliOrderIndex(a.kind, cliOrder) - cliOrderIndex(b.kind, cliOrder);
         const connectedTools = tools.filter((tool) => (cliAccountsMap.get(tool.kind) ?? []).some((row) => !row.account?.deletedAt)).sort(byVendor);
         const idleTools = tools.filter((tool) => !connectedTools.includes(tool)).sort(byVendor);
-        const orderedTools = [...connectedTools, ...idleTools];
+        const orderedTools = cliOrderSaved ? [...tools].sort(byVendor) : [...connectedTools, ...idleTools];
+        const displayedKinds = orderedTools.map((tool) => tool.kind);
 
         const retryInputFor = (cmd: RunnerCommandInfo): RunnerCommandCreateInput | null => {
           if (cmd.status !== "failed") return null;
@@ -630,7 +669,7 @@ export function RunnerControlSection({
             )}
 
             {/* CLI Type Layer (one merged group per CLI kind -> nested Account + Quota rows) */}
-            <ul className="divide-y divide-line" data-runner-cli-list={runner.id}>
+            <ul className={`divide-y divide-line ${cliDrag ? "select-none" : ""}`} data-runner-cli-list={runner.id}>
               {orderedTools.map((tool) => {
                 const cliAccounts = cliAccountsMap.get(tool.kind) ?? [];
                 const cliKey = `${runner.id}:${tool.kind}`;
@@ -646,8 +685,35 @@ export function RunnerControlSection({
                     ? t("agents.runner.cli.notInstalled")
                     : tool.installReason || t("agents.runner.cli.unsupported");
                 return (
-                  <li key={tool.kind} data-runner-cli-group={tool.kind}>
+                  <li
+                    key={tool.kind}
+                    data-runner-cli-group={tool.kind}
+                    className={cliDrag === tool.kind ? "opacity-40" : cliOver === tool.kind && cliDrag && cliDrag !== tool.kind ? "bg-fill" : undefined}
+                  >
                     <div className={CLI_ROW} data-runner-cli={tool.kind}>
+                      <button
+                        type="button"
+                        className="flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
+                        aria-label={t("agents.runner.cli.drag", { cli: kindName(tool.kind) })}
+                        title={t("agents.runner.cli.drag", { cli: kindName(tool.kind) })}
+                        data-cli-drag={tool.kind}
+                        onPointerDown={(e) => {
+                          if (e.button !== 0) return;
+                          e.preventDefault();
+                          e.currentTarget.setPointerCapture(e.pointerId);
+                          startCliDrag(tool.kind, displayedKinds);
+                        }}
+                        onPointerMove={(e) => moveCliDrag(e.clientX, e.clientY)}
+                        onPointerUp={endCliDrag}
+                        onPointerCancel={endCliDrag}
+                        onKeyDown={(e) => {
+                          if (e.key !== "ArrowUp" && e.key !== "ArrowDown") return;
+                          e.preventDefault();
+                          nudgeCli(tool.kind, displayedKinds, e.key === "ArrowUp" ? "up" : "down");
+                        }}
+                      >
+                        <GripVertical size={16} aria-hidden />
+                      </button>
                       <button
                         type="button"
                         className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
@@ -689,28 +755,6 @@ export function RunnerControlSection({
                         kind={tool.kind}
                       />
                       <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
-                          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                          aria-label={t("agents.runner.cli.moveUp", { cli: kindName(tool.kind) })}
-                          title={t("agents.runner.cli.moveUp", { cli: kindName(tool.kind) })}
-                          disabled={cliOrderIndex(tool.kind, cliOrder) <= 0}
-                          onClick={() => shiftCli(tool.kind, "up")}
-                          data-cli-move-up={tool.kind}
-                        >
-                          <ChevronUp size={16} aria-hidden />
-                        </button>
-                        <button
-                          type="button"
-                          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
-                          aria-label={t("agents.runner.cli.moveDown", { cli: kindName(tool.kind) })}
-                          title={t("agents.runner.cli.moveDown", { cli: kindName(tool.kind) })}
-                          disabled={cliOrderIndex(tool.kind, cliOrder) >= cliOrder.length - 1}
-                          onClick={() => shiftCli(tool.kind, "down")}
-                          data-cli-move-down={tool.kind}
-                        >
-                          <ChevronDown size={16} aria-hidden />
-                        </button>
                         {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
                           <Button
                             size="sm"
@@ -1280,6 +1324,8 @@ export function RunnerControlSkeleton() {
       </div>
       {[0, 1, 2].map((i) => (
         <div key={i} className={CLI_ROW}>
+          <SkeletonBar className="size-8 shrink-0" />
+          <SkeletonBar className="size-8 shrink-0" />
           <SkeletonBar className="size-6 shrink-0" />
           <div className="min-w-0 flex-1 space-y-1.5">
             <SkeletonBar className="h-3.5 w-28" />
