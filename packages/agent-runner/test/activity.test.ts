@@ -447,6 +447,10 @@ describe("what a command line does", () => {
     expect(parsed.text).toBe("检查完成。");
     expect(parsed.inputTokens).toBe(2_367_217);
     expect(parsed.contextTokens).toBeUndefined();
+    expect(parsed.cumulativeUsageOnly).toBe(true);
+    const resolved = resolveCliContext("grok-build", asOneAnswer(grok), { fallbackModel: "grok-4.7" });
+    expect(resolved.contextTokens).toBeUndefined();
+    expect(resolved.cumulativeUsageOnly).toBe(true);
     const progress: RunProgress[] = [];
     const watcher = watchRun((p) => progress.push(p));
     watcher(Buffer.from(`${grok}\n`));

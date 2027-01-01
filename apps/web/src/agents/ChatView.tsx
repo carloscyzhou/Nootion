@@ -1501,6 +1501,7 @@ function Conversation({
     },
     enabled: !!chat,
     // News come by themselves; this only makes up for a lost one.
+    refetchOnWindowFocus: true,
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return false;
@@ -1852,7 +1853,9 @@ function Conversation({
   const catalogLimit = agent ? modelContextLimit(previewModel, agent.tuning) : null;
   const storedLimitMatches = !activeChat?.model || !chatModel || activeChat.model === chatModel || activeChat.model === set.model;
   const previewContextLimit = chatPreviewContextLimit(activeChat?.contextLimit, storedLimitMatches, activeChat?.contextTokens, catalogLimit, modelContextLimit(previewModel));
-  const compactWarn = activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
+  const occupancy = activeChat?.contextTokens;
+  const occupancyOverWindow = occupancy != null && previewContextLimit != null && occupancy > previewContextLimit;
+  const compactWarn = !occupancyOverWindow && activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
   const triggerCompact = () => {
     if (!chat || waiting || say.isPending || agent?.kind !== "codex") return;
     say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });

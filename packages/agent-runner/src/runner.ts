@@ -718,19 +718,10 @@ export class AgentRunner {
 
   /** The command line said that its plan is used up: nothing is started until it is there again. */
   private async outOfQuota(err: QuotaError, countCycle = false): Promise<void> {
-    const session = this.checkSession();
-    if (!session.guiAvailable) {
-      if (this.probeTimer) {
-        clearTimeout(this.probeTimer);
-        this.probeTimer = null;
-      }
-      this.tries = 0;
-      this.loopStopped = false;
-      this.quota = { state: "unknown", reason: session.hint, resetsAt: null, probe: guiSessionUnknownProbe(session) };
-      this.log("warn", `${session.hint} (${session.reason}); downgraded probe/auth signal to unknown (non-blocking)`);
-      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
-      return;
-    }
+    /**
+     * A quota error from a run that already happened is evidence.
+     * A missing GUI session only makes a later keychain probe unreliable; it must not turn that error into "unknown" and retry at once.
+     */
     const wasOut = this.usedUp;
     if (!wasOut) this.tries = 0;
     const key = quotaReasonKey(err.signedOut, err.message);
@@ -797,17 +788,10 @@ export class AgentRunner {
   private async tryPlan(): Promise<void> {
     if (!this.running || !this.usedUp || this.probeDisabled || this.loopStopped) return;
     const session = this.checkSession();
-    if (!session.guiAvailable) {
-      const unknownProbe = guiSessionUnknownProbe(session);
-      this.quota = { state: "unknown", reason: session.hint, resetsAt: null, probe: unknownProbe };
-      this.tries = 0;
-      this.oddTries = 0;
-      this.log("warn", `${session.hint} (${session.reason}); skipping probe and reporting unknown (non-blocking)`);
-      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
-      this.toAnswer.push(...this.postponed.splice(0));
-      void this.answerNext();
-      void this.readMessages();
-      void this.reconcileAndWork();
+    /** A caller-supplied probe does not need the login keychain. The default probe does, and without it the hold stays. */
+    if (!session.guiAvailable && !this.config.probe) {
+      this.log("warn", `${session.hint} (${session.reason}); keeping the quota hold until a GUI session can probe`);
+      this.planProbe();
       return;
     }
     const signedOut = this.quota!.state === "signed_out";
@@ -1800,9 +1784,11 @@ export class AgentRunner {
       runSignal.throwIfAborted();
       const seen: RunProgress = {};
       const fallbackModel = model || me.tuning?.defaults?.model || this.usualModelNow();
-      const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
+      const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string, cumulativeUsageOnly = false) => {
         if (!opts?.updateContext) return {};
         const limit = resolveTrustedLimit(ctxLimit, ranModel || fallbackModel);
+        /** Grok's result usage sums every model call. That sum is not the window, even when it still fits. */
+        if (cumulativeUsageOnly) return { contextTokens: null, ...(limit !== null ? { contextLimit: limit } : {}) };
         if (ctxTokens !== undefined) {
           // Cumulative usage can exceed the window. Clear the stored count so the ring does not show a percent above 100.
           if (limit !== null && ctxTokens > limit) return { contextTokens: null, contextLimit: limit };
@@ -1842,7 +1828,7 @@ export class AgentRunner {
         }
         throw err;
       });
-      const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model);
+      const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model, said.cumulativeUsageOnly);
       if (said.tokensUsed > 0 || said.costCentsUsed > 0 || "contextTokens" in ctxPatch || "contextLimit" in ctxPatch) {
         await this.sendHeartbeat(this.usedIn(said, fallbackModel), { chatId: ctx.chat.id, ...ctxPatch });
       }

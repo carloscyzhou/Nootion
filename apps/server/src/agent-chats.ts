@@ -647,6 +647,10 @@ export function createAgentChats(app: FastifyInstance) {
     const compactCfg = normalizeChatAutoCompactConfig(row);
     const effectiveLimit = row.contextLimit ?? resolveModelContextLimit(row.agentId, row.model);
     const occupancy = measuredContextTokens(row.contextTokens, effectiveLimit);
+    /** A stored count above the window is a leftover cumulative total. Drop it so a later read cannot revive the percent. */
+    if (occupancy === null && typeof row.contextTokens === "number" && typeof effectiveLimit === "number" && row.contextTokens > effectiveLimit) {
+      db.update(agentChats).set({ contextTokens: null }).where(eq(agentChats.id, row.id)).run();
+    }
     const autoCompact = evaluateChatAutoCompact({
       mode: compactCfg.autoCompactMode,
       customThreshold: compactCfg.autoCompactThreshold,

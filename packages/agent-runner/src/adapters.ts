@@ -78,6 +78,8 @@ export interface CliExecutionResult {
   outputTokens?: number;
   /** Latest turn's real context window occupancy in tokens (input + cache). */
   contextTokens?: number;
+  /** True when the command line only reported the sum of several model calls, not the current window. */
+  cumulativeUsageOnly?: boolean;
   /** Model context window limit in tokens (CLI contextWindow or known model table; omitted when unknown). */
   contextLimit?: number;
   /** The model that ran, when the command line said so. */
@@ -382,6 +384,8 @@ export function parseCliUsageAndOutput(
   inputTokens: number;
   outputTokens: number;
   contextTokens?: number;
+  /** True when usage is the sum of several model calls and must not be stored as window occupancy. */
+  cumulativeUsageOnly?: boolean;
   contextLimit?: number;
   model?: string;
   costCentsUsed: number;
@@ -391,6 +395,8 @@ export function parseCliUsageAndOutput(
   let text = rawOutput.trim();
   let used = readUsage(null);
   let contextTokens: number | undefined;
+  /** True when the result only summed several model calls and gave no last-call occupancy. */
+  let cumulativeUsageOnly = false;
   let contextLimit: number | undefined;
   let model: string | undefined;
   let costCentsUsed = 0;
@@ -522,6 +528,12 @@ export function parseCliUsageAndOutput(
       limitOf(model) ??
       undefined;
 
+    /** A summed turn is not the window. Keep an explicit last-call count when the command line gave one. */
+    if (parsed.cumulativeUsageOnly && !(typeof parsed.contextTokens === "number" && parsed.contextTokens > 0)) {
+      cumulativeUsageOnly = true;
+      contextTokens = undefined;
+    }
+
     // Never pass off usage that cannot fit in the model window as single-turn context occupancy.
     if (contextTokens !== undefined && contextLimit !== undefined && contextTokens > contextLimit) {
       contextTokens = undefined;
@@ -555,6 +567,7 @@ export function parseCliUsageAndOutput(
     inputTokens: used.inputTokens,
     outputTokens: used.outputTokens,
     ...(contextTokens ? { contextTokens } : {}),
+    ...(cumulativeUsageOnly ? { cumulativeUsageOnly: true } : {}),
     ...(contextLimit ? { contextLimit } : {}),
     ...(model ? { model } : {}),
     costCentsUsed,
@@ -607,7 +620,7 @@ export interface CliAnswerInput {
   tune?: CliTune;
 }
 
-export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "contextTokens" | "contextLimit" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "contextTokens" | "cumulativeUsageOnly" | "contextLimit" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
   if (input.prompt) return input.prompt;
@@ -699,9 +712,13 @@ export function resolveCliContext(
   const contextTokens = rollout?.contextTokens ?? parsed.contextTokens;
   const contextLimit = parsed.contextLimit ?? limitOf(parsed.model);
   const model = parsed.model ?? rollout?.model;
+  /** A local session file can still give the last call. Without it, a summed turn stays unmeasured. */
+  const cumulativeUsageOnly = Boolean(parsed.cumulativeUsageOnly) && rollout?.contextTokens == null;
+  const { contextTokens: _parsedTokens, cumulativeUsageOnly: _parsedCumulative, ...rest } = parsed;
   return {
-    ...parsed,
-    ...(contextTokens ? { contextTokens } : {}),
+    ...rest,
+    ...(contextTokens && !cumulativeUsageOnly ? { contextTokens } : {}),
+    ...(cumulativeUsageOnly ? { cumulativeUsageOnly: true } : {}),
     ...(contextLimit ? { contextLimit } : {}),
     ...(model ? { model } : {}),
   };
@@ -741,6 +758,7 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     inputTokens: resolved.inputTokens,
     outputTokens: resolved.outputTokens,
     ...(resolved.contextTokens ? { contextTokens: resolved.contextTokens } : {}),
+    ...(resolved.cumulativeUsageOnly ? { cumulativeUsageOnly: true } : {}),
     ...(resolved.contextLimit ? { contextLimit: resolved.contextLimit } : {}),
     model: resolved.model,
     costCentsUsed: resolved.costCentsUsed,
