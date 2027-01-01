@@ -3,7 +3,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { AgentInfo, PersonalRunnerInfo } from "@nootion/shared";
+import { t, type AgentInfo, type PersonalRunnerInfo } from "@nootion/shared";
 import type { AgentInSpaces, AgentSpace } from "../src/agents/data";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -40,6 +40,8 @@ function agent(extra: Partial<AgentInfo> = {}): AgentInfo {
     machine: "mac-a",
     model: "claude-opus-5-6",
     effort: "high",
+    tasksAtOnce: 3,
+    duty: "Keep the board",
     tuning: {
       model: true,
       models: [
@@ -206,6 +208,9 @@ describe("the accounts page CLI editor and empty states", () => {
     const modal = () => document.body.querySelector("[data-cli-edit-modal]");
     expect(modal()).not.toBeNull();
     expect(modal()!.textContent).toContain("Claude Opus 5.6");
+    expect(modal()!.querySelector("[data-cli-edit-presets]")).not.toBeNull();
+    expect(modal()!.querySelector("[data-cli-edit-duty]")).not.toBeNull();
+    expect(modal()!.textContent).toContain(t("agents.atOnce"));
 
     click(modal()!.querySelector("[data-picker]")!);
     const haiku = document.body.querySelector('[data-value="claude-haiku-5-5"]');
@@ -221,7 +226,7 @@ describe("the accounts page CLI editor and empty states", () => {
     await settle();
     expect(modal()!.textContent).toContain("Claude Haiku 5.5");
     expect(modal()!.textContent).not.toContain("Claude Opus 5.6");
-    const effortPicker = [...modal()!.querySelectorAll("[data-picker]")].at(-1)!;
+    const effortPicker = modal()!.querySelector(`[data-picker="${t("agents.effort")}"]`)!;
     click(effortPicker);
     const effortValues = [...document.body.querySelectorAll("[role='option']")].map((el) => el.getAttribute("data-value"));
     expect(effortValues).toContain("low");
@@ -229,7 +234,7 @@ describe("the accounts page CLI editor and empty states", () => {
     expect(effortValues).not.toContain("medium");
   });
 
-  it("does not open an empty editor when neither model nor effort can be chosen", async () => {
+  it("opens the CLI editor for concurrency and duty when neither model nor effort can be chosen", async () => {
     const locked = agent({
       model: "",
       effort: "",
@@ -244,8 +249,13 @@ describe("the accounts page CLI editor and empty states", () => {
     await settle();
     await vi.waitFor(() => expect(host.querySelector("[data-cli-toggle='claude-code']")).not.toBeNull());
     click(host.querySelector("[data-cli-toggle='claude-code']")!);
-    expect(host.querySelector("[data-cli-edit]")).toBeNull();
-    expect(document.body.querySelector("[data-cli-edit-modal]")).toBeNull();
+    await vi.waitFor(() => expect(host.querySelector("[data-cli-edit]")).not.toBeNull());
+    click(host.querySelector("[data-cli-edit]")!);
+    const modal = document.body.querySelector("[data-cli-edit-modal]");
+    expect(modal).not.toBeNull();
+    expect(modal!.querySelector("[data-cli-edit-duty]")).not.toBeNull();
+    expect(modal!.textContent).toContain(t("agents.atOnce"));
+    expect(modal!.querySelector("[data-cli-edit-presets]")).toBeNull();
   });
 
   it("disables copying when the runner has no working directory", async () => {

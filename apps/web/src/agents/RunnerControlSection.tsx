@@ -65,7 +65,6 @@ import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { mostTelling } from "./AgentView";
 import type { AgentInSpaces } from "./data";
-import { canChooseEffort, canChooseModel } from "./ModelPicker";
 import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaModelLayer, quotaText, Segments } from "./parts";
 import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
@@ -925,11 +924,7 @@ export function RunnerControlSection({
                             }
                             onEditThreshold={() => onEditThreshold(row)}
                             onRename={row.shown ? (name) => onRenameAccount(row, name) : undefined}
-                            onEditCli={
-                              row.shown && onEditCli && (canChooseModel(row.shown) || canChooseEffort(row.shown))
-                                ? () => onEditCli(row)
-                                : undefined
-                            }
+                            onEditCli={row.shown && onEditCli ? () => onEditCli(row) : undefined}
                           />
                         ))}
                       </ul>

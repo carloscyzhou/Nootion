@@ -788,7 +788,7 @@ interface ChatContextProps {
 function contextUsage({ contextLimit, contextTokens }: ChatContextProps) {
   const limit = contextLimit && contextLimit > 0 ? contextLimit : 0;
   const reported = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
-  // A count above the window is cumulative usage, not occupancy. Show the pending mark instead of a percent over 100.
+  // A count above the window is cumulative usage, not occupancy.
   const used = reported != null && limit && reported > limit ? null : reported;
   const pending = Boolean(limit) && used == null;
   const pct = limit && used != null ? Math.round(100 * used / limit) : null;
@@ -800,8 +800,9 @@ export function ChatContextRing(props: ChatContextProps) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const { limit, pending, pct, usage } = contextUsage(props);
-  if (!limit) return null;
-  const label = pending || pct == null || !Number.isFinite(pct) ? "–" : pct + "%";
+  // Show the ring only when the window occupancy is a real count inside the window.
+  if (!limit || pending || pct == null || !Number.isFinite(pct)) return null;
+  const label = pct + "%";
   const fill = pct == null ? 0 : Math.max(0, Math.min(100, pct));
   const tone = pending ? "text-dim" : (pct ?? 0) >= 95 ? "text-bad" : (pct ?? 0) >= 80 ? "text-warn" : "text-accent";
   return (
@@ -1702,7 +1703,6 @@ function Conversation({
   const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
-  const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
   const hasActiveTurn = chatSendModeVisible(answered, chat?.agentId, liveReplyToId, optimisticById.get(answered?.id ?? "")?.status === "failed");
@@ -1731,7 +1731,7 @@ function Conversation({
   };
   /** Apply queue edits on the cached conversation at once, then confirm with the server. */
   const runQueueAction = (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => {
-    if (!chat) return;
+    if (!chat || body.messageId.startsWith("opt-")) return;
     const key = ["agents", spaceId, "chat", chat.id] as const;
     const target = serverMessages.find((m) => m.id === body.messageId);
     if ((body.action === "remove" || body.action === "promote" || body.action === "reorder") && !queuedMessageStillWaiting(serverMessages, body.messageId, liveReplyToId)) {
@@ -1988,7 +1988,7 @@ function Conversation({
     requestAnimationFrame(() => box.current?.focus());
   };
   const recall = async (m: AgentMessageInfo, active = false) => {
-    if (!chat || recallingIds.current.has(m.id)) return;
+    if (!chat || recallingIds.current.has(m.id) || m.id.startsWith("opt-")) return;
     if (!active && !queuedMessageStillWaiting(serverMessages, m.id, liveReplyToId)) {
       noteQueueAlreadyProcessing(chat.id, m);
       return;
@@ -2097,7 +2097,7 @@ function Conversation({
         programmaticScrollRef.current = false;
       });
     }
-  }, [last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length]);
+  }, [last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
@@ -2408,7 +2408,7 @@ function Conversation({
                 programmatic: programmaticScrollRef.current,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
-                upThreshold: 24,
+                upThreshold: 96,
               });
               if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
                 void loadOlder();
@@ -2613,9 +2613,9 @@ function Conversation({
                     setQueueNotice(null);
                   }}
                 />
-                {chat && serverQueued.length > 0 && (
+                {chat && queued.filter((m) => m.fromType === "human").length > 0 && (
                   <PendingQueueBar
-                    items={serverQueued}
+                    items={queued.filter((m) => m.fromType === "human")}
                     busy={queueAct.isPending}
                     room={AGENT_MAX_FILES - files.items.length}
                     onRecall={(m) => void recall(m)}
@@ -3168,61 +3168,64 @@ export function PendingQueueBar({
         </span>
       </div>
       <ul className="ag-scroll max-h-16 divide-y divide-line overflow-y-auto overscroll-contain">
-        {items.map((m, idx) => (
-          <li key={m.id} className="flex h-8 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
-            <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
-            <span className="min-w-0 flex-1 truncate text-ink" title={queuePreviewText(m.body, 200) || m.body}>
-              {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
-            </span>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <IconButton
-                label={t("agents.chat.queue.up")}
-                disabled={busy || idx === 0}
-                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
-                className="size-6 rounded-md disabled:opacity-40"
-                data-queue-up={m.id}
-              >
-                <ChevronUp size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.down")}
-                disabled={busy || idx === items.length - 1}
-                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
-                className="size-6 rounded-md disabled:opacity-40"
-                data-queue-down={m.id}
-              >
-                <ChevronDown size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.edit")}
-                disabled={busy || m.files.length > room}
-                onClick={() => onRecall(m)}
-                className="size-6 rounded-md disabled:opacity-40"
-                data-queue-edit={m.id}
-              >
-                <Pencil size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.promote")}
-                disabled={busy}
-                onClick={() => onAction({ action: "promote", messageId: m.id })}
-                className="size-6 rounded-md text-accent hover:text-accent disabled:opacity-40"
-                data-queue-promote={m.id}
-              >
-                <Zap size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.remove")}
-                disabled={busy}
-                onClick={() => onAction({ action: "remove", messageId: m.id })}
-                className="size-6 rounded-md hover:text-bad disabled:opacity-40"
-                data-queue-remove={m.id}
-              >
-                <Trash2 size={13} />
-              </IconButton>
-            </div>
-          </li>
-        ))}
+        {items.map((m, idx) => {
+          const pending = m.id.startsWith("opt-");
+          return (
+            <li key={m.id} className="flex h-8 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
+              <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
+              <span className="min-w-0 flex-1 truncate text-ink" title={queuePreviewText(m.body, 200) || m.body}>
+                {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
+              </span>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <IconButton
+                  label={t("agents.chat.queue.up")}
+                  disabled={busy || pending || idx === 0}
+                  onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
+                  className="size-6 rounded-md disabled:opacity-40"
+                  data-queue-up={m.id}
+                >
+                  <ChevronUp size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.down")}
+                  disabled={busy || pending || idx === items.length - 1}
+                  onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
+                  className="size-6 rounded-md disabled:opacity-40"
+                  data-queue-down={m.id}
+                >
+                  <ChevronDown size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.edit")}
+                  disabled={busy || pending || m.files.length > room}
+                  onClick={() => onRecall(m)}
+                  className="size-6 rounded-md disabled:opacity-40"
+                  data-queue-edit={m.id}
+                >
+                  <Pencil size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.promote")}
+                  disabled={busy || pending}
+                  onClick={() => onAction({ action: "promote", messageId: m.id })}
+                  className="size-6 rounded-md text-accent hover:text-accent disabled:opacity-40"
+                  data-queue-promote={m.id}
+                >
+                  <Zap size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.remove")}
+                  disabled={busy || pending}
+                  onClick={() => onAction({ action: "remove", messageId: m.id })}
+                  className="size-6 rounded-md hover:text-bad disabled:opacity-40"
+                  data-queue-remove={m.id}
+                >
+                  <Trash2 size={13} />
+                </IconButton>
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -3756,17 +3759,6 @@ export const Said = memo(function Said({
           )}
           {onReferenceToChat && m.body.trim() && (
             <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
-          )}
-          {onEdit && onAgain && (
-            <IconButton
-              label={t("agents.chat.edit")}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onEdit(true)}
-              className="size-8 rounded-lg"
-              data-chat-edit-open=""
-            >
-              <Pencil size={16} />
-            </IconButton>
           )}
           {onAgain && (
             <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">

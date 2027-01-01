@@ -14,6 +14,7 @@ import {
   evaluateChatAutoCompact,
   isQuotaThresholdReached,
   capChatTrace,
+  CHAT_ACTIVITY_MAX,
   lightModel,
   modelContextLimit,
   PLAN_TOOL_ID,
@@ -1735,7 +1736,7 @@ export class AgentRunner {
         };
         if (entry.id) liveById.set(entry.id, liveTools.length);
         liveTools.push(entry);
-        if (liveTools.length > 60) {
+        if (liveTools.length > CHAT_ACTIVITY_MAX) {
           liveTools.splice(0, liveTools.length, ...capChatTrace(liveTools));
           liveById.clear();
           liveTools.forEach((item, i) => {

@@ -1055,7 +1055,7 @@ export function lastTools<T extends { id?: string; name?: string }>(tools: T[], 
 }
 
 /** Ordinary tool calls kept in a chat trace, besides the plan and public thoughts. */
-export const CHAT_ORDINARY_TOOLS = 60;
+export const CHAT_ORDINARY_TOOLS = 160;
 /** Hard cap on a chat trace, including pinned thoughts, so activity posts stay within the schema. */
 export const CHAT_ACTIVITY_MAX = 200;
 

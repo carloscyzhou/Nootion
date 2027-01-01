@@ -32,4 +32,10 @@ describe("a cell's popup editor", () => {
   it("never goes past the top of the window", () => {
     expect(popoverPlacement(cell(120), 760, VIEWPORT).top).toBe(POPOVER_MARGIN);
   });
+
+  it("stays inside a visual viewport that starts below the layout top", () => {
+    const placed = popoverPlacement(cell(500), 200, 300, undefined, 280);
+    expect(placed.top).toBeGreaterThanOrEqual(280 + POPOVER_MARGIN);
+    expect(placed.top + 200).toBeLessThanOrEqual(280 + 300 - POPOVER_MARGIN);
+  });
 });

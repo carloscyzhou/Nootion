@@ -301,6 +301,11 @@ describe("Stage 2 UI helpers", () => {
       nextMobileHeaderState({ scrollTop: 60, lastScrollTop: 120, collapsed: true, programmatic: false, keyboardOpen: false, nowMs: 1300, lastToggleMs: 1000 }),
     ).toMatchObject({ collapsed: false, toggled: true });
 
+    // A short upward swipe stays collapsed when the chat asks for a longer pull.
+    expect(
+      nextMobileHeaderState({ scrollTop: 60, lastScrollTop: 120, collapsed: true, programmatic: false, keyboardOpen: false, nowMs: 1300, lastToggleMs: 1000, upThreshold: 96 }),
+    ).toMatchObject({ collapsed: true, toggled: false });
+
     // Virtual keyboard forces compact
     expect(
       nextMobileHeaderState({ scrollTop: 0, lastScrollTop: 0, collapsed: false, programmatic: false, keyboardOpen: true, nowMs: 1500, lastToggleMs: 1000 }),

@@ -8,6 +8,7 @@ import {
   type MessageKey,
   planWithoutApiKeyWindows,
   sortPlanWindows,
+  TASKS_AT_ONCE,
   t,
   type AgentDispatchQuotaThreshold,
   type AgentInfo,
@@ -32,6 +33,7 @@ import {
   IconButton,
   kindName,
   limitingWindow,
+  Picker,
   quotaText,
   quotaWindowDetails,
   quotaWindowKind,
@@ -219,9 +221,9 @@ export function QuotaView({
         grouped.removed.find((row) => row.shown && (row.shown.identityId === editingCliId || row.shown.id === editingCliId))?.shown)) ||
     null;
 
-  /** Saves the CLI model or effort and keeps the dialog on the live agent record. */
+  /** Saves the CLI model, effort, presets, concurrency, or duty and keeps the dialog on the live agent record. */
   const saveCli = useMutation({
-    mutationFn: (change: { model?: string; effort?: string }) => {
+    mutationFn: (change: { model?: string; effort?: string; presets?: AgentInfo["presets"]; tasksAtOnce?: number; duty?: string }) => {
       if (!editingCli) throw new Error("No CLI to update.");
       return api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change });
     },
@@ -301,7 +303,6 @@ export function QuotaView({
             onRenameAccount={(row, name) => saveRename(row, name)}
             onEditCli={(row) => {
               if (!row.shown) return;
-              if (!canChooseModel(row.shown) && !canChooseEffort(row.shown)) return;
               saveCli.reset();
               setEditingCliId(row.shown.identityId);
             }}
@@ -529,7 +530,7 @@ export function QuotaView({
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
 
-      {editingCli && (canChooseModel(editingCli) || canChooseEffort(editingCli)) && (
+      {editingCli && (
         <Modal title={t("agents.quota.cliEdit")} onClose={() => setEditingCliId(null)}>
           <div className="space-y-3" data-cli-edit-modal={editingCli.identityId}>
             {canChooseModel(editingCli) && (
@@ -547,6 +548,70 @@ export function QuotaView({
                 onChange={(change) => saveCli.mutate(change)}
               />
             )}
+            {editingCli.tuning && (canChooseModel(editingCli) || canChooseEffort(editingCli)) && (
+              <div className="space-y-2" data-cli-edit-presets="">
+                <p className="text-xs font-medium text-ink">{t("agents.presets")}</p>
+                {(
+                  [
+                    ["simple", "agents.presets.simple"],
+                    ["complex", "agents.presets.complex"],
+                  ] as const
+                ).map(([tier, labelKey]) => {
+                  const preset = editingCli.presets?.[tier] ?? { model: "", effort: "" };
+                  const presetAgent = { ...editingCli, model: preset.model, effort: preset.effort };
+                  return (
+                    <div key={tier} className="flex min-h-11 flex-wrap items-center gap-2" data-cli-edit-preset={tier}>
+                      <span className="shrink-0 text-sm text-ink">{t(labelKey)}</span>
+                      <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+                        {canChooseModel(presetAgent) && (
+                          <ModelPicker
+                            agent={presetAgent}
+                            usual={editingCli.model}
+                            disabled={saveCli.isPending}
+                            onChange={(change) => saveCli.mutate({ presets: { [tier]: { model: change.model ?? preset.model, effort: change.effort ?? preset.effort } } })}
+                          />
+                        )}
+                        {canChooseEffort(presetAgent) && (
+                          <EffortPicker
+                            agent={presetAgent}
+                            disabled={saveCli.isPending}
+                            onChange={(change) => saveCli.mutate({ presets: { [tier]: { model: change.model ?? preset.model, effort: change.effort ?? preset.effort } } })}
+                          />
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <label className="flex min-h-11 items-center justify-between gap-3 text-sm text-ink">
+              <span>{t("agents.atOnce")}</span>
+              <Picker
+                bare
+                arrow
+                disabled={saveCli.isPending}
+                label={t("agents.atOnce")}
+                options={Array.from({ length: TASKS_AT_ONCE.max }, (_, i) => ({ value: `${i + 1}`, label: i ? `${i + 1}` : t("agents.atOnce.one") }))}
+                value={`${editingCli.tasksAtOnce || 1}`}
+                onChange={([n]) => saveCli.mutate({ tasksAtOnce: Number(n) })}
+              />
+            </label>
+            <label className="block space-y-1 text-sm text-ink">
+              <span>{t("agents.team.duty")}</span>
+              <textarea
+                key={editingCli.identityId}
+                defaultValue={editingCli.duty}
+                maxLength={500}
+                rows={3}
+                disabled={saveCli.isPending}
+                className="w-full rounded-lg border border-line bg-card px-3 py-2 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                data-cli-edit-duty=""
+                onBlur={(event) => {
+                  const duty = event.currentTarget.value.trim();
+                  if (duty !== editingCli.duty) saveCli.mutate({ duty });
+                }}
+              />
+            </label>
             <ErrorText error={saveCli.error} />
             {saveCli.isError && saveCli.variables && (
               <div className="flex justify-end">

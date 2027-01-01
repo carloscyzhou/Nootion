@@ -74,6 +74,15 @@ describe("the plans of the agents", () => {
     expect(windowName({ name: "", minutes: null })).toBe("Limit");
   });
 
+  it("shows a plan window period and model pool on two lines", () => {
+    const html = renderToStaticMarkup(
+      createElement(Limit, { window: { name: "Claude and GPT models", minutes: 300, usedPercent: 10, resetsAt: null } }),
+    );
+    expect(html).toContain("Claude and GPT models");
+    expect(html).toContain("h-24");
+    expect(html.indexOf("Claude and GPT models")).toBeGreaterThan(html.indexOf("5"));
+  });
+
   it("shows extra paid usage as money, not as a remaining percentage", () => {
     const html = renderToStaticMarkup(
       createElement(Limit, { window: { name: "pay-as-you-go", minutes: null, usedPercent: 0, resetsAt: null, usedCents: 0, limitCents: 500 } }),

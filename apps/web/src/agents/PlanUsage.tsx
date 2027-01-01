@@ -65,7 +65,7 @@ export function whyNoPlan({ kind, plan, name }: Pick<AgentInfo, "kind" | "plan">
 const ROW = "flex flex-col gap-3 p-4 @3xl:p-5";
 /** One of which nothing is known: why, in place of its limits. They stand last. */
 const BARE = "flex h-20 items-center gap-3 px-4 @3xl:px-5";
-const CELL = "h-20 min-w-0";
+const CELL = "h-24 min-w-0";
 /** Side by side; on a phone two by two, or one under the other when there are only two: two rows either way. */
 const cells = (count: number) => `grid gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6 ${count > 2 ? "grid-cols-2" : "grid-cols-1"}`;
 
@@ -159,8 +159,9 @@ export function PlanSkeleton({ rows, bare }: { rows: number; bare: number }) {
           <div className={cells(4)}>
             {[0, 1, 2, 3].map((c) => (
               <div key={c} className={CELL}>
-                <SkeletonBar className="h-3 w-20" />
-                <SkeletonBar className="mt-3 h-5 w-24" />
+                <SkeletonBar className="h-3 w-16" />
+                <SkeletonBar className="mt-1 h-3 w-24" />
+                <SkeletonBar className="mt-2 h-5 w-24" />
                 <SkeletonBar className="mt-3 h-1 w-full" />
                 <SkeletonBar className="mt-3 h-3 w-24" />
               </div>
@@ -222,9 +223,11 @@ export function Limit({ window: w, plan, quota }: { window: AgentPlanWindow; pla
         : time && t("agents.plan.resets", { time });
   return (
     <li className={CELL}>
-      <p className="flex min-w-0 items-center gap-2 text-xs text-dim" title={name}>
-        <span className="truncate">{length}</span>
-        {of && <span className="truncate rounded-md bg-fill px-1.5 py-0.5 text-ink">{of}</span>}
+      <p className="h-4 truncate text-xs text-dim" title={length}>
+        {length}
+      </p>
+      <p className="h-4 truncate text-xs text-ink" title={of || name}>
+        {of || "\u00a0"}
       </p>
       {shownPercent === null ? (
         <p className="truncate text-sm leading-7 text-dim" title={left}>

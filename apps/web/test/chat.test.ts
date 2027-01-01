@@ -1016,7 +1016,15 @@ it("keeps earlier public thoughts when a chat trace grows past the tool cap", ()
   expect(kept.some((u) => u.id === "t60")).toBe(true);
   const capped = capChatTrace(tools);
   expect(capped.map((u) => u.id)).toContain("said-1");
+  expect(capped.some((u) => u.id === "t0")).toBe(true);
   expect(capped.length).toBeLessThanOrEqual(200);
+  const long = capChatTrace([
+    ...tools,
+    ...Array.from({ length: 120 }, (_, i) => ({ id: `u${i}`, at, name: "Read", what: `g${i}`, status: "success" as const })),
+  ]);
+  expect(long.filter((u) => u.name === "Read")).toHaveLength(160);
+  expect(long.some((u) => u.id === "t0")).toBe(false);
+  expect(long.map((u) => u.id)).toContain("said-1");
 });
 
 it("folds the whole process once the reply is out", () => {
@@ -1191,14 +1199,12 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(ring).toContain('aria-expanded="false"');
     expect(ring).not.toContain('type="range"');
     expect(ring).not.toContain("data-context-compact-button");
-    expect(render(ChatContextRing, true, 101000, 100000)).toContain("–");
+    expect(render(ChatContextRing, true, 101000, 100000)).toBe("");
     expect(render(ChatContextRing, true, 101000, 100000)).not.toContain("101%");
     expect(render(ChatContextRing, true, 100, null)).toBe("");
     expect(render(ChatContextRing, true, 0, 100000)).toContain("0%");
     const pending = render(ChatContextRing, true, null, 100000);
-    expect(pending).toContain("–");
-    expect(pending).not.toContain("%");
-    expect(pending).toContain("h-7");
+    expect(pending).toBe("");
     const panel = render(ChatContextPopoverBody, true, 46000, 100000);
     expect(panel).toContain('value="75"');
     expect(panel).toContain("data-context-compact-button");
@@ -1208,13 +1214,13 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(unsupportedRing).toContain("46%");
     expect(unsupportedRing).toContain("h-7");
     const unsupportedPending = render(ChatContextRing, false, null, 100000);
-    expect(unsupportedPending).toContain("–");
+    expect(unsupportedPending).toBe("");
     expect(render(ChatContextRing, false, 100, null)).toBe("");
     const unsupported = render(ChatContextPopoverBody, false, 100, 100000);
     expect(unsupported).not.toContain('type="range"');
     expect(unsupported).not.toContain("data-context-compact-button");
     expect(unsupported).toMatch(/100[,.]?000/);
-    expect(render(ChatContextRing, false, null, 200000)).toContain("<circle");
+    expect(render(ChatContextRing, false, null, 200000)).toBe("");
   });
 
   it("recalculates auto-compact when switching modes", () => {
@@ -1442,8 +1448,7 @@ describe("historical conversation per-message reference action", () => {
       }),
     );
     expect(editableHtml).toContain("data-chat-retry");
-    // A sent message can be edited and run again (bug cc26f69a): the pencil opens the editor.
-    expect(editableHtml).toContain("data-chat-edit-open");
+    expect(editableHtml).not.toContain("data-chat-edit-open");
     expect(agentHtml).toContain("Quote from here");
   });
 
