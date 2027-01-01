@@ -1000,12 +1000,9 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     const popHtml = renderToStaticMarkup(
       createElement(ChatContextPopoverBody, {
         modelValue: "48K / 258.4K (19%)",
-        compactValue: "48K / 193.8K tokens (25%)",
         compactHint: "Auto 75% of window · alerts at ≥80%",
         contextPct: 19,
-        compactPct: 25,
         contextBarTone: "bg-accent",
-        compactBarTone: "bg-accent",
         autoCompact: autoTokenCompact,
         config: { autoCompactMode: "auto", autoCompactThreshold: null, autoCompactUnit: "chars" },
         contextLimit: 258_400,
@@ -1017,7 +1014,19 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     );
     expect(popHtml).toContain("data-chat-context-popover");
     expect(popHtml).toContain("48K / 258.4K (19%)");
-    expect(popHtml).toContain("48K / 193.8K tokens (25%)");
+    expect(popHtml).not.toContain("48K / 193.8K tokens (25%)");
+    expect(popHtml.match(/transition-\[width\]/g)).toHaveLength(1);
+    const chars = evaluateChatAutoCompact({ mode: "custom", customUnit: "chars", customThreshold: 194000,
+      contextTokens: 56700, contextLimit: 258400, chars: 402, messageCount: 5 });
+    const charHtml = renderToStaticMarkup(createElement(ChatContextPopoverBody, {
+      modelValue: "56.7K / 258.4K (22%)", contextPct: 22,
+      contextBarTone: "bg-accent", autoCompact: chars, canEditConfig: true, onChangeConfig: noop,
+      canCompact: true, onCompact: noop,
+    }));
+    expect(charHtml).toContain("56.7K / 258.4K (22%)");
+    expect(charHtml).toContain("Uncompressed text");
+    expect(charHtml).toContain("402");
+    expect(charHtml).not.toContain("(0%)");
     expect(popHtml).toContain("data-context-autocompact-settings");
     expect(popHtml).toContain('data-autocompact-mode="auto"');
     expect(popHtml).not.toContain('data-autocompact-mode="custom"');
@@ -1032,11 +1041,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     const customPopHtml = renderToStaticMarkup(
       createElement(ChatContextPopoverBody, {
         modelValue: "48K / 258.4K (19%)",
-        compactValue: "48K / 120K tokens (40%)",
         contextPct: 19,
-        compactPct: 40,
         contextBarTone: "bg-accent",
-        compactBarTone: "bg-accent",
         config: { autoCompactMode: "custom", autoCompactThreshold: 120_000, autoCompactUnit: "tokens" },
         contextLimit: 258_400,
         canEditConfig: true,
@@ -1064,11 +1070,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     const offPopHtml = renderToStaticMarkup(
       createElement(ChatContextPopoverBody, {
         modelValue: "200K / 258.4K (77%)",
-        compactValue: "Off",
         contextPct: 77,
-        compactPct: 0,
         contextBarTone: "bg-accent",
-        compactBarTone: "bg-dim",
         autoCompact: offCompact,
         config: { autoCompactMode: "off", autoCompactThreshold: null, autoCompactUnit: "chars" },
         canEditConfig: true,

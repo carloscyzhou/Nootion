@@ -109,3 +109,22 @@ export function restartRunnerProcess(env: NodeJS.ProcessEnv = process.env): neve
   }
   process.exit(0);
 }
+
+/** Keep the event loop alive through cleanup, even if the last socket was unref'd. */
+export async function restartAfterCleanup(stop: () => Promise<void>, log: (message: string) => void, restart: () => void = restartRunnerProcess) {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      stop(),
+      new Promise<void>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("cleanup timed out")), 10_000);
+      }),
+    ]);
+  } catch (err) {
+    log(`Runner restart cleanup failed: ${(err as Error).message}`);
+  } finally {
+    clearTimeout(timer);
+    log("Handing off runner restart after cleanup.");
+    restart();
+  }
+}

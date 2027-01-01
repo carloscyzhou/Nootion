@@ -242,10 +242,10 @@ export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[]): Ru
   );
 }
 
-const RUNNER_HEADER = "flex h-16 min-w-0 items-center gap-3 px-4 @3xl:px-5";
+const RUNNER_HEADER = "flex h-24 min-w-0 flex-wrap items-center gap-x-2 px-3 py-2 @2xl:h-16 @2xl:flex-nowrap @2xl:px-5";
 const RUNNER_TOOLBAR = "flex h-11 min-w-0 items-center gap-2 bg-fill px-4 @3xl:px-5";
-const CLI_ROW = "flex min-h-14 min-w-0 items-center gap-3 px-4 py-2 @3xl:px-5";
-const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
+const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-2 py-2 @2xl:h-14 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
+const LIMITS = "grid grid-cols-1 @md:grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 
 export function usePersonalRunners() {
   return useQuery({
@@ -484,10 +484,13 @@ export function RunnerControlSection({
           if (cmd.type === "cli_check") return { type: "cli_check" };
           return null;
         };
+        const commandText = activeCmd?.error || (activeCmd?.type === "runner_update" && (!activeCmd.progress || activeCmd.progress === activeCmd.type)
+          ? t("agents.runner.updating")
+          : activeCmd?.progress || activeCmd?.type);
         const activeRetry = activeCmd ? retryInputFor(activeCmd) : null;
 
         return (
-          <div key={runner.id} className={`${cardClass} divide-y divide-line overflow-hidden`} data-runner-card={runner.id}>
+          <div key={runner.id} className={`${cardClass} @container divide-y divide-line overflow-hidden`} data-runner-card={runner.id}>
             {/* Runner Layer: Identity + Lifecycle Actions */}
             <div className={RUNNER_HEADER}>
               <Laptop size={18} className="shrink-0 text-dim" aria-hidden />
@@ -500,7 +503,7 @@ export function RunnerControlSection({
                 </div>
                 <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-dim tabular-nums">
                   {[runner.platform, runner.arch].filter(Boolean).join("/") && (
-                    <span className="truncate">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
+                    <span className="truncate @max-2xl:hidden">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
                   )}
                   {servedRunnerVersion && (
                     <span className="truncate" title={servedRunnerVersion} data-runner-server-version={runner.id}>
@@ -520,7 +523,7 @@ export function RunnerControlSection({
                   )}
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1">
+              <div className="flex shrink-0 items-center gap-1 @max-2xl:basis-full @max-2xl:justify-between">
                 <IconButton
                   label={t("agents.runner.rename")}
                   disabled={rename.isPending}
@@ -615,9 +618,9 @@ export function RunnerControlSection({
                   )}
                   <span
                     className="min-w-0 flex-1 truncate text-xs text-ink"
-                    title={activeCmd.error || activeCmd.progress || activeCmd.type}
+                    title={commandText}
                   >
-                    {activeCmd.error || activeCmd.progress || activeCmd.type}
+                    {commandText}
                   </span>
                   <div className="flex shrink-0 items-center gap-1.5">
                     {activeRetry && (
@@ -694,7 +697,7 @@ export function RunnerControlSection({
                     <div className={CLI_ROW} data-runner-cli={tool.kind}>
                       <button
                         type="button"
-                        className="flex size-8 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
+                        className="flex size-8 shrink-0 cursor-grab @max-2xl:w-6 touch-none items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent active:cursor-grabbing"
                         aria-label={t("agents.runner.cli.drag", { cli: kindName(tool.kind) })}
                         title={t("agents.runner.cli.drag", { cli: kindName(tool.kind) })}
                         data-cli-drag={tool.kind}
@@ -717,7 +720,7 @@ export function RunnerControlSection({
                       </button>
                       <button
                         type="button"
-                        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                        className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent @max-2xl:w-6"
                         aria-expanded={cliOpen}
                         aria-label={t(cliOpen ? "agents.runner.cli.collapse" : "agents.runner.cli.expand", { cli: kindName(tool.kind) })}
                         onClick={() => setOpenCli((prev) => ({ ...prev, [cliKey]: !prev[cliKey] }))}
@@ -751,10 +754,12 @@ export function RunnerControlSection({
                           {versionText}
                         </p>
                       </div>
-                      <QuotaRing
-                        plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
-                        kind={tool.kind}
-                      />
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-10 @2xl:empty:hidden">
+                        <QuotaRing
+                          plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                          kind={tool.kind}
+                        />
+                      </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
                           <Button
@@ -762,10 +767,13 @@ export function RunnerControlSection({
                             variant="plain"
                             disabled={!online || busy}
                             onClick={() => setUpgrading({ runner, tool })}
+                            className="@max-2xl:w-8 @max-2xl:px-0"
+                            title={t("agents.runner.cli.upgrade")}
+                            aria-label={t("agents.runner.cli.upgrade")}
                             data-cli-upgrade={tool.kind}
                           >
                             <ArrowUpCircle size={14} />
-                            <span className="@max-sm:hidden">{t("agents.runner.cli.upgrade")}</span>
+                            <span className="@max-2xl:hidden">{t("agents.runner.cli.upgrade")}</span>
                           </Button>
                         )}
                         {tool.installed ? (
@@ -774,10 +782,13 @@ export function RunnerControlSection({
                             variant="plain"
                             disabled={!online || busy}
                             onClick={() => setLoginTarget({ runner, kind: tool.kind })}
+                            className="@max-2xl:w-8 @max-2xl:px-0"
+                            title={t("agents.runner.cli.login")}
+                            aria-label={t("agents.runner.cli.login")}
                             data-cli-login={tool.kind}
                           >
                             <LogIn size={14} />
-                            <span>{t("agents.runner.cli.login")}</span>
+                            <span className="@max-2xl:hidden">{t("agents.runner.cli.login")}</span>
                           </Button>
                         ) : tool.installSupported ? (
                           <Button
@@ -790,10 +801,13 @@ export function RunnerControlSection({
                                 input: { type: "cli_install", kind: tool.kind },
                               })
                             }
+                            className="@max-2xl:w-8 @max-2xl:px-0"
+                            title={lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}
+                            aria-label={lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}
                             data-cli-install={tool.kind}
                           >
                             <Download size={14} />
-                            <span>{lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}</span>
+                            <span className="@max-2xl:hidden">{lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}</span>
                           </Button>
                         ) : (
                           <Badge variant="neutral" title={tool.installReason ?? undefined} data-cli-unsupported={tool.kind}>
@@ -840,10 +854,12 @@ export function RunnerControlSection({
                       <div className="min-w-0 flex-1">
                         <span className="truncate text-sm font-semibold text-ink">{kindName(kind)}</span>
                       </div>
-                      <QuotaRing
-                        plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
-                        kind={kind}
-                      />
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-10 @2xl:empty:hidden">
+                        <QuotaRing
+                          plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
+                          kind={kind}
+                        />
+                      </div>
                     </div>
                     <ul className="divide-y divide-line border-t border-line bg-fill" data-cli-accounts={kind}>
                       {cliAccounts.map((row) => (
@@ -1259,17 +1275,18 @@ export function RunnerAccountBlock({
 
       {/* Token Usage Summary + Collapsible Usage Table */}
       <div className="flex min-w-0 flex-wrap items-center justify-between gap-2 text-xs text-dim tabular-nums">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
+        <div className="flex min-w-0 flex-wrap items-center gap-2 @max-2xl:basis-full">
           <span>{t("agents.quota.panel.spentToday", { tokens: fmtTokens(r.tokens) })}</span>
           {usage.length > 1 && (
             <span
-              className="flex min-w-0 flex-wrap items-center gap-1.5"
+              className="flex min-w-0 basis-full flex-col gap-1.5 @max-2xl:order-last @2xl:basis-auto @2xl:flex-row"
               title={usage.map((item) => `${item.model || t("agents.usage.noModel")}: ${fmtTokens(item.totalTokens)}`).join("\n")}
               data-model-usage={r.key}
             >
               {usage.map((item) => (
-                <span key={item.model || "none"} className="truncate">
-                  {item.model || t("agents.usage.noModel")} {fmtTokens(item.totalTokens)}
+                <span key={item.model || "none"} className="flex h-5 min-w-0 items-center justify-between gap-2">
+                  <span className="truncate" title={item.model || t("agents.usage.noModel")}>{item.model || t("agents.usage.noModel")}</span>
+                  <span className="shrink-0">{fmtTokens(item.totalTokens)}</span>
                 </span>
               ))}
             </span>
@@ -1310,7 +1327,7 @@ export function RunnerAccountBlock({
 /** Fixed-height skeleton matching RunnerControlSection rows so CLS stays near 0. */
 export function RunnerControlSkeleton() {
   return (
-    <div className={`${cardClass} divide-y divide-line overflow-hidden`}>
+    <div className={`${cardClass} @container divide-y divide-line overflow-hidden`}>
       <div className={RUNNER_HEADER}>
         <SkeletonBar className="size-5 shrink-0" />
         <div className="min-w-0 flex-1 space-y-2">
