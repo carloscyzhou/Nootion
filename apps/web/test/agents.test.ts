@@ -785,18 +785,27 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const html = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask }) })),
   );
-  expect(html).toContain("h-64");
-  expect(html).toContain("data-task-thinking-prose");
-  expect(html).toContain(t("agents.tools.process"));
-  expect(html).toContain(t("agents.tools.title") + " 3");
-  expect(html).toContain("data-task-thinking-outside");
+  expect(html).toContain("data-task-progress");
   expect(html).toContain("Verifying tests");
   expect(html).not.toContain("Inspecting layout details");
-  expect(html).toContain('data-tool-row="run_command"');
-  expect(html).toContain("h-7");
-  expect(html).not.toContain('data-tool-row="Plan"');
-  expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
-  const outside = html.split('data-tool-row="run_command"')[0] ?? "";
+  expect(html).not.toContain("data-tool-log-container");
+  expect(html).toContain(t("agents.tools.process"));
+  const openedLive = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask, defaultOpen: true }) })),
+  );
+  expect(openedLive).toContain("h-64");
+  expect(openedLive).toContain("data-task-thinking-prose");
+  expect(openedLive).toContain(t("agents.tools.title") + " 3");
+  expect(openedLive).toContain("data-task-thinking-outside");
+  expect(openedLive).toContain("Inspecting layout details");
+  expect(openedLive).toContain("Verifying tests");
+  expect(openedLive).not.toContain("data-task-progress");
+  expect(openedLive).toContain('data-tool-row="run_command"');
+  expect(openedLive).toContain("h-7");
+  expect(openedLive).not.toContain('data-tool-row="Plan"');
+  expect(openedLive.indexOf("Inspecting layout details")).toBeLessThan(openedLive.indexOf("Verifying tests"));
+  expect(openedLive.indexOf("Verifying tests")).toBeLessThan(openedLive.indexOf('data-tool-row="run_command"'));
+  const outside = openedLive.split('data-tool-row="run_command"')[0] ?? "";
   expect(outside).toContain("Verifying tests");
 
   const doneTask = task("task-1", "done", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
@@ -822,7 +831,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const steppedHtml = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1 }) })),
   );
-  expect(steppedHtml).toContain("data-latest-interactions");
+  expect(steppedHtml).toContain("data-task-progress");
   expect(steppedHtml).toContain("Verifying tests");
   expect(steppedHtml).not.toContain("Inspecting layout details");
   expect(steppedHtml).toContain("data-step-list");

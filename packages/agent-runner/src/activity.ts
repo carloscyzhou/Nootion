@@ -534,6 +534,23 @@ function textIn(event: Event): { id: string; text: string } | null {
 }
 
 /**
+ * 把同一段公开进度的分片或快照并进当前缓冲。
+ * 同一消息 id、或 Grok 无 id 的连续片段属于同一段：快照覆盖已累积文本，增量则追加。
+ * 工具边界之后由调用方清空缓冲，下一段进度才会成为新条目。
+ * @param said 当前段已缓冲的进度。
+ * @param next 新到达的分片或快照。
+ * @returns 合并后的当前段。
+ */
+function mergeSaid(said: { id: string; text: string }, next: { id: string; text: string }): { id: string; text: string } {
+  const sameSegment = Boolean(said.text) && ((!next.id && !said.id) || (Boolean(next.id) && next.id === said.id));
+  if (!sameSegment) return next;
+  if (next.text === said.text) return said;
+  if (next.text.startsWith(said.text)) return { id: said.id || next.id, text: next.text };
+  if (said.text.startsWith(next.text)) return said;
+  return { id: said.id || next.id, text: said.text + next.text };
+}
+
+/**
  * Rich stream watcher emitting full tool lifecycle updates (running -> success/error, sanitized tail+summary output,
  * optional full log file). What the agent says between two tools is told as a thought, once the next tool begins: what it
  * says last is its answer.
@@ -563,7 +580,7 @@ export const watchToolStream = (
       ? { id: `gemini-${geminiTurn}`, text: event.content }
       : textIn(event);
     if (text) {
-      said = text.id && text.id === said.id ? { id: said.id, text: said.text + text.text } : text;
+      said = mergeSaid(said, text);
       const plan = planFromText(said.text);
       if (plan) {
         onActivity(plan);

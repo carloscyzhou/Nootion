@@ -349,8 +349,8 @@ function ThinkingProseBody({
 export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: AgentTaskInfo; defaultOpen?: boolean; currentIdx?: number }) {
   const { spaceId } = useAgentSpace();
   const active = isAtWork(task);
-  const [open, setOpen] = useState(defaultOpen || active);
-  useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen, task.id]);
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => setOpen(defaultOpen), [defaultOpen, task.id]);
   const query = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
@@ -423,7 +423,6 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
     ["steps", t("agents.tools.plans")],
   ] as const;
   const bursts = groupProcessBursts(tools);
-  const latestBurst = bursts.at(-1) ?? [];
   const stepPlan = (task.steps ?? []).map((step, i) => ({ title: step.title, status: (step.done ? "done" : i === currentIdx ? "running" : "pending") as AgentPlanStep["status"] }));
   const renderTaskItem = (use: AgentToolUse, i: number) => {
     const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
@@ -458,14 +457,13 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
       );
     });
 
-  const latestHasTools = latestBurst.some((use) => use.name !== "Thinking" && use.name !== "Plan");
-  const liveBursts = latestHasTools || bursts.length < 2 ? (latestBurst.length ? [latestBurst] : []) : [bursts.at(-2)!, latestBurst];
+  const latestProgress = active ? [...tools].reverse().find((u) => u.name === "Thinking")?.output : undefined;
   return (
     <div className="space-y-2" data-tool-log>
-      {active && liveBursts.length > 0 && (
-        <div className="space-y-2" data-latest-interactions>
-          {liveBursts.map((burst) => renderBurst(burst))}
-        </div>
+      {latestProgress && !open && (
+        <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={latestProgress} data-task-progress>
+          {latestProgress}
+        </p>
       )}
 
       {stepPlan.length > 0 && <StepList steps={stepPlan} />}
@@ -791,8 +789,8 @@ export function ChatProcessLog({
   const steps = all.find((u) => u.id === PLAN_TOOL_ID)?.steps ?? [];
   const tools = all.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
   // While it works, thinking and tools stay in view one after another; once the reply is out, all of it folds away.
-  const [open, setOpen] = useState(defaultOpen || active);
-  useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);
+  const [open, setOpen] = useState(defaultOpen);
+  useEffect(() => setOpen(defaultOpen), [defaultOpen]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
@@ -933,7 +931,6 @@ export function ChatProcessLog({
         );
   };
   const bursts = groupProcessBursts(tools);
-  const latestBurst = bursts.at(-1) ?? [];
   const renderBurst = (burst: AgentToolUse[]) =>
     groupProcessSegments(burst).map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "chat"));
   const list = (
@@ -946,7 +943,7 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {(active ? (latestBurst.length ? [latestBurst] : []) : bursts).map((burst) => renderBurst(burst))}
+      {bursts.map((burst) => renderBurst(burst))}
     </div>
   );
 

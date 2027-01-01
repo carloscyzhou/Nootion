@@ -5319,14 +5319,29 @@ export function createAgentCollaboration(app: FastifyInstance) {
         };
         db.insert(agentTaskTools)
           .values({ ...row, taskId: task.id, id: id ?? randomUUID() })
-          .onConflictDoUpdate({ target: [agentTaskTools.taskId, agentTaskTools.id], set: row })
+          .onConflictDoUpdate({
+            target: [agentTaskTools.taskId, agentTaskTools.id],
+            set: {
+              agentId: row.agentId,
+              name: row.name,
+              what: row.what,
+              input: row.input,
+              output: row.output,
+              ok: row.ok,
+              ms: row.ms,
+              status: row.status,
+              exitCode: row.exitCode,
+              outputState: row.outputState,
+              statusReason: row.statusReason,
+            },
+          })
           .run();
       }
       const rows = db
         .select({ id: agentTaskTools.id, name: agentTaskTools.name })
         .from(agentTaskTools)
         .where(eq(agentTaskTools.taskId, task.id))
-        .orderBy(asc(agentTaskTools.at))
+        .orderBy(asc(agentTaskTools.at), sql`rowid`)
         .all();
       const kept = lastTools(rows, TOOLS_KEPT).map((row) => row.id);
       if (kept.length < rows.length) {
@@ -5396,7 +5411,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .select()
       .from(agentTaskTools)
       .where(and(eq(agentTaskTools.taskId, taskId), toolId ? eq(agentTaskTools.id, toolId) : undefined))
-      .orderBy(asc(agentTaskTools.at))
+      .orderBy(asc(agentTaskTools.at), sql`rowid`)
       .all();
     if (!rows.length) {
       const freshTask = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();

@@ -308,6 +308,51 @@ describe("what a command line does", () => {
     expect(out[0]?.output).toBe("Checking tests");
   });
 
+  it("keeps Codex, Claude Code, and Grok progress interleaved with tools, and replay keeps the same ids", () => {
+    const seen = (events: object[]) => {
+      const out: ToolActivityUpdate[] = [];
+      const read = watchToolStream("/w", (u) => u && out.push(u));
+      for (const event of events) read(Buffer.from(`${JSON.stringify(event)}\n`));
+      read.flush();
+      return out.filter((u) => u.name === "Thinking" || u.status === "running").map((u) => `${u.name}:${u.id?.startsWith("said-") ? u.output : u.id}`);
+    };
+    expect(seen([
+      { type: "item.completed", item: { type: "agent_message", id: "a", text: "进度A" } },
+      { type: "item.started", item: { type: "command_execution", id: "ta", command: "echo a" } },
+      { type: "item.completed", item: { type: "command_execution", id: "ta", command: "echo a", aggregated_output: "a", exit_code: 0, status: "completed" } },
+      { type: "item.completed", item: { type: "agent_message", id: "b", text: "进度B" } },
+      { type: "item.started", item: { type: "command_execution", id: "tb", command: "echo b" } },
+    ])).toEqual(["Thinking:进度A", "Bash:ta", "Thinking:进度B", "Bash:tb"]);
+    expect(seen([
+      { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "进度A" }], stop_reason: "tool_use" } },
+      { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "ta", name: "Read", input: { file_path: "/w/a.ts" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "ta", content: "a" }] } },
+      { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "进度B" }], stop_reason: "tool_use" } },
+      { type: "assistant", message: { id: "m2", content: [{ type: "tool_use", id: "tb", name: "Read", input: { file_path: "/w/b.ts" } }] } },
+    ])).toEqual(["Thinking:进度A", "Read:ta", "Thinking:进度B", "Read:tb"]);
+    expect(seen([
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "进度" }] } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "A" }] } },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" }, result: { success: { content: "a" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "进度B" }] } },
+      { type: "tool_call", subtype: "started", call_id: "tb", tool_call: { readToolCall: { args: { path: "/w/b.ts" } } } },
+    ])).toEqual(["Thinking:进度A", "Read:ta", "Thinking:进度B", "Read:tb"]);
+    const replay = [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "进度A" }] } },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+    ];
+    const first: ToolActivityUpdate[] = [];
+    const second: ToolActivityUpdate[] = [];
+    const feed = (bucket: ToolActivityUpdate[]) => {
+      const read = watchToolStream("/w", (u) => u && bucket.push(u));
+      for (const event of replay) read(Buffer.from(`${JSON.stringify(event)}\n`));
+    };
+    feed(first);
+    feed(second);
+    expect(first.map((u) => u.id)).toEqual(second.map((u) => u.id));
+  });
+
   it("keeps thinking deltas and Codex reasoning out while parsing Codex --json tool events", () => {
     const out: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && out.push(u));

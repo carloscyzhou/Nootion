@@ -155,12 +155,15 @@ describe("a conversation", () => {
 
     // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
     const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true, defaultOpen: true }));
-    // While working, thoughts are in view without opening anything; a single tool stays a thin row.
+    // Collapsed while working: only the latest public progress, not the chain.
     const working = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true }));
-    expect(working.split("data-chat-process-list")[1]).toContain("Analyze bug");
-    expect(working).not.toContain("data-chat-progress");
-    expect(working).toContain('data-chat-process-item="Bash"');
-    expect(working).toContain('aria-expanded="false"');
+    expect(working).toContain("data-chat-progress");
+    expect(working).toContain("Analyze bug");
+    expect(working).not.toContain("data-chat-process-list");
+    expect(live.split("data-chat-process-list")[1]).toContain("Analyze bug");
+    expect(live).not.toContain("data-chat-progress");
+    expect(live).toContain('data-chat-process-item="Bash"');
+    expect(live).toContain('aria-expanded="false"');
     expect(live).toContain("data-chat-thinking-prose");
     const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
     const expandedHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [thought, tool, thought2], active: false, defaultOpen: true }));
@@ -779,9 +782,16 @@ it("shows thinking then folded tool records one after another, with thoughts out
   expect(groupProcessBursts(tools).map((burst) => burst.map((use) => use.id))).toEqual([["said-1", "a", "b"], ["said-2", "c"]]);
   expect(burstsForSteps(groupProcessBursts(tools), 2).map((list) => list.map((burst) => burst.map((use) => use.id)))).toEqual([[["said-1", "a", "b"]], [["said-2", "c"]]]);
   const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
+  expect(live).toContain("data-chat-progress");
   expect(live).toContain("再核对测试");
   expect(live).not.toContain("先看仓库");
-  expect(live).toContain('data-chat-process-item="run_command"');
+  expect(live).not.toContain("data-chat-process-list");
+  const liveOpen = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: true }));
+  expect(liveOpen).not.toContain("data-chat-progress");
+  expect(liveOpen).toContain("先看仓库");
+  expect(liveOpen).toContain("再核对测试");
+  expect(liveOpen.indexOf("先看仓库")).toBeLessThan(liveOpen.indexOf("再核对测试"));
+  expect(liveOpen).toContain('data-chat-process-item="run_command"');
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
   expect(html).toContain("data-chat-thinking-outside");
   expect(html).toContain("data-chat-tool-group");
@@ -814,7 +824,12 @@ it("keeps the step checklist free of an expand arrow", () => {
   const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
   expect(live).toContain("再核对测试");
   expect(live).not.toContain("先看仓库");
+  expect(live).toContain("data-chat-progress");
   expect(live).toContain("data-step-list");
+  const liveOpen = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: true }));
+  expect(liveOpen).toContain("先看仓库");
+  expect(liveOpen).toContain("再核对测试");
+  expect(liveOpen).not.toContain("data-chat-progress");
   expect(live).not.toContain("data-step-interactions-toggle");
   expect(live).not.toContain("data-step-interactions=");
   const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
