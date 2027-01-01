@@ -35,6 +35,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: the runner of a computer whose agents all run as separate accounts updates itself again. It looked for the
+  server among its own agents, had none, and never checked. It waits for sign-ins and CLI installs to end first.
 - AI agents: choosing a model brings its thinking effort along instead of leaving it blank. In the settings of a project nothing
   overlaps any more and members show by name; the short fields of a memory entry share one row.
 - AI agents: a task that named no reviewer was given to any other agent there when it was submitted. Whoever gave the task
