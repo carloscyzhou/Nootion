@@ -620,7 +620,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       rulesVersion: users.agentRulesVersion,
       updatedAt: users.agentRulesUpdatedAt,
     }).from(users).where(eq(users.id, userId)).get();
-    if (row?.rules) {
+    // A time without a text: the person emptied them, so the old ones stay away.
+    if (row && (row.rules || row.updatedAt)) {
       return { rules: row.rules, rulesVersion: row.rulesVersion, updatedAt: (row.updatedAt ?? new Date()).toISOString() };
     }
     if (spaceId) {

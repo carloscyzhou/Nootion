@@ -1,3 +1,5 @@
+import fs from "node:fs";
+import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentScheduleInfo, AgentScheduleRunInfo, AgentScheduleStatus } from "@nootion/shared";
 import {
@@ -199,5 +201,19 @@ describe("SchedulesDialog pagination and filter preservation", () => {
     // Invalid time zone or malformed datetime fails cleanly
     expect(parseDateTimeInputInTimeZone("2027-01-10T09:00", "Invalid/Zone")).toBeNull();
     expect(parseDateTimeInputInTimeZone("not-a-date", "Asia/Shanghai")).toBeNull();
+  });
+
+  it("keeps compact expandable rows with status, next run, and a detail grid", () => {
+    const src = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/SchedulesDialog.tsx"), "utf8");
+    expect(src).toContain("data-schedule-toggle");
+    expect(src).toContain("data-schedule-details");
+    expect(src).toContain("grid-cols-[auto_minmax(0,1fr)]");
+    expect(src).toContain('t("agents.schedules.period")');
+    expect(src).toContain('t("agents.schedules.nextRun")');
+    expect(src).toContain('t("agents.schedules.status")');
+    expect(src).toContain('t("agents.schedules.actions")');
+    expect(src).toContain("s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone)");
+    expect(src).not.toContain("<details");
+    expect(src).not.toContain('s.kind !== "once" || s.nextRunAt !== s.runAt');
   });
 });

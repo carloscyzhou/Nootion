@@ -276,7 +276,7 @@ claims it.
 
 A CLI agent has a token of its own (`nta_…`), kept on that computer and stored hashed on the server.
 It reaches only the spaces chosen, never sees `trash_page` and `update_github_file`, and ends at once with
-**Disconnect**. **Global rules** are followed by every agent, those of one agent by it alone. The rules come with
+**Disconnect**. **Global rules** are this person's own rules, then the project's rules. The rules come with
 `agent_register` and `agent_whoami`, with each `context_pack` and in the instructions of the MCP server. An agent cannot mark its own task as
 done: another agent or a person accepts it. So that agents can't run away, some limits are the same for all: one task at a time,
 10 rounds of talk between agents in a discussion and 50 about a task until a person writes there (what a person or a coordinating agent adds, the word that it was got, progress and questions don't count), 60 actions a minute. What they use
@@ -357,6 +357,6 @@ retrying when delivery is uncertain. Schedule filters and actions use the existi
 
 ### Project settings
 
-The web global rules editor saves this person's own rules. MCP rules operations target that person or the specified project.
+The web rules page reads and saves this person's global rules and a project's rules through `/rules`, with the current version. MCP rules operations target that person or the specified project. Agents take those rules from Nootion, not from repository files.
 
 Human task assignees come from the effective members of the project’s space. Manage people in the space. Project Agent assignments do not grant space membership.
