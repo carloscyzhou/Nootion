@@ -3477,6 +3477,8 @@ export const it: Catalogue = {
   "agents.status.in_progress": "In corso",
   "agents.status.in_review": "In revisione",
   "agents.status.reviewing": "Revisione in corso",
+  "agents.status.reviewingNow": "Revisione in corso",
+  "agents.task.currentReviewer": "Revisore attuale",
   "agents.status.done": "Completata",
   "agents.status.blocked": "Bloccata",
   "agents.status.failed": "Fallita",

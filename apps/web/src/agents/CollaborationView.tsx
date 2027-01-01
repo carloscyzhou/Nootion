@@ -250,7 +250,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
       {/* Participants: clear separation of human vs agent identities; never fabricates unknown legacy roles */}
       <div className="space-y-3 p-4 @3xl:p-5" data-collab-participants>
         <h3 className="text-xs font-semibold text-dim">{t("agents.collab.participants")}</h3>
-        <dl className="grid grid-cols-1 gap-2.5 @xl:grid-cols-2">
+        <dl className="space-y-2">
           <ParticipantGroup label={t("agents.collab.role.initiator")} people={initiators} dataRole="initiator" />
           <ParticipantGroup label={t("agents.collab.role.assignee")} people={executors} dataRole="assignee" />
           {!task.skipReview && <ParticipantGroup label={t("agents.collab.role.reviewer")} people={reviewers} dataRole="reviewer" />}
@@ -362,15 +362,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
           <h3 className="text-xs font-semibold text-dim">{t("agents.collab.rounds")}</h3>
           <ol className="space-y-1.5">
             {rounds.map((r) => (
-              <li key={r.round} className="flex min-h-9 items-center gap-2 rounded-lg bg-canvas px-3 py-1.5 text-xs ring-1 ring-line">
-                <Badge variant={r.round === (task.currentRound ?? rounds.length) ? "good" : "neutral"} className="shrink-0 tabular-nums">
-                  R{r.round}
-                </Badge>
-                <span className="min-w-0 flex-1 truncate text-ink" title={r.resultSummary ?? undefined}>
-                  {r.resultSummary || t(`agents.status.${task.status}`)}
-                </span>
-                {r.reviewDecision && <Badge className="shrink-0">{r.reviewDecision}</Badge>}
-              </li>
+              <CollabRound key={r.round} round={r} current={r.round === (task.currentRound ?? rounds.length)} fallback={t(`agents.status.${task.status}`)} />
             ))}
           </ol>
         </div>
@@ -428,27 +420,71 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
  */
 function ParticipantGroup({ label, people, dataRole }: { label: string; people: CollabPerson[]; dataRole: string }) {
   return (
-    <div className="min-w-0 rounded-xl bg-canvas px-3 py-2 ring-1 ring-line" data-participant-role={dataRole}>
-      <dt className="h-4 truncate text-xs text-dim">{label}</dt>
-      <dd className="mt-1 space-y-1">
+    <div className="flex min-h-9 min-w-0 items-start gap-3" data-participant-role={dataRole}>
+      <dt className="flex h-7 w-20 shrink-0 items-center truncate text-xs text-dim">{label}</dt>
+      <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {people.length ? (
           people.map((person) => (
-            <div key={person.key} className="flex h-7 min-w-0 items-center gap-2" data-participant-kind={person.kind}>
+            <span key={person.key} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-lg bg-fill px-2" data-participant-kind={person.kind} title={person.name}>
               {person.kind === "agent" ? (
-                <AgentMark kind={person.agent?.kind ?? "other"} size={18} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
+                <AgentMark kind={person.agent?.kind ?? "other"} size={16} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
               ) : (
-                <Avatar name={person.name} url={null} size={18} />
+                <Avatar name={person.name} url={null} size={16} />
               )}
-              <span className="min-w-0 truncate text-sm font-medium text-ink" title={person.name}>
-                {person.name}
-              </span>
-            </div>
+              <span className="min-w-0 truncate text-xs font-medium text-ink">{person.name}</span>
+            </span>
           ))
         ) : (
-          <div className="flex h-7 items-center text-sm text-dim">{t("agents.collab.unknown")}</div>
+          <span className="flex h-7 items-center text-xs text-dim">{t("agents.collab.unknown")}</span>
         )}
       </dd>
     </div>
+  );
+}
+
+/** One execution round. Click to read the full summary, review, tests, and commits. */
+function CollabRound({
+  round,
+  current,
+  fallback,
+}: {
+  round: NonNullable<AgentTaskInfo["rounds"]>[number];
+  current: boolean;
+  fallback: string;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="rounded-lg bg-canvas ring-1 ring-line">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex h-9 w-full min-w-0 items-center gap-2 px-3 text-left text-xs outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+        data-collab-round={round.round}
+      >
+        <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        <Badge variant={current ? "good" : "neutral"} className="shrink-0 tabular-nums">
+          R{round.round}
+        </Badge>
+        <span className="min-w-0 flex-1 truncate text-ink" title={round.resultSummary ?? undefined}>
+          {round.resultSummary || fallback}
+        </span>
+        {round.reviewDecision && <Badge className="shrink-0">{round.reviewDecision}</Badge>}
+      </button>
+      {open && (
+        <div className="space-y-1.5 border-t border-line px-3 py-2 text-xs text-dim" data-collab-round-detail={round.round}>
+          {round.agentName && <p className="text-ink">{round.agentName}</p>}
+          {round.resultSummary && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p>}
+          {round.reviewComment && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.reviewComment}</p>}
+          {round.testResult && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.testResult}</p>}
+          {round.commits.map((commit) => (
+            <p key={commit.id} className="truncate" title={commit.title}>
+              {commit.id.slice(0, 8)} {commit.title}
+            </p>
+          ))}
+        </div>
+      )}
+    </li>
   );
 }
 

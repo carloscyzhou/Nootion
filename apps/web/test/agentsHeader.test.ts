@@ -34,6 +34,6 @@ describe("project header layout", () => {
     expect(read("ChatTransfer.tsx")).not.toContain("data-chat-files-menu");
     expect(read("ChatTransfer.tsx")).not.toContain("data-chat-memory-menu");
     expect(read("ChatOutputs.tsx")).not.toContain("outputsOlder");
-    expect(read("ChatOutputs.tsx")).toContain("loadOlderOutputs");
+    expect(read("ChatOutputs.tsx")).not.toContain("loadOlderOutputs");
   });
 });

@@ -320,7 +320,28 @@ type ChatTurnFields = Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" 
   interruptAfterSeq?: number | null;
   fromAgentId?: string | null;
   toAgentId?: string | null;
+  mentions?: string[];
 };
+
+/**
+ * Who a conversation message is for.
+ * One @ goes to that agent. Several @s go to those agents. No @ is for everyone to know, and the current chat agent answers.
+ *
+ * @param named Agent ids mentioned in the message.
+ * @param chatAgentId Agent currently assigned to the conversation.
+ * @param teamIds Agents that should know a message with no @.
+ */
+export function chatAddressOf(named: readonly string[], chatAgentId: string, teamIds: readonly string[]): { toAgentId: string | null; mentions: string[] } {
+  const unique = [...new Set(named.filter(Boolean))];
+  if (unique.length === 1) return { toAgentId: unique[0]!, mentions: unique };
+  if (unique.length > 1) return { toAgentId: null, mentions: unique };
+  return { toAgentId: chatAgentId, mentions: [...new Set([chatAgentId, ...teamIds])] };
+}
+
+/** A message addressed to several agents stays open until each of them has replied. */
+function needsEveryMention(message: Pick<ChatTurnFields, "toAgentId" | "mentions">): boolean {
+  return !message.toAgentId && (message.mentions?.length ?? 0) > 1;
+}
 
 /**
  * The messages of a person (or automatic task wakeups) that still get an answer, oldest first.
@@ -339,6 +360,7 @@ export function unanswered<T extends ChatTurnFields>(messages: T[]): T[] {
     .sort((a, b) => a.seq - b.seq);
   const settled = new Set<number>();
   const held = new Set<number>();
+  const heard = new Map<number, Set<string>>();
   for (const reply of replies) {
     const targetSeq = reply.replyToId ? (seqOf.get(reply.replyToId) ?? 0) : reply.seq;
     const target = reply.replyToId ? byId.get(reply.replyToId) : undefined;
@@ -353,6 +375,14 @@ export function unanswered<T extends ChatTurnFields>(messages: T[]): T[] {
     for (const m of messages) {
       if (!(m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX))) continue;
       if (m.seq > targetSeq || held.has(m.seq)) continue;
+      if (needsEveryMention(m)) {
+        if (!answerer || !m.mentions?.includes(answerer)) continue;
+        const seen = heard.get(m.seq) ?? new Set<string>();
+        seen.add(answerer);
+        heard.set(m.seq, seen);
+        if (m.mentions.every((id) => seen.has(id))) settled.add(m.seq);
+        continue;
+      }
       if (answerer && m.toAgentId && m.toAgentId !== answerer) continue;
       settled.add(m.seq);
     }

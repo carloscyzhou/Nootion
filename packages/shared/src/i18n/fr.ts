@@ -3481,6 +3481,8 @@ export const fr: Messages = {
   "agents.status.in_progress": "En cours",
   "agents.status.in_review": "En relecture",
   "agents.status.reviewing": "Relecture en cours",
+  "agents.status.reviewingNow": "Relecture en cours",
+  "agents.task.currentReviewer": "Relecteur actuel",
   "agents.status.done": "Terminée",
   "agents.status.blocked": "Bloquée",
   "agents.status.failed": "Échouée",

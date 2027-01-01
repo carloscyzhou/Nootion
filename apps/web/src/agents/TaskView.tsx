@@ -18,6 +18,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun } from "@nootion/shared";
+import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
@@ -29,6 +30,7 @@ import {
   failure,
   forPeople,
   holdersOf,
+  isReviewing,
   isRounds,
   mayChange,
   resultText,
@@ -39,13 +41,13 @@ import {
   useAgentSpace,
 } from "./data";
 import { isAtWork } from "./Board";
-import { CollaborationView } from "./CollaborationView";
+import { CollaborationView, reviewerPeople } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
 import { AgentCascadeMenu, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
+import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
 import { Popover } from "../database/Popover";
 import { ProbeDetails } from "./ProbeDetails";
@@ -91,6 +93,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const [result, tests] = [resultText(task.resultSummary), testText(task.testResult)];
 
   // As wide as its pane, not as the page.
+  const showProgress = task.steps.length > 0 || isAtWork(task) || (task.activity?.toolCalls ?? 0) > 0 || !!task.activity?.tools.length;
   const detailsBody = (
     <div className="@container space-y-5">
       <div className="space-y-3 empty:hidden">
@@ -114,7 +117,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         </div>
       ) : (
         <>
-          {(task.steps.length > 0 || isAtWork(task) || (task.activity?.toolCalls ?? 0) > 0 || !!task.activity?.tools.length) && (
+          {showProgress && (
             <Part title={t("agents.task.progress")} data="progress">
               <ProgressSection task={task} />
             </Part>
@@ -151,29 +154,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             <Part title={t("agents.task.rounds")} data="rounds">
               <ul className="divide-y divide-line">
                 {task.rounds.map((r) => (
-                  <li key={r.round} className="py-2 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="truncate font-medium text-ink tabular-nums">
-                          #{r.round} · {t(`agents.task.roundKind.${r.kind}`)}
-                        </span>
-                        {r.reviewDecision && (
-                          <span className={`shrink-0 font-medium ${r.reviewDecision === "approve" ? "text-good" : "text-warn"}`}>
-                            {t(r.reviewDecision === "approve" ? "agents.task.reviewApproved" : "agents.task.reviewChangesRequested")}
-                          </span>
-                        )}
-                      </div>
-                      <span className="shrink-0 text-dim tabular-nums">
-                        {t("agents.task.roundCommits", { count: r.commits.length })} · {t("agents.task.roundTokens", { count: r.tokensUsed })}
-                      </span>
-                    </div>
-                    {r.testResult && <p className="mt-1 truncate text-dim" title={r.testResult}>{r.testResult}</p>}
-                    {r.reviewComment && (
-                      <p className="mt-1 line-clamp-2 text-dim [overflow-wrap:anywhere]" title={r.reviewComment}>
-                        {r.reviewComment}
-                      </p>
-                    )}
-                  </li>
+                  <RoundRow key={r.round} round={r} />
                 ))}
               </ul>
             </Part>
@@ -275,7 +256,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         <div className="flex flex-col gap-x-6 gap-y-2.5 @3xl:flex-row @3xl:items-start @3xl:justify-between">
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs">
-              <StatusBadge status={task.status} />
+              <StatusBadge task={task} />
               <InlineTrack task={task} />
               {parent && (
                 <>
@@ -382,7 +363,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
         <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.collab.exchanges")}>
           <h2 className="mb-3 shrink-0 px-4 text-sm font-semibold tracking-tight text-ink">{t("agents.collab.exchanges")}</h2>
-          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
+          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} hideLatestProcess={showProgress} />
         </section>
       </div>
 
@@ -439,9 +420,95 @@ const STATUS_PILL: Record<AgentTaskInfo["status"], string> = {
   handoff_pending: "bg-accent/10 text-link",
 };
 
-function StatusBadge({ status }: { status: AgentTaskInfo["status"] }) {
+function StatusBadge({ task }: { task: AgentTaskInfo }) {
+  const { allAgents } = useAgentSpace();
+  const reviewing = isReviewing(task, allAgents);
+  const reviewers = task.status === "in_review" ? currentReviewers(task, allAgents) : [];
   return (
-    <span className={`inline-flex items-center rounded-md px-2 py-0.5 text-xs font-semibold ${STATUS_PILL[status]}`}>{t(`agents.status.${status}`)}</span>
+    <span className="inline-flex min-w-0 items-center gap-1.5">
+      <span className={`inline-flex h-6 items-center rounded-md px-2 text-xs font-semibold ${reviewing ? "bg-accent/10 text-link" : STATUS_PILL[task.status]}`}>
+        {reviewing ? t("agents.status.reviewingNow") : t(`agents.status.${task.status}`)}
+      </span>
+      {reviewers.length > 0 && (
+        <span className="inline-flex h-6 min-w-0 items-center gap-1" title={reviewers.map((person) => person.name).join(", ")} data-task-reviewers="">
+          {reviewers.slice(0, 4).map((person) =>
+            person.kind === "agent" ? (
+              <AgentMark key={person.key} kind={person.agent?.kind ?? "other"} size={16} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
+            ) : (
+              <Avatar key={person.key} name={person.name} url={null} size={16} />
+            ),
+          )}
+          {reviewers.length > 4 && <span className="text-xs text-dim tabular-nums">+{reviewers.length - 4}</span>}
+          <span className="max-w-40 truncate text-xs text-dim">{reviewers.map((person) => person.name).join(", ")}</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+/**
+ * Reviewers currently responsible: those running the review, otherwise the first reviewing conversation, otherwise everyone named.
+ * @param task Task card.
+ * @param agents Agents visible in the space.
+ */
+function currentReviewers(task: AgentTaskInfo, agents: AgentInfo[]) {
+  const people = reviewerPeople(task, agents);
+  const active = people.filter((person) => person.agent && agents.some((agent) => agent.id === person.agent!.id && agent.runningTaskIds.includes(task.id)));
+  if (active.length) return active;
+  const current = task.reviewChats?.[0];
+  if (current) {
+    const hit = people.filter((person) => person.key === `chat:${current.id}`);
+    if (hit.length) return hit;
+  }
+  return people;
+}
+
+/** One execution round. The summary stays on one line until opened. */
+function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[number] }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li className="py-1 text-xs">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+        data-task-round={round.round}
+      >
+        <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        <span className="shrink-0 font-medium text-ink tabular-nums">
+          #{round.round} · {t(`agents.task.roundKind.${round.kind}`)}
+        </span>
+        {round.reviewDecision && (
+          <span className={`shrink-0 font-medium ${round.reviewDecision === "approve" ? "text-good" : "text-warn"}`}>
+            {t(round.reviewDecision === "approve" ? "agents.task.reviewApproved" : "agents.task.reviewChangesRequested")}
+          </span>
+        )}
+        <span className="min-w-0 flex-1 truncate text-dim" title={round.resultSummary ?? undefined}>
+          {round.resultSummary || round.agentName || ""}
+        </span>
+      </button>
+      {open && (
+        <div className="space-y-1.5 px-6 pb-2 text-dim" data-task-round-detail={round.round}>
+          {round.agentName && <p className="text-ink">{round.agentName}</p>}
+          {round.resultSummary && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p>}
+          {round.reviewComment && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.reviewComment}</p>}
+          {round.testResult && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.testResult}</p>}
+          <p className="tabular-nums">
+            {t("agents.task.roundCommits", { count: round.commits.length })} · {t("agents.task.roundTokens", { count: round.tokensUsed })}
+          </p>
+          {round.commits.length > 0 && (
+            <ul className="space-y-0.5">
+              {round.commits.map((commit) => (
+                <li key={commit.id} className="truncate" title={commit.title}>
+                  {commit.id.slice(0, 8)} {commit.title}
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </li>
   );
 }
 

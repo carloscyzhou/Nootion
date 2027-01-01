@@ -458,29 +458,29 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
       );
     });
 
-  const shownBursts = active ? (latestBurst.length ? [latestBurst] : []) : bursts;
-
+  const latestHasTools = latestBurst.some((use) => use.name !== "Thinking" && use.name !== "Plan");
+  const liveBursts = latestHasTools || bursts.length < 2 ? (latestBurst.length ? [latestBurst] : []) : [bursts.at(-2)!, latestBurst];
   return (
     <div className="space-y-2" data-tool-log>
-      {active && stepPlan.length > 0 && latestBurst.length > 0 && (
+      {active && liveBursts.length > 0 && (
         <div className="space-y-2" data-latest-interactions>
-          {renderBurst(latestBurst)}
+          {liveBursts.map((burst) => renderBurst(burst))}
         </div>
       )}
 
       {stepPlan.length > 0 && <StepList steps={stepPlan} />}
 
-      {stepPlan.length === 0 && (
+      {visible.length > 0 && (
         <>
           <button
             type="button"
             onClick={() => setOpen((v) => !v)}
             aria-expanded={open}
-            className="flex h-7 w-full items-center gap-2 text-left outline-none enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+            className="flex h-8 w-full items-center gap-2 rounded-lg bg-fill px-2.5 text-left outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
           >
             <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
-            <h3 className="min-w-0 truncate text-xs font-semibold text-dim">{t("agents.tools.process")}</h3>
-            <ChevronRight size={16} className={`ml-auto shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+            <h3 className="min-w-0 flex-1 truncate text-xs font-semibold text-dim">{t("agents.tools.process")}</h3>
+            <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
           </button>
 
           {open && (
@@ -502,7 +502,7 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
                 <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
               ) : (
                 <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-2" data-live-tools>
-                  {shownBursts.map((burst) => renderBurst(burst))}
+                  {bursts.map((burst) => renderBurst(burst))}
                 </div>
               )}
 

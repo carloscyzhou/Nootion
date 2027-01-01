@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight } from "lucide-react";
+import { ChevronRight } from "lucide-react";
 import { t, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { api } from "../lib/api";
@@ -56,11 +56,14 @@ export function TaskCollabPane({
   sendBack = 0,
   onSentBack,
   onScrollTop,
+  hideLatestProcess = false,
 }: {
   task: AgentTaskInfo;
   sendBack?: number;
   onSentBack?: () => void;
   onScrollTop?: (scrollTop: number, metrics?: { scrollHeight: number; clientHeight: number }) => void;
+  /** Desktop details already show the latest progress, so the newest process stays off this pane. */
+  hideLatestProcess?: boolean;
 }) {
   const { spaceId, canComment, allAgents } = useAgentSpace();
   const users = useUserDirectory();
@@ -130,17 +133,22 @@ export function TaskCollabPane({
                   tools={messages[0] ? tools.filter((use) => Date.parse(use.startedAt ?? use.at) < Date.parse(messages[0]!.createdAt)) : tools}
                   steps={stepsAfter(messages[0] ? tools.filter((use) => Date.parse(use.startedAt ?? use.at) < Date.parse(messages[0]!.createdAt)) : tools, messages.length === 0, task.steps)}
                   active={active && messages.length === 0}
-                  open
+                  open={messages.length > 0 || !hideLatestProcess}
                 />
               </li>
             )}
             {messages.map((message, index) => {
               const next = messages[index + 1];
-              const windowTools = toolsInWindow(tools, message.createdAt, next?.createdAt);
+              const previous = messages[index - 1];
+              const windowTools =
+                message.fromType === "agent"
+                  ? toolsInWindow(tools, previous?.createdAt ?? "1970-01-01T00:00:00.000Z", next?.createdAt)
+                  : toolsInWindow(tools, message.createdAt, next?.createdAt);
               const latest = index === messages.length - 1;
               const steps = stepsAfter(windowTools, latest, task.steps);
-              const open = latest || !!openEarlier[message.id];
+              const open = (latest && !hideLatestProcess) || !!openEarlier[message.id];
               const fromAgent = message.fromAgentId ? allAgents.find((agent) => agent.id === message.fromAgentId) : undefined;
+              const toAgent = message.toAgentId ? allAgents.find((agent) => agent.id === message.toAgentId) : undefined;
               const long = isLong(message.body);
               const bodyOpen = !!expanded[message.id];
               return (
@@ -159,8 +167,10 @@ export function TaskCollabPane({
                           {message.senderName}
                         </span>
                         {message.recipientName && (
-                          <span className="truncate text-dim" title={message.recipientName}>
-                            → {message.recipientName}
+                          <span className="inline-flex min-w-0 items-center gap-1 text-dim" title={message.recipientName}>
+                            <span aria-hidden>→</span>
+                            <AgentMark kind={toAgent?.kind ?? "other"} size={16} agent={toAgent && !toAgent.revokedAt ? toAgent : undefined} title={message.recipientName} />
+                            <span className="truncate">{message.recipientName}</span>
                           </span>
                         )}
                         {message.kind === "question" && (
@@ -184,16 +194,16 @@ export function TaskCollabPane({
                       </div>
                     </div>
                   </div>
-                  {!latest && (
+                  {(!latest || hideLatestProcess) && (
                     <button
                       type="button"
                       onClick={() => setOpenEarlier((prev) => ({ ...prev, [message.id]: !prev[message.id] }))}
                       aria-expanded={open}
-                      className="flex h-7 items-center gap-1 text-xs text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                      className="flex h-8 w-full items-center gap-2 rounded-lg bg-fill px-2.5 text-xs text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                       data-collab-process-toggle={message.id}
                     >
-                      {open ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
-                      <span>{t("agents.collab.process")}</span>
+                      <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+                      <span className="min-w-0 flex-1 truncate text-left">{t("agents.collab.process")}</span>
                     </button>
                   )}
                   {open && <ProcessBlock task={task} tools={windowTools} steps={steps} active={active && latest} open />}

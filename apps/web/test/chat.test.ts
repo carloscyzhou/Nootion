@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { capChatTrace, evaluateChatAutoCompact, lastTools, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { capChatTrace, chatAddressOf, evaluateChatAutoCompact, lastTools, unanswered, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
@@ -1195,5 +1195,21 @@ describe("historical conversation per-message reference action", () => {
     expect(editableHtml).toContain("data-chat-retry");
     // A sent message can be edited and run again (bug cc26f69a): the pencil opens the editor.
     expect(editableHtml).toContain("data-chat-edit-open");
+  });
+});
+
+describe("conversation addressing", () => {
+  it("sends one mention to that agent, several mentions to those agents, and no mention to the current agent while everyone knows", () => {
+    expect(chatAddressOf(["b"], "a", ["a", "b", "c"])).toEqual({ toAgentId: "b", mentions: ["b"] });
+    expect(chatAddressOf(["b", "c"], "a", ["a", "b", "c"])).toEqual({ toAgentId: null, mentions: ["b", "c"] });
+    expect(chatAddressOf([], "a", ["a", "b"])).toEqual({ toAgentId: "a", mentions: ["a", "b"] });
+  });
+
+  it("keeps a message open until every mentioned agent has replied", () => {
+    const asked = { id: "m", seq: 1, fromType: "human" as const, kind: "message" as const, replyToId: null, toAgentId: null, mentions: ["a", "b"] };
+    const first = { id: "ra", seq: 2, fromType: "agent" as const, kind: "message" as const, replyToId: "m", fromAgentId: "a", toAgentId: null };
+    const second = { id: "rb", seq: 3, fromType: "agent" as const, kind: "message" as const, replyToId: "m", fromAgentId: "b", toAgentId: null };
+    expect(unanswered([asked, first]).map((item) => item.id)).toEqual(["m"]);
+    expect(unanswered([asked, first, second])).toEqual([]);
   });
 });

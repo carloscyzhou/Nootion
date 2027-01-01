@@ -3453,6 +3453,8 @@ export const en = {
   "agents.status.in_progress": "In progress",
   "agents.status.in_review": "In review",
   "agents.status.reviewing": "Being reviewed",
+  "agents.status.reviewingNow": "Being reviewed now",
+  "agents.task.currentReviewer": "Current reviewer",
   "agents.status.done": "Done",
   "agents.status.blocked": "Blocked",
   "agents.status.failed": "Failed",

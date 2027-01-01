@@ -3478,6 +3478,8 @@ export const es: Catalogue = {
   "agents.status.in_progress": "En curso",
   "agents.status.in_review": "En revisión",
   "agents.status.reviewing": "En revisión ahora",
+  "agents.status.reviewingNow": "En revisión ahora",
+  "agents.task.currentReviewer": "Revisor actual",
   "agents.status.done": "Terminada",
   "agents.status.blocked": "Bloqueada",
   "agents.status.failed": "Fallida",

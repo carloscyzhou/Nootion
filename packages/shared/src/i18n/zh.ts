@@ -3390,6 +3390,8 @@ export const zh: Catalogue = {
   "agents.status.in_progress": "进行中",
   "agents.status.in_review": "待验收",
   "agents.status.reviewing": "验收中",
+  "agents.status.reviewingNow": "正在验收中",
+  "agents.task.currentReviewer": "当前验收人",
   "agents.status.done": "已完成",
   "agents.status.blocked": "已阻塞",
   "agents.status.failed": "已失败",

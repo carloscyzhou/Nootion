@@ -1389,6 +1389,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get();
     if (!inserted) return null;
 
+    db.insert(agentTaskChats).values({ taskId: task.id, chatId: chat.id, messageId: inserted.id, reviewing: status === "in_review" }).onConflictDoNothing().run();
     db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, chat.id)).run();
     const info = toMessageInfo(inserted);
     if (shouldWake) {
@@ -3947,7 +3948,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
                 .limit(50)
                 .all(),
             );
-            return open.length > 0 && (mine.some((m) => m.id === c.agentId) || open.some((msg) => mine.some((m) => m.id === msg.toAgentId)));
+            return open.length > 0 && (mine.some((m) => m.id === c.agentId) || open.some((msg) => mine.some((m) => m.id === msg.toAgentId || (!msg.toAgentId && msg.mentions.includes(m.id)))));
           })
       : [];
     const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id) || chats.some((c) => id === `${CHAT_WORK}${c.id}`));
@@ -7025,7 +7026,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               .orderBy(desc(agentMessages.seq))
               .limit(50)
               .all(),
-          ).some((m) => m.toAgentId === caller.agentId);
+          ).some((m) => m.toAgentId === caller.agentId || (!m.toAgentId && m.mentions.includes(caller.agentId)));
         if (!thread.startsWith("chat:") || !chat || ownerArchived || (caller.type === "agent" && caller.agentId !== chat.agentId && !answeringPrevious)) {
           throw new HttpError(404, "not_found", "There is no such conversation.");
         }
@@ -9310,6 +9311,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     createProject,
     setProjectMember,
     listTools,
+    mentionedIn: (spaceId: string, body: string) => parseMentionsFromBody(spaceId, body),
     updateProject,
     updateProjectAs,
     deleteProject,

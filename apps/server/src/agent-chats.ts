@@ -31,6 +31,7 @@ import {
   tIn,
   unanswered,
   chatTurnOf,
+  chatAddressOf,
   usedUp,
   type AgentChatActions,
   type AgentChatActivity,
@@ -141,6 +142,53 @@ const trimReceiptText = (value: string | null | undefined, max: number) => {
 };
 
 /** Concise status receipt (and optional auto-wakeup directive) written back to the originating conversation thread. */
+/**
+ * Collects this conversation's output pages and files from the whole thread.
+ * @param messages Thread messages, oldest first.
+ * @param tasks Tasks linked to this conversation.
+ * @param chatId Conversation id.
+ */
+export function collectThreadOutputs(
+  messages: readonly { fromType: string; kind: string; body: string; files: { url: string; name: string }[]; threadId?: string | null }[],
+  tasks: readonly { resultFiles?: { url: string; name: string }[] | null; resultSummary?: string | null; sourceChatId?: string | null }[],
+  chatId: string,
+): { href: string; label: string; pageId?: string }[] {
+  const items = new Map<string, { href: string; label: string; pageId?: string }>();
+  const add = (url: string, label: string) => {
+    const href = url.startsWith("/") ? url : url;
+    const pageId = /^\/page\/([\w-]+)\/?(?:[?#].*)?$/.exec(href)?.[1];
+    if (!pageId && !/^\/api\/attachments\/[\w-]+$/.test(href)) return;
+    if (pageId === "." || pageId === "..") return;
+    const key = pageId ? "/page/" + pageId : href;
+    if (!items.has(key)) items.set(key, { href, label: label || key.split("/").pop()!, pageId });
+  };
+  const collect = (body: string, files: { url: string; name: string }[]) => {
+    for (const file of files) add(file.url, file.name);
+    let fenced = false;
+    for (const line of body.split("\n")) {
+      if (/^\s*```/.test(line)) {
+        fenced = !fenced;
+        continue;
+      }
+      if (fenced) continue;
+      const prose = line.replace(/`[^`]*`/g, "");
+      for (const match of prose.matchAll(/\[([^\]]*)\]\(([^)]+)\)/g)) {
+        add(match[2]!.trim().replace(/\s+"[^"]*"$/, "").replace(/^<(.*)>$/, "$1"), match[1]!);
+      }
+    }
+  };
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i]!;
+    if (message.threadId !== `chat:${chatId}`) continue;
+    if (message.fromType === "agent" && message.kind !== "status_update") collect(message.body, message.files);
+  }
+  for (const task of tasks) {
+    if (task.sourceChatId && task.sourceChatId !== chatId) continue;
+    collect(task.resultSummary ?? "", task.resultFiles ?? []);
+  }
+  return [...items.values()];
+}
+
 export function formatChatTaskReceipt(
   locale: Locale,
   input: {
@@ -173,7 +221,7 @@ export function formatChatTaskReceipt(
           : "Progress resumed"
         : tIn(locale, `agents.status.${input.status}`);
   const meta: string[] = [];
-  if (input.taskId && (input.wakeup || input.status === "cancelled" || input.status === "unresponsive")) meta.push(`- Task ID: \`${input.taskId}\``);
+  if (input.taskId) meta.push(`- Task ID: \`${input.taskId}\``);
   if (input.branch?.trim()) meta.push(`- ${tIn(locale, "agents.task.branch")}: \`${input.branch.trim()}\``);
   if (input.prUrl?.trim()) meta.push(`- ${tIn(locale, "agents.task.prUrl")}: ${input.prUrl.trim()}`);
   const tests = trimReceiptText(input.testResult, 300);
@@ -402,7 +450,7 @@ export function createAgentChats(app: FastifyInstance) {
     unanswered(
       db
         // Not whole rows: what was done for an answer is long, and this is asked for every conversation of a list.
-        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, toAgentId: agentMessages.toAgentId, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq })
+        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, toAgentId: agentMessages.toAgentId, mentions: agentMessages.mentions, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq })
         .from(agentMessages)
         .where(eq(agentMessages.threadId, threadOf(id)))
         .orderBy(desc(agentMessages.seq))
@@ -433,6 +481,7 @@ export function createAgentChats(app: FastifyInstance) {
         fromType: agentMessages.fromType,
         fromAgentId: agentMessages.fromAgentId,
         toAgentId: agentMessages.toAgentId,
+        mentions: agentMessages.mentions,
         kind: agentMessages.kind,
         replyToId: agentMessages.replyToId,
         interrupt: agentMessages.interrupt,
@@ -442,7 +491,7 @@ export function createAgentChats(app: FastifyInstance) {
       .where(eq(agentMessages.threadId, threadOf(chat.id)))
       .all();
     const open = unanswered(messages);
-    const stranded = open.filter((m) => m.toAgentId && m.toAgentId !== chat.agentId);
+    const stranded = open.filter((m) => m.toAgentId && m.toAgentId !== chat.agentId && !(m.mentions.length === 1 && m.mentions[0] === m.toAgentId));
     if (!stranded.length) return;
     const live = liveActivity.get(chat.id);
     const answeringId = chatTurnOf(messages, live?.replyToId).now?.toAgentId;
@@ -825,8 +874,8 @@ export function createAgentChats(app: FastifyInstance) {
     // A reply that names a task id still gets that task's card, even when the agent pasted a bad link.
     const named = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
     for (const message of rows) {
-      if (message.fromType !== "agent") continue;
-      const ids = [...new Set(message.body.match(named) ?? [])];
+        if (message.fromType !== "agent" && message.fromType !== "system") continue;
+        const ids = [...new Set(message.body.match(named) ?? [])];
       for (const id of ids) {
         const task = db.select({ id: agentTasks.id, sourceChatId: agentTasks.sourceChatId, projectId: agentTasks.projectId })
           .from(agentTasks)
@@ -1513,6 +1562,7 @@ export function createAgentChats(app: FastifyInstance) {
       messages: AgentMessageInfo[];
       tasks: Record<string, AgentTaskInfo[]>;
       allTasks: AgentTaskInfo[];
+      outputs: { href: string; label: string; pageId?: string }[];
       talks: Record<string, AgentChatTalkInfo[]>;
       liveActivity: AgentChatActivity | null;
       hasMore: boolean;
@@ -1528,6 +1578,7 @@ export function createAgentChats(app: FastifyInstance) {
         return {
           chat: sharedInfo(peer, names.cleanText, undefined, isArchivedFor(caller.userId, peer.id)),
           ...sharedMessages(peer, caller, names, opts),
+          outputs: [],
           usageBy: [],
           talks: {},
           liveActivity: null,
@@ -1625,12 +1676,24 @@ export function createAgentChats(app: FastifyInstance) {
       }
       const runningTasksCount = allTasks.filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
+      const threadRows = db
+        .select({ fromType: agentMessages.fromType, kind: agentMessages.kind, body: agentMessages.body, fileIds: agentMessages.fileIds, threadId: agentMessages.threadId })
+        .from(agentMessages)
+        .where(eq(agentMessages.threadId, threadOf(id)))
+        .orderBy(asc(agentMessages.seq))
+        .all();
+      const outputs = collectThreadOutputs(
+        threadRows.map((row) => ({ fromType: row.fromType, kind: row.kind, body: row.body, files: agentFilesOf(db, row.fileIds), threadId: row.threadId })),
+        allTasks,
+        id,
+      );
       return {
         chat: info,
         usageBy: usageList(chat.usageBy, agentNames),
         messages,
         tasks,
         allTasks,
+        outputs,
         talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer),
         liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null,
         hasMore: page.hasMore,
@@ -1748,10 +1811,11 @@ export function createAgentChats(app: FastifyInstance) {
             .where(eq(agentChats.id, id))
             .run();
         }
+        const address = chatAddressOf(collab.mentionedIn(spaceId, body), chat.agentId!, teamOf(chat.ownerUserId, spaceId).map((agent) => agent.id));
         const message = collab.sendMessage(
           caller,
           spaceId,
-          { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body, fileIds, mentions: [], syncToPage: false },
+          { toAgentId: address.toAgentId, projectId: chat.projectId, kind: "message", body, fileIds, mentions: address.mentions, syncToPage: false },
           now,
           // What is said over again needs no answer any more.
           { threadId: threadOf(id), interrupt: (interruptNow || !!replaceId) && busy && !switchedAway, interruptAfterSeq },
@@ -2528,10 +2592,11 @@ export function createAgentChats(app: FastifyInstance) {
       unresponsiveState.delete(id);
       const promoted = db.transaction(() => {
         db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();
+        const address = chatAddressOf(collab.mentionedIn(spaceId, target.body), chat.agentId!, teamOf(chat.ownerUserId, spaceId).map((agent) => agent.id));
         const message = collab.sendMessage(
           caller,
           spaceId,
-          { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body: target.body, fileIds: target.fileIds, mentions: [], syncToPage: false },
+          { toAgentId: address.toAgentId, projectId: chat.projectId, kind: "message", body: target.body, fileIds: target.fileIds, mentions: address.mentions, syncToPage: false },
           now,
           { threadId: threadOf(id), interrupt: true, interruptAfterSeq },
         );

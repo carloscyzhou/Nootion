@@ -688,6 +688,7 @@ type Read = {
   messages: AgentMessageInfo[];
   tasks: Record<string, AgentTaskInfo[]>;
   allTasks?: AgentTaskInfo[];
+  outputs?: { href: string; label: string; pageId?: string }[];
   talks?: Record<string, AgentChatTalkInfo[]>;
   liveActivity?: AgentChatActivity | null;
   hasMore?: boolean;
@@ -1118,7 +1119,7 @@ function Conversation({
   }, [begun.agentId, begun.effort, begun.model, chat, chats, setBegun]);
   const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
-  const [tasksPref, setTasksPref] = useState<"open" | "closed">("closed");
+  const [tasksPref, setTasksPref] = useState<"open" | "closed" | null>(null);
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   const openFilePreview = useCallback((target: FileLinkTarget) => {
@@ -1273,14 +1274,6 @@ function Conversation({
         });
 
   const approval = useAgentAction(spaceId);
-  const showTasksDesktop = Boolean(chat && !memory && tasksPref === "open");
-  const showTasksMobile = Boolean(chat && !memory && tasksPref === "open");
-  const toggleTasksPanel = () => {
-    const opening = !(showTasksDesktop || showTasksMobile);
-    if (opening) setMemory(false);
-    setTasksPref(() => (opening ? "open" : "closed"));
-  };
-
   const [olderPages, setOlderPages] = useState<{
     messages: AgentMessageInfo[];
     tasks: Record<string, AgentTaskInfo[]>;
@@ -1297,7 +1290,16 @@ function Conversation({
     [olderPages?.talks, read.data?.talks],
   );
   const convTasks = useMemo(() => chatTaskList(mergedTasks, liveTasks, read.data?.allTasks), [mergedTasks, liveTasks, read.data?.allTasks]);
-  const [olderFailed, setOlderFailed] = useState(false);
+  const tasksActive = convTasks.some((task) => task.status !== "done" && task.status !== "cancelled");
+  const tasksOpen = tasksPref === "open" || (tasksPref === null && tasksActive);
+  const showTasksDesktop = Boolean(chat && !memory && tasksOpen);
+  const showTasksMobile = Boolean(chat && !memory && tasksOpen);
+  const toggleTasksPanel = () => {
+    const opening = !(showTasksDesktop || showTasksMobile);
+    if (opening) setMemory(false);
+    setTasksPref(opening ? "open" : "closed");
+  };
+  const [, setOlderFailed] = useState(false);
   const loadingOlderRef = useRef(false);
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pendingAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
@@ -1660,8 +1662,8 @@ function Conversation({
       setLoadingOlder(false);
     }
   }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
-  const outputs = useMemo(() => chatOutputs(rawServerMessages, convTasks, chat?.id), [rawServerMessages, convTasks, chat?.id]);
-  const outputPanel = chat && <ChatOutputs key={chat.id} chatId={chat.id} items={outputs} more={hasMoreOlder} loading={loadingOlder} failed={olderFailed} load={loadOlder} />;
+  const outputs = useMemo(() => read.data?.outputs ?? chatOutputs(rawServerMessages, convTasks, chat?.id), [read.data?.outputs, rawServerMessages, convTasks, chat?.id]);
+  const outputPanel = chat && <ChatOutputs key={chat.id} chatId={chat.id} items={outputs} />;
 
   useEffect(() => {
     const el = scroller.current;
@@ -1919,7 +1921,7 @@ function Conversation({
         )}
         {showTasksMobile && (
           <div className="min-h-0 flex-1 @5xl:hidden">
-            <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
+            <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref("closed")} />
           </div>
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
@@ -1977,7 +1979,7 @@ function Conversation({
                     .reverse()
                     .find((x) => !isReceipt(x));
                   const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
-                  const forMessageId = isReceipt(m) ? "" : m.fromType === "agent" ? (m.replyToId ?? prevTalk?.id) : nextTalk?.fromType === "agent" ? "" : m.id;
+                  const forMessageId = isReceipt(m) ? m.id : m.fromType === "agent" ? (m.replyToId ?? prevTalk?.id) : nextTalk?.fromType === "agent" ? "" : m.id;
                   const humanState = m.fromType === "human" ? states.human.get(m.id) : undefined;
                   const opt = optimisticById.get(m.id);
                   const replyInfo = m.fromType === "agent" ? states.reply.get(m.id) : undefined;
@@ -2230,7 +2232,7 @@ function Conversation({
       )}
       {showTasksDesktop && (
         <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-card @max-5xl:hidden" data-chat-tasks-panel="">
-          <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref(() => "closed")} />
+          <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref("closed")} />
         </aside>
       )}
       {canEdit && (annotating || selection) && (

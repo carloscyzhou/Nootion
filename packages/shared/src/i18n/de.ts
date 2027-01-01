@@ -3482,6 +3482,8 @@ export const de: Catalogue = {
   "agents.status.in_progress": "In Arbeit",
   "agents.status.in_review": "In Prüfung",
   "agents.status.reviewing": "Wird geprüft",
+  "agents.status.reviewingNow": "Wird gerade geprüft",
+  "agents.task.currentReviewer": "Aktueller Prüfer",
   "agents.status.done": "Erledigt",
   "agents.status.blocked": "Blockiert",
   "agents.status.failed": "Fehlgeschlagen",
