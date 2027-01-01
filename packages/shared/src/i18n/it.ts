@@ -4160,6 +4160,7 @@ export const it: Catalogue = {
   "agents.task.unresponsiveActions": "inviare istruzioni nel thread dell’attività, mettere in pausa/riassegnare a un altro agente o annullare l’attività",
   "agents.task.cancelledNote": "L’attività «{title}» è stata annullata da {by}. L’esecuzione è stata interrotta.",
   "agents.chat.queue.title": "Coda in attesa ({count})",
+  "agents.chat.queue.together": "Inviati insieme a fine turno",
   "agents.chat.queue.up": "Sposta su",
   "agents.chat.queue.down": "Sposta giù",
   "agents.chat.queue.promote": "Invia subito",

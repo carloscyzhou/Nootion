@@ -8,6 +8,9 @@ import type { useMentions } from "./Mentions";
 /** Always this tall, however much is written: it scrolls inside. */
 const TEXT =
   "ag-scroll block h-20 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3 pb-2 text-sm leading-relaxed outline-none placeholder:text-dim";
+/** Shorter field for the conversation composer, so more of the thread stays in view. */
+const TEXT_COMPACT =
+  "ag-scroll block h-12 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3 pb-1.5 text-sm leading-relaxed outline-none placeholder:text-dim";
 
 /** Where one writes to agents: a card with attached thumbnails, file pills and the text, on a tray with what can be done with it in one row. */
 export function MessageBox({
@@ -24,6 +27,7 @@ export function MessageBox({
   actions,
   foot,
   autoFocus,
+  compact,
   ...data
 }: {
   box: RefObject<HTMLTextAreaElement | null>;
@@ -40,11 +44,13 @@ export function MessageBox({
   foot?: ReactNode;
   /** What a dialog leads to when it opens. */
   autoFocus?: boolean;
+  /** Conversation composer: shorter field and toolbar. */
+  compact?: boolean;
   [data: `data-${string}`]: string;
 }) {
   const { value, ranges } = mentions.draft;
   const mirror = useRef<HTMLDivElement>(null);
-  const fieldStyle = `${TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length ? "pt-1.5" : "pt-3"}`;
+  const fieldStyle = `${compact ? TEXT_COMPACT : TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length ? "pt-1.5" : compact ? "pt-2" : "pt-3"}`;
   const textEditedSinceRemove = useRef(false);
   const prevBody = useRef(body);
   const composingRef = useRef(false);
@@ -137,7 +143,7 @@ export function MessageBox({
             />
           </div>
         </div>
-        <div className="flex h-11 items-center gap-1.5 px-2.5 pb-1.5">
+        <div className={`flex items-center gap-1.5 px-2.5 ${compact ? "h-9 pb-1" : "h-11 pb-1.5"}`}>
           <AttachButton files={files} />
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-0.5 py-1 [scrollbar-width:none]">{tools}</div>
           {actions}

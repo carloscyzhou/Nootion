@@ -4164,6 +4164,7 @@ export const fr: Messages = {
   "agents.task.unresponsiveActions": "envoyer des instructions dans le fil de la tâche, mettre en pause/réaffecter à un autre agent ou annuler la tâche",
   "agents.task.cancelledNote": "La tâche « {title} » a été annulée par {by}. L’exécution a été arrêtée.",
   "agents.chat.queue.title": "File d’attente ({count})",
+  "agents.chat.queue.together": "Envoyés ensemble après ce tour",
   "agents.chat.queue.up": "Monter",
   "agents.chat.queue.down": "Descendre",
   "agents.chat.queue.promote": "Envoyer immédiatement",

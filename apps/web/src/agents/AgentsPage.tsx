@@ -106,6 +106,8 @@ const RAIL = "relative flex h-full shrink-0 flex-col border-r border-line bg-car
 const RAIL_BOUNDS = { defaultWidth: 264, min: 200, max: 340 } as const;
 /** Always as tall, whatever is loaded. */
 const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-6";
+/** Chat keeps a shorter project bar so the conversation gets the rest of the pane. */
+const HEADER_CHAT = "flex h-10 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-4";
 
 /** The views, under the header where it has no room for them. */
 const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-3 @3xl:px-6 @2xl:hidden";
@@ -1163,7 +1165,7 @@ function AgentsDetailChrome({
   return (
     <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail data-mobile-header-compact={compact ? "true" : undefined}>
       {/* Fixed top bar — collapses to a single compact row on mobile when scrolling down */}
-      <header className={`${HEADER} ${compact ? "max-md:h-11 max-md:px-3" : ""}`}>
+      <header className={`${view === CHAT ? HEADER_CHAT : HEADER} ${compact ? "max-md:h-11 max-md:px-3" : ""}`}>
         <MenuButton className={railCollapsed ? "" : "md:hidden"} />
         {railCollapsed && (
           <IconButton
@@ -1187,7 +1189,7 @@ function AgentsDetailChrome({
           </button>
         ) : (
           <div className={`flex min-w-0 items-center gap-1.5 ${compact ? "max-md:hidden" : ""}`}>
-            <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{place}</h1>
+            <h1 className={`min-w-0 truncate font-semibold tracking-tight ${view === CHAT ? "text-sm" : "text-xl"}`}>{place}</h1>
             {project && (
               <IconButton label={t("agents.project.settings")} onClick={() => onEditProject(project)} className="size-8" data-edit-project={project.name}>
                 <Settings2 size={16} />

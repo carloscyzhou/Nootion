@@ -4073,6 +4073,7 @@ export const zh: Catalogue = {
   "agents.task.unresponsiveActions": "在任务 thread 发送纠偏消息、暂停或重派给其他 Agent、或取消任务",
   "agents.task.cancelledNote": "任务「{title}」已被 {by} 取消，已停止执行。",
   "agents.chat.queue.title": "待处理队列（{count}）",
+  "agents.chat.queue.together": "本轮会话结束后一起发送",
   "agents.chat.queue.up": "上移",
   "agents.chat.queue.down": "下移",
   "agents.chat.queue.promote": "改为立即发送",

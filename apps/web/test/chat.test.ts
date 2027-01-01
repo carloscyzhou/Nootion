@@ -17,6 +17,7 @@ import {
   ChatOwnerAvatar,
   ChatQuotaNotice,
   ChatRunningIcon,
+  PendingQueueBar,
   chatTaskList,
   composeMessageBody,
   formatMessageQuote,
@@ -782,6 +783,30 @@ it("says a waiting chat is queued when the agent is busy elsewhere", () => {
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [], active: true, claimed: false, queuedBehind: true, since: new Date().toISOString() }));
   expect(html).toContain("Queued behind other work");
   expect(html).not.toContain("Awaiting confirmation");
+});
+
+it("keeps the pending queue short, without reorder, and says the waiting messages go together", () => {
+  const items = [
+    message("q1", 2, { body: "first waiting", files: [] }),
+    message("q2", 3, { body: "second waiting", files: [] }),
+    message("q3", 4, { body: "third waiting", files: [] }),
+  ];
+  const html = renderToStaticMarkup(
+    createElement(PendingQueueBar, {
+      items,
+      busy: false,
+      room: 4,
+      onRecall: () => undefined,
+      onAction: () => undefined,
+    }),
+  );
+  expect(html).toContain("data-chat-queue-together");
+  expect(html).toContain("Sent together after this turn");
+  expect(html).toContain("max-h-16");
+  expect(html).not.toContain("data-queue-up");
+  expect(html).not.toContain("data-queue-down");
+  expect(html).toContain("data-queue-promote");
+  expect(html).toContain("first waiting");
 });
 
 describe("reply markdown copy, sidebar owner avatar, and global avatar hover titles", () => {

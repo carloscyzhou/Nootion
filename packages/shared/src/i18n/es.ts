@@ -4161,6 +4161,7 @@ export const es: Catalogue = {
   "agents.task.unresponsiveActions": "enviar instrucciones en el hilo de la tarea, pausar/reasignar a otro agente o cancelar la tarea",
   "agents.task.cancelledNote": "La tarea «{title}» fue cancelada por {by}. Se detuvo la ejecución.",
   "agents.chat.queue.title": "Cola pendiente ({count})",
+  "agents.chat.queue.together": "Se envían juntos al terminar este turno",
   "agents.chat.queue.up": "Subir",
   "agents.chat.queue.down": "Bajar",
   "agents.chat.queue.promote": "Enviar ahora",

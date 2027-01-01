@@ -4136,6 +4136,7 @@ export const en = {
   "agents.task.unresponsiveActions": "send steering instructions in the task thread, pause/reassign to another agent, or cancel the task",
   "agents.task.cancelledNote": "Task \"{title}\" was cancelled by {by}. Execution has been stopped.",
   "agents.chat.queue.title": "Pending queue ({count})",
+  "agents.chat.queue.together": "Sent together after this turn",
   "agents.chat.queue.up": "Move up",
   "agents.chat.queue.down": "Move down",
   "agents.chat.queue.promote": "Send immediately",

@@ -4165,6 +4165,7 @@ export const de: Catalogue = {
   "agents.task.unresponsiveActions": "Anweisung im Aufgaben-Thread senden, pausieren/neu zuweisen oder Aufgabe abbrechen",
   "agents.task.cancelledNote": "Aufgabe „{title}“ wurde von {by} abgebrochen. Die Ausführung wurde gestoppt.",
   "agents.chat.queue.title": "Warteschlange ({count})",
+  "agents.chat.queue.together": "Nach dieser Runde gemeinsam senden",
   "agents.chat.queue.up": "Nach oben",
   "agents.chat.queue.down": "Nach unten",
   "agents.chat.queue.promote": "Sofort senden",

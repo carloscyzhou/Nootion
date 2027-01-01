@@ -3,7 +3,6 @@ import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/rea
 import {
   ArrowDown,
   ArrowRightLeft,
-  ArrowUp,
   Brain,
   Check,
   ChevronRight,
@@ -96,7 +95,7 @@ import { ChatProcessLog, withoutAsides } from "./ToolLog";
 import { UsagePill, fmtTokens } from "./Usage";
 import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, CopyExternalChatButton, type ChatExportFeedback } from "./ChatTransfer";
 
-const HEAD = "flex h-12 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
+const HEAD = "flex h-9 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
 const ROW =
   "flex h-14 w-full items-center gap-2.5 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
@@ -2196,9 +2195,9 @@ function Conversation({
                 void loadOlder();
               }
             }}
-            className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pt-4 @3xl:px-6 @3xl:pt-6"
+            className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pt-2 @3xl:px-6 @3xl:pt-3"
           >
-          <div className="shrink-0 grow pb-6">
+          <div className="shrink-0 grow pb-3">
             {!chat && !messages.length ? (
               agent ? (
                 <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
@@ -2318,9 +2317,8 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-3 @3xl:pb-5" data-chat-composer-dock="">
-              {/* A place of its own: over the text it would hide it. */}
-              <div className="flex h-8 items-center justify-center">
+            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-2 @3xl:pb-3" data-chat-composer-dock="">
+              <div className="relative mx-auto max-w-3xl">
                 {!atBottom && chat && (
                   <button
                     type="button"
@@ -2331,14 +2329,12 @@ function Conversation({
                       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
                       setAtBottom(true);
                     }}
-                    className="flex size-7 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                    className="absolute top-0 right-0 z-20 flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                     data-chat-bottom
                   >
                     <ArrowDown size={16} />
                   </button>
                 )}
-              </div>
-              <div className="relative mx-auto max-w-3xl">
                 <ComposerErrorBar
                   error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
                   onDismiss={() => {
@@ -2375,6 +2371,7 @@ function Conversation({
                   />
                 )}
                 <MessageBox
+                  compact
                   box={box}
                   body={body}
                   mentions={mentions}
@@ -2895,8 +2892,8 @@ function Summary({ text }: { text: string }) {
   );
 }
 
-/** Visible pending message queue above the composer: take back to edit, reorder, withdraw, or promote to immediate send. */
-function PendingQueueBar({
+/** Visible pending message queue above the composer: take back to edit, withdraw, or promote to immediate send. */
+export function PendingQueueBar({
   items,
   busy,
   room,
@@ -2911,19 +2908,21 @@ function PendingQueueBar({
   onAction: (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => void;
 }) {
   return (
-    <div className="mb-2 overflow-hidden rounded-xl border border-line bg-card" data-chat-queue-bar="">
-      <div className="flex h-8 items-center gap-2 border-b border-line px-3 text-xs text-dim">
+    <div className="mb-1.5 overflow-hidden rounded-xl border border-line bg-card" data-chat-queue-bar="">
+      <div className="flex h-7 items-center gap-2 border-b border-line px-3 text-xs text-dim">
         <ListEnd size={13} className="shrink-0 text-warn" aria-hidden />
-        <span className="font-medium text-ink">{t("agents.chat.queue.title", { count: items.length })}</span>
+        <span className="min-w-0 truncate font-medium text-ink">{t("agents.chat.queue.title", { count: items.length })}</span>
+        <span className="ml-auto min-w-0 truncate text-right" title={t("agents.chat.queue.together")} data-chat-queue-together="">
+          {t("agents.chat.queue.together")}
+        </span>
       </div>
-      <ul className="ag-scroll max-h-36 divide-y divide-line overflow-y-auto overscroll-contain">
+      <ul className="ag-scroll max-h-16 divide-y divide-line overflow-y-auto overscroll-contain">
         {items.map((m, idx) => (
-          <li key={m.id} className="flex h-9 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
+          <li key={m.id} className="flex h-8 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
             <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
             <span className="min-w-0 flex-1 truncate text-ink" title={m.body}>
               {briefText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
             </span>
-            <span className="shrink-0 whitespace-nowrap text-warn @max-sm:hidden">{t("agents.chat.queued")}</span>
             <div className="flex shrink-0 items-center gap-0.5">
               <IconButton
                 label={t("agents.chat.queue.edit")}
@@ -2933,24 +2932,6 @@ function PendingQueueBar({
                 data-queue-edit={m.id}
               >
                 <Pencil size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.up")}
-                disabled={busy || idx === 0}
-                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
-                className="size-6 rounded-md disabled:opacity-40"
-                data-queue-up={m.id}
-              >
-                <ArrowUp size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.down")}
-                disabled={busy || idx === items.length - 1}
-                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
-                className="size-6 rounded-md disabled:opacity-40"
-                data-queue-down={m.id}
-              >
-                <ArrowDown size={13} />
               </IconButton>
               <IconButton
                 label={t("agents.chat.queue.promote")}
