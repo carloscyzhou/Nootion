@@ -75,6 +75,8 @@ describe("platform reusable skills", () => {
     const listData = JSON.parse(listText) as { name: string }[];
     // Only enabled skills are exposed to agents
     expect(listData.map((s) => s.name)).toEqual(["Code Review"]);
+    expect(JSON.parse(((await mcp.callTool({ name: "skill_list", arguments: { query: "review" } })).content as { text: string }[])[0]!.text).map((s: { name: string }) => s.name)).toEqual(["Code Review"]);
+    expect(JSON.parse(((await mcp.callTool({ name: "skill_list", arguments: { query: "deploy" } })).content as { text: string }[])[0]!.text)).toEqual([]);
 
     const getRes = await mcp.callTool({ name: "skill_get", arguments: { skill: "Code Review" } });
     const getText = (getRes.content as { type: string; text: string }[])[0]!.text;
@@ -123,6 +125,36 @@ describe("platform reusable skills", () => {
     const { task } = (await admin.post(`/api/spaces/${personal}/agents/tasks`, { title: "T", description: "y".repeat(15_000), acceptanceCriteria: "z" })).json();
     const { contextPack } = (await admin.get(`/api/spaces/${personal}/agents/tasks/${task.id}/context`)).json();
     expect(contextPack.skills).toEqual([{ name: "Code Review", description, tags: ["review", "quality"] }]);
+
+    const named = (
+      await admin.post(`/api/spaces/${personal}/agents/tasks`, {
+        title: "Named skill",
+        description: `Follow [Code Review](/skills/${created.skill.id})`,
+        acceptanceCriteria: "z",
+      })
+    ).json().task as { id: string };
+    const namedPack = (await admin.get(`/api/spaces/${personal}/agents/tasks/${named.id}/context`)).json().contextPack;
+    expect(namedPack.requestedSkills).toEqual([
+      expect.objectContaining({ id: created.skill.id, name: "Code Review", instructions: "1. Check correctness\n2. Check tests" }),
+    ]);
+
+    const chatAgent = (
+      await admin.post(`/api/spaces/${personal}/agents/tokens`, { name: "chat-skill", kind: "codex" })
+    ).json() as { token: string; agent: { id: string } };
+    const chat = (await admin.post(`/api/spaces/${personal}/agents/chats`, { agentId: chatAgent.agent.id })).json().chat as { id: string };
+    await admin.post(`/api/spaces/${personal}/agents/chats/${chat.id}/messages`, {
+      body: `Use [Code Review](/skills/${created.skill.id})`,
+    });
+    const chatCtx = (
+      await app.inject({
+        method: "GET",
+        url: `/api/spaces/${personal}/agents/chats/${chat.id}/context`,
+        headers: { authorization: `Bearer ${chatAgent.token}` },
+      })
+    ).json().context;
+    expect(chatCtx.requestedSkills).toEqual([
+      expect.objectContaining({ id: created.skill.id, name: "Code Review", instructions: "1. Check correctness\n2. Check tests" }),
+    ]);
 
     await mcp.close();
 

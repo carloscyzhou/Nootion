@@ -3887,6 +3887,8 @@ export const en = {
   "skills.title": "Skills",
   "skills.what": "Write a reusable skill once in Nootion, and all of your agents can discover and follow it via MCP.",
   "skills.add": "New skill",
+  "skills.search": "Search skills",
+  "skills.searchEmpty": "No matching skills",
   "skills.templates": "Quick templates",
   "skills.name": "Skill name",
   "skills.namePlaceholder": "e.g. Code Review Checklist",

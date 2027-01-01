@@ -3915,6 +3915,8 @@ export const fr: Messages = {
   "skills.title": "Compétences",
   "skills.what": "Définissez une compétence réutilisable une fois dans Nootion pour que tous vos agents puissent l’utiliser via MCP.",
   "skills.add": "Nouvelle compétence",
+  "skills.search": "Rechercher des compétences",
+  "skills.searchEmpty": "Aucune compétence correspondante",
   "skills.templates": "Modèles rapides",
   "skills.name": "Nom de la compétence",
   "skills.namePlaceholder": "ex. Checklist de revue de code",

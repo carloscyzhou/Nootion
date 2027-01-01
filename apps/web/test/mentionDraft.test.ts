@@ -51,3 +51,11 @@ it("shows task mentions as chips without exposing markdown, and keeps task views
   const view = "[Board](/agents?space=s1&task=board)";
   expect(mentionDraft(view).value).toBe(view);
 });
+
+it("shows skill mentions as chips without exposing markdown", () => {
+  const skill = "[Code Review](/skills/11111111-2222-3333-4444-555555555555)";
+  const draft = mentionDraft(`请按 ${skill} 做`);
+  expect(draft.value).toBe("请按 @Code Review 做");
+  expect(draft.ranges.map((r) => draft.value.slice(r.start, r.end))).toEqual(["@Code Review"]);
+  expect(draft.edit("先" + draft.value, 1).text).toBe(`先请按 ${skill} 做`);
+});

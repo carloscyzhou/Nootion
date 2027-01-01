@@ -61,6 +61,7 @@ import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
 import { agentFilesOf } from "./agent-files.js";
+import { requestedSkillsOf } from "./skills.js";
 import { usageList } from "./agent-usage.js";
 import { agentChatArchives, agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -2047,6 +2048,8 @@ export function createAgentChats(app: FastifyInstance) {
         });
       const refShared = refItems.some((item) => item.row.ownerUserId !== chat.ownerUserId) ? sharedNames(spaceId, chat.ownerUserId) : null;
       const referencedChats = refItems.map((item) => buildReferencedChat(item.row, item.ref, chat.ownerUserId, names, refShared));
+      const turnTexts = (pending.length ? pending : visible.filter((m) => m.fromType === "human").slice(-1)).map((m) => m.body);
+      const requestedSkills = requestedSkillsOf(app.skills, chat.ownerUserId, turnTexts);
       return {
         chat: toInfo(chat),
         recentQuestions,
@@ -2066,6 +2069,7 @@ export function createAgentChats(app: FastifyInstance) {
           body: turn.now?.interrupt && hidden.has(m.id) ? "" : m.body,
         })),
         ...(referencedChats.length ? { referencedChats } : {}),
+        ...(requestedSkills.length ? { requestedSkills } : {}),
         memory: app.memory
           .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${visible.at(-1)?.body ?? ""}` })
           .map(({ kind, title, body }) => ({ kind, title, body })),

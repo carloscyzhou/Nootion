@@ -3916,6 +3916,8 @@ export const de: Catalogue = {
   "skills.title": "Skills",
   "skills.what": "Erstelle einen wiederverwendbaren Skill einmal in Nootion – alle deine Agents können ihn über MCP nutzen.",
   "skills.add": "Neuer Skill",
+  "skills.search": "Skills suchen",
+  "skills.searchEmpty": "Keine passenden Skills",
   "skills.templates": "Vorlagen",
   "skills.name": "Skill-Name",
   "skills.namePlaceholder": "z. B. Code-Review-Checkliste",

@@ -3824,6 +3824,8 @@ export const zh: Catalogue = {
   "skills.title": "技能",
   "skills.what": "在平台编写一次可复用技能，你所有的 Agent 都能通过 MCP 发现并按规范执行。",
   "skills.add": "新建技能",
+  "skills.search": "搜索技能",
+  "skills.searchEmpty": "没有匹配的技能",
   "skills.templates": "快速模板",
   "skills.name": "技能名称",
   "skills.namePlaceholder": "例如：代码审查规范",
