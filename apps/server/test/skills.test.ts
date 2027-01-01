@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
-import { skillCacheDirName, type SkillBundlePayload, type SkillInfo, type SkillResponse, type SkillsResponse } from "@nootion/shared";
+import { CHAT_WAKEUP_PREFIX, skillCacheDirName, type AgentChatContext, type SkillBundlePayload, type SkillInfo, type SkillResponse, type SkillsResponse } from "@nootion/shared";
 import { getInstanceSettings, saveInstanceSettings } from "../src/settings.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
@@ -75,6 +75,8 @@ describe("platform reusable skills", () => {
     const listData = JSON.parse(listText) as { name: string }[];
     // Only enabled skills are exposed to agents
     expect(listData.map((s) => s.name)).toEqual(["Code Review"]);
+    expect(JSON.parse(((await mcp.callTool({ name: "skill_list", arguments: { query: "review" } })).content as { text: string }[])[0]!.text).map((s: { name: string }) => s.name)).toEqual(["Code Review"]);
+    expect(JSON.parse(((await mcp.callTool({ name: "skill_list", arguments: { query: "deploy" } })).content as { text: string }[])[0]!.text)).toEqual([]);
 
     const getRes = await mcp.callTool({ name: "skill_get", arguments: { skill: "Code Review" } });
     const getText = (getRes.content as { type: string; text: string }[])[0]!.text;
@@ -124,6 +126,36 @@ describe("platform reusable skills", () => {
     const { contextPack } = (await admin.get(`/api/spaces/${personal}/agents/tasks/${task.id}/context`)).json();
     expect(contextPack.skills).toEqual([{ name: "Code Review", description, tags: ["review", "quality"] }]);
 
+    const named = (
+      await admin.post(`/api/spaces/${personal}/agents/tasks`, {
+        title: "Named skill",
+        description: `Follow [Code Review](/skills/${created.skill.id})`,
+        acceptanceCriteria: "z",
+      })
+    ).json().task as { id: string };
+    const namedPack = (await admin.get(`/api/spaces/${personal}/agents/tasks/${named.id}/context`)).json().contextPack;
+    expect(namedPack.requestedSkills).toEqual([
+      expect.objectContaining({ id: created.skill.id, name: "Code Review", instructions: "1. Check correctness\n2. Check tests" }),
+    ]);
+
+    const chatAgent = (
+      await admin.post(`/api/spaces/${personal}/agents/tokens`, { name: "chat-skill", kind: "codex" })
+    ).json() as { token: string; agent: { id: string } };
+    const chat = (await admin.post(`/api/spaces/${personal}/agents/chats`, { agentId: chatAgent.agent.id })).json().chat as { id: string };
+    await admin.post(`/api/spaces/${personal}/agents/chats/${chat.id}/messages`, {
+      body: `Use [Code Review](/skills/${created.skill.id})`,
+    });
+    const chatCtx = (
+      await app.inject({
+        method: "GET",
+        url: `/api/spaces/${personal}/agents/chats/${chat.id}/context`,
+        headers: { authorization: `Bearer ${chatAgent.token}` },
+      })
+    ).json().context;
+    expect(chatCtx.requestedSkills).toEqual([
+      expect.objectContaining({ id: created.skill.id, name: "Code Review", instructions: "1. Check correctness\n2. Check tests" }),
+    ]);
+
     await mcp.close();
 
     // Update and delete
@@ -138,6 +170,97 @@ describe("platform reusable skills", () => {
     await admin.delete(`/api/skills/${addedData.id}`);
     const afterDelete = (await admin.get("/api/skills")).json() as SkillsResponse;
     expect(afterDelete.skills.map((s) => s.id)).toEqual([disabled.skill.id]);
+  });
+
+  it("takes requested skills only from the messages answered this turn", async () => {
+    const created = (
+      await admin.post("/api/skills", {
+        name: "Code Review",
+        description: "Review diffs carefully",
+        instructions: "1. Check correctness\n2. Check tests",
+      })
+    ).json() as SkillResponse;
+    const mention = `[Code Review](/skills/${created.skill.id})`;
+    const chatAgent = (
+      await admin.post(`/api/spaces/${personal}/agents/tokens`, { name: "chat-skill-turn", kind: "codex" })
+    ).json() as { token: string; agent: { id: string } };
+    const asAgent = (method: "GET" | "POST", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url,
+        headers: { authorization: `Bearer ${chatAgent.token}` },
+        ...(payload ? { payload } : {}),
+      });
+    const chat = (await admin.post(`/api/spaces/${personal}/agents/chats`, { agentId: chatAgent.agent.id })).json().chat as { id: string };
+    const context = async () => (await asAgent("GET", `/api/spaces/${personal}/agents/chats/${chat.id}/context`)).json().context as AgentChatContext;
+    const say = async (body: string, more: object = {}) =>
+      (await admin.post(`/api/spaces/${personal}/agents/chats/${chat.id}/messages`, { body, ...more })).json().message as { id: string; interrupt?: boolean };
+
+    await say("start");
+    const queued = await say(`Use ${mention}`, { mode: "queue" });
+    const interrupt = await say("stop and answer this", { mode: "interrupt" });
+    expect(interrupt.interrupt).toBe(true);
+
+    const duringInterrupt = await context();
+    expect(duringInterrupt.requestedSkills).toBeUndefined();
+    expect(duringInterrupt.pendingIds).toEqual([interrupt.id, queued.id]);
+
+    expect((await asAgent("POST", `/api/spaces/${personal}/agents/messages`, { replyToId: interrupt.id, body: "interrupted" })).statusCode).toBe(200);
+    const afterInterrupt = await context();
+    expect(afterInterrupt.pendingIds).toEqual([queued.id]);
+    expect(afterInterrupt.requestedSkills).toEqual([
+      expect.objectContaining({ id: created.skill.id, name: "Code Review", instructions: "1. Check correctness\n2. Check tests" }),
+    ]);
+
+    expect((await asAgent("POST", `/api/spaces/${personal}/agents/messages`, { replyToId: queued.id, body: "queued done" })).statusCode).toBe(200);
+
+    const togetherA = await say("one");
+    const togetherB = await say(`two ${mention}`);
+    const together = await context();
+    expect(together.pendingIds).toEqual([togetherA.id, togetherB.id]);
+    expect(together.requestedSkills).toEqual([expect.objectContaining({ id: created.skill.id })]);
+    expect((await asAgent("POST", `/api/spaces/${personal}/agents/messages`, { replyToId: togetherB.id, body: "both done" })).statusCode).toBe(200);
+
+    const worker = (
+      await admin.post(`/api/spaces/${personal}/agents/tokens`, { name: "chat-skill-worker", kind: "codex" })
+    ).json() as { token: string; agent: { id: string; name: string } };
+    const asked = await say("派个任务");
+    expect(
+      (
+        await asAgent("POST", `/api/spaces/${personal}/agents/chats/${chat.id}/actions`, {
+          messageId: asked.id,
+          tasks: [{ title: "Flaky migration", description: "Run migration", acceptance: "- [ ] Passes", agents: [worker.agent.name] }],
+        })
+      ).statusCode,
+    ).toBe(200);
+    expect((await asAgent("POST", `/api/spaces/${personal}/agents/messages`, { replyToId: asked.id, body: "已派出" })).statusCode).toBe(200);
+
+    const listed = (await admin.get(`/api/spaces/${personal}/agents/tasks`)).json().tasks as { id: string; title: string }[];
+    const taskId = listed.find((t) => t.title === "Flaky migration")!.id;
+    expect((await app.inject({ method: "POST", url: `/api/spaces/${personal}/agents/tasks/${taskId}/claim`, headers: { authorization: `Bearer ${worker.token}` }, payload: {} })).statusCode).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: "POST",
+          url: `/api/spaces/${personal}/agents/tasks/${taskId}/block`,
+          headers: { authorization: `Bearer ${worker.token}` },
+          payload: { reason: "Missing env var A" },
+        })
+      ).statusCode,
+    ).toBe(200);
+
+    const afterBlock = (await admin.get(`/api/spaces/${personal}/agents/chats/${chat.id}`)).json() as { messages: { id: string }[] };
+    const wake = afterBlock.messages.find((m) => m.id.startsWith(CHAT_WAKEUP_PREFIX));
+    expect(wake).toBeTruthy();
+    const later = await say(`later ${mention}`);
+    const duringWake = await context();
+    expect(duringWake.pendingIds).toEqual([wake!.id, later.id]);
+    expect(duringWake.requestedSkills).toBeUndefined();
+
+    expect((await asAgent("POST", `/api/spaces/${personal}/agents/messages`, { replyToId: wake!.id, body: "woke" })).statusCode).toBe(200);
+    const afterWake = await context();
+    expect(afterWake.pendingIds).toEqual([later.id]);
+    expect(afterWake.requestedSkills).toEqual([expect.objectContaining({ id: created.skill.id })]);
   });
 
   it("takes a skill from an address whole, or says that it doesn't fit", async () => {

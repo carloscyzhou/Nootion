@@ -87,6 +87,7 @@ import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
+import { useInstalledSkills } from "./SkillsDialog";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
@@ -1418,6 +1419,7 @@ function Conversation({
     () => projectChats(spaceChats.data ?? [], spaceArchivedChats.data ?? [], projectId, chat?.id),
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
   );
+  const installedSkills = useInstalledSkills().data?.skills ?? [];
   const referenceTargetChats = useMemo(
     () => (chat ? quoteTargetChats(spaceChats.data ?? [], chat.id, projectId) : []),
     [spaceChats.data, projectId, chat],
@@ -1870,6 +1872,7 @@ function Conversation({
     pages: linkedPages,
     chats: mentionableChats,
     files: tree.data?.files ?? NO_FILES,
+    skills: installedSkills,
     commands: slashCommands,
     body,
     setBody: (next) => setBody(() => next),

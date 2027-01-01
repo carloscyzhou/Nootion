@@ -11,6 +11,7 @@ import {
   MEMORY_RULES,
   SKILL_RULES,
   PROGRESS_RULES,
+  formatRequestedSkills,
   type AgentContextPack,
   type AgentKind,
   type AgentPlan,
@@ -115,7 +116,7 @@ export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "imple
     mode === "review" ? "review" : "task",
     "memory",
     ...(mode === "review" ? ["rules_read", "rules_history", "schedule_list", "schedule_get", "schedule_runs"] : ["rules", "schedules"]),
-    ...(skills?.length ? ["skills"] : []),
+    ...(skills?.length || contextPack.requestedSkills?.length ? ["skills"] : []),
     ...(connectors?.length ? ["connectors"] : []),
   ];
   const listed = expandMcpToolGroups(always)!;
@@ -154,7 +155,7 @@ const goesOn = ({ handoff, lastSubmittedByAgentId }: AgentContextPack["task"]) =
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
-  const { task, dependencies, relatedPages, discussionSummary, skills, connectors, memory, effectiveSpec, cachedSections } = input.contextPack;
+  const { task, dependencies, relatedPages, discussionSummary, skills, requestedSkills, connectors, memory, effectiveSpec, cachedSections } = input.contextPack;
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
@@ -179,6 +180,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
       : input.cachedSkills?.length
         ? ["", "## Local Skill Bundles", ...formatCachedSkillsLines(input.skillsDir, input.cachedSkills)]
         : []),
+    ...(requestedSkills?.length ? ["", ...formatRequestedSkills(requestedSkills)] : []),
     ...(connectors?.length
       ? [
           "",

@@ -11,9 +11,13 @@ import {
   SKILL_BUNDLE_MAX_FILES,
   SKILL_BUNDLE_MAX_TOTAL_BYTES,
   skillFilesIn,
+  clipSkillInstructions,
+  extractReferencedSkillIds,
+  REQUESTED_SKILL_MAX,
   t,
   type CreateSkillInput,
   type ImportSkillInput,
+  type RequestedSkill,
   type SkillBundleEntry,
   type SkillBundleFile,
   type SkillBundlePayload,
@@ -34,6 +38,25 @@ export interface Skills {
   getBundle(userId: string, id: string, onlyEnabled?: boolean): SkillBundlePayload;
   update(userId: string, id: string, input: UpdateSkillInput): SkillResponse;
   remove(userId: string, id: string): void;
+}
+
+/**
+ * Skills named with `@` in the given texts, enabled ones only, with instructions for the executing agent.
+ * @param skills Skill store of the owner.
+ * @param userId Owner whose installed skills may be named.
+ * @param texts Message, task or discussion texts to scan.
+ */
+export function requestedSkillsOf(skills: Skills, userId: string | null | undefined, texts: readonly string[]): RequestedSkill[] {
+  if (!userId) return [];
+  const ids = [...new Set(texts.flatMap((text) => extractReferencedSkillIds(text)))].slice(0, REQUESTED_SKILL_MAX);
+  if (!ids.length) return [];
+  const byId = new Map(skills.list(userId).filter((s) => s.enabled).map((s) => [s.id, s]));
+  return ids.flatMap((id) => {
+    const skill = byId.get(id);
+    if (!skill) return [];
+    const clip = clipSkillInstructions(skill.instructions);
+    return [{ id: skill.id, name: skill.name, description: skill.description, instructions: clip.instructions, ...(clip.truncated ? { truncated: true } : {}) }];
+  });
 }
 
 interface RawBundleFile {

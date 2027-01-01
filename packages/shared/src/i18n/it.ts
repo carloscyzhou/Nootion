@@ -3911,6 +3911,8 @@ export const it: Catalogue = {
   "skills.title": "Skill",
   "skills.what": "Crea una skill riutilizzabile una sola volta in Nootion: tutti i tuoi agenti potranno scoprirla e seguirla via MCP.",
   "skills.add": "Nuova skill",
+  "skills.search": "Cerca skill",
+  "skills.searchEmpty": "Nessuna skill corrispondente",
   "skills.templates": "Modelli rapidi",
   "skills.name": "Nome skill",
   "skills.namePlaceholder": "es. Checklist code review",

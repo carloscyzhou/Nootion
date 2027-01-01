@@ -19,6 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - AI agents: the accounts page also holds editing a CLI's model and effort, terminal access, MCP, chat agents and archived
   CLIs, in place of the CLI list of the sidebar. Limits are told per model, and a computer's working directory shows each
   project checkout, to copy.
+- The client update reminder is one compact row, with refresh and the unsaved-work warning. Installed skills can be searched, and `@` in a composer names a skill for that turn.
 - AI agents: a task's details keep the live steps and the one expandable round list on the left; the right pane is the
   collaboration messages only. Changing the assignee, model or thinking effort of a running task hands it on at once, and a
   refusal leaves the card as it was. File changes show added and removed lines, and the commit list keeps only the commits

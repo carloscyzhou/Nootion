@@ -63,27 +63,29 @@ export function ClientUpdateBanner() {
   if (!stamp || !loaded.current || stamp === loaded.current) return null;
   const banner = (
     <div
-      className="pointer-events-none fixed inset-x-0 z-50 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]"
+      className="pointer-events-none fixed inset-x-0 z-50 px-3 pt-[max(0.5rem,env(safe-area-inset-top))]"
       style={{ top: viewportTop }}
       data-client-update-banner
       role="status"
     >
-      <div className="pointer-events-auto mx-auto flex max-w-xl flex-col gap-2 rounded-xl border border-line bg-card px-3 py-2.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <p className="min-w-0 flex-1 text-sm font-medium text-ink">{t("update.clientStale")}</p>
-          <Button
-            size="sm"
-            onClick={() => {
-              void ask(t("update.clientRefreshWarn")).then((ok) => {
-                if (ok) location.reload();
-              });
-            }}
-            data-client-update-refresh
-          >
-            {t("update.clientRefresh")}
-          </Button>
-        </div>
-        <p className="text-xs text-dim">{t("update.clientRefreshWarn")}</p>
+      <div className="pointer-events-auto mx-auto flex h-10 max-w-xl min-w-0 items-center gap-2 overflow-hidden rounded-xl border border-line bg-card px-3">
+        <p className="shrink-0 text-sm font-medium whitespace-nowrap text-ink">{t("update.clientStale")}</p>
+        <p className="min-w-0 flex-1 truncate text-xs text-dim" title={t("update.clientRefreshWarn")}>
+          {t("update.clientRefreshWarn")}
+        </p>
+        <Button
+          size="sm"
+          className="h-8 shrink-0"
+          title={t("update.clientRefreshWarn")}
+          onClick={() => {
+            void ask(t("update.clientRefreshWarn")).then((ok) => {
+              if (ok) location.reload();
+            });
+          }}
+          data-client-update-refresh
+        >
+          {t("update.clientRefresh")}
+        </Button>
       </div>
     </div>
   );

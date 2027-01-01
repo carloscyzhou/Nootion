@@ -602,6 +602,7 @@ export const PROGRESS_RULES =
 export const SKILL_RULES =
   "Skills: before you start, hold the task against the list of skills, by what each is for and its tags. " +
   "Where one fits, also when nobody named it, load it with skill_get before that part of the work and follow it; where none fits, load none. " +
+  "When the person names a skill with @, follow that skill for this turn; load it with skill_get if its instructions are not already in the prompt. " +
   "Say in the progress line and in your report which skill you used and how long it was (chars in what skill_get answers).";
 
 /** When work is split, with what, and how its card keeps up with what the person says: for whoever gives out tasks. */
@@ -1485,6 +1486,8 @@ export interface AgentContextPack {
   memory?: MemoryNote[];
   /** Enabled reusable platform skills of the agent's owner (load full instructions via MCP skill_get). */
   skills?: { name: string; description: string; tags: string[] }[];
+  /** Skills the person named with `@` for this task; follow them this run. */
+  requestedSkills?: { id: string; name: string; description: string; instructions: string; truncated?: boolean }[];
   /** Enabled connected MCP services of the agent's owner (call via MCP connector_list / connector_call). */
   connectors?: { name: string; tools: string[] }[];
   /** Deterministic section hashes so callers can skip unchanged rules/pages/memory/connectors on repeat fetches. */

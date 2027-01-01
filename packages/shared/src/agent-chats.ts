@@ -717,6 +717,8 @@ export interface AgentChatContext {
   messages: Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "senderName" | "body">[];
   /** Historical project conversations referenced via `@` in this conversation (sanitized & budget-capped). */
   referencedChats?: AgentReferencedChat[];
+  /** Skills the person named with `@` in the current turn; follow them this reply. */
+  requestedSkills?: { id: string; name: string; description: string; instructions: string; truncated?: boolean }[];
   memory: { kind: string; title: string; body: string }[];
   team: { name: string; kind: string; duty: string; online: boolean; /** Of its plan, in percent; null: not known. */ left: number | null; models: string[]; efforts: string[] }[];
   tasks: { id?: string; title: string; status: string; agent: string | null; percent: number | null; lastProgressAt?: string | null; lastProgress?: string | null; unresponsiveSince?: string | null }[];

@@ -23,6 +23,7 @@ import { blockedText, holdersOf, isReviewing, isRounds, mayChange, progressText,
 import { FileList, useDraft } from "./Files";
 import { AgentMark, Ago, Button, cardClass, Clamp, clock, CopyMarkdownButton, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
+import { useInstalledSkills } from "./SkillsDialog";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { RichText } from "./RichText";
 import { SkeletonBar } from "../components/Skeleton";
@@ -1000,7 +1001,8 @@ export function TaskComposer({
   const [handOver, setHandOver] = useState(false);
   const ready = (!!body.trim() || (!sendBack && files.ids.length > 0)) && !files.pending && !send.isPending;
 
-  const mentions = useMentions({ agents, body, setBody: (next) => setBody(() => next), box });
+  const installedSkills = useInstalledSkills().data?.skills ?? [];
+  const mentions = useMentions({ agents, skills: installedSkills, body, setBody: (next) => setBody(() => next), box });
   useEffect(() => {
     if (replyTo || sendBack) box.current?.focus();
   }, [replyTo, sendBack]);

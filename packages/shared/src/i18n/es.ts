@@ -3912,6 +3912,8 @@ export const es: Catalogue = {
   "skills.title": "Habilidades",
   "skills.what": "Crea una habilidad reutilizable una vez en Nootion para que todos tus agentes puedan usarla vía MCP.",
   "skills.add": "Nueva habilidad",
+  "skills.search": "Buscar habilidades",
+  "skills.searchEmpty": "Ninguna habilidad coincide",
   "skills.templates": "Plantillas rápidas",
   "skills.name": "Nombre de la habilidad",
   "skills.namePlaceholder": "p. ej. Lista de revisión de código",

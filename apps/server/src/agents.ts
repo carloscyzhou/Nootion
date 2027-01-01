@@ -163,6 +163,7 @@ import {
 } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { toMarkdown } from "./markdown.js";
+import { requestedSkillsOf } from "./skills.js";
 import { avatarUrl } from "./users.js";
 import { getPageRole, getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
@@ -8048,6 +8049,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .filter((s) => s.enabled)
           .map(({ name, description, tags }) => ({ name, description, tags }))
       : [];
+    const requestedSkills = requestedSkillsOf(app.skills, actorOwnerId, [
+      taskRow.description,
+      taskRow.acceptanceCriteria,
+      effectiveSpec,
+      ...allTaskMsgs.filter((m) => m.fromType === "human").map((m) => m.body),
+    ]);
     const ownTask = !taskRow.ownerUserId || taskRow.ownerUserId === actorOwnerId;
     const ownerConnectors =
       actorOwnerId && ownTask
@@ -8171,6 +8178,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       },
       ...(memory.length ? { memory } : {}),
       ...(skills.length ? { skills } : {}),
+      ...(requestedSkills.length ? { requestedSkills } : {}),
       ...(connectors.length ? { connectors } : {}),
       sectionHashes,
       ...(cachedSections.length ? { cachedSections } : {}),

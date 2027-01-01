@@ -7,6 +7,7 @@ import {
   CHAT_MENTION_DEFAULT_TURNS,
   CHAT_MENTION_MAX_MESSAGES,
   CHAT_MENTION_MAX_TURNS,
+  CHAT_COMPACT,
   CHAT_STALLED_MS,
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
@@ -61,6 +62,7 @@ import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
 import { agentFilesOf } from "./agent-files.js";
+import { requestedSkillsOf } from "./skills.js";
 import { usageList } from "./agent-usage.js";
 import { agentChatArchives, agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -341,6 +343,21 @@ export function chatTurns(messages: TurnMessage[], openKey: string): { key: stri
   const agentId = pending.at(-1)?.toAgentId;
   if (agentId) turns.push({ key: openKey, agentId, from: Math.max(before, pending[0]!.seq), to: Infinity });
   return turns;
+}
+
+/**
+ * Messages answered in this turn, same range as the runner's `takenTogether`.
+ * An interrupt is answered alone; a wakeup or `/compact` is a turn of its own; consecutive human messages stay together.
+ *
+ * @param waiting Pending messages, oldest first.
+ * @returns The messages this turn actually answers.
+ */
+function answeredTogether<T extends { id: string; fromType: string; body: string; interrupt?: boolean | null }>(waiting: T[]): T[] {
+  const jumped = [...waiting].reverse().find((m) => m.interrupt);
+  if (jumped) return [jumped];
+  const alone = (m: T) => m.fromType !== "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX) || m.body.trim() === CHAT_COMPACT;
+  const end = waiting.findIndex(alone);
+  return end < 0 ? waiting : waiting.slice(0, Math.max(end, 1));
 }
 
 /** What a conversation is called until its agent finds a better name: its first sentence. */
@@ -2061,6 +2078,9 @@ export function createAgentChats(app: FastifyInstance) {
         });
       const refShared = refItems.some((item) => item.row.ownerUserId !== chat.ownerUserId) ? sharedNames(spaceId, chat.ownerUserId) : null;
       const referencedChats = refItems.map((item) => buildReferencedChat(item.row, item.ref, chat.ownerUserId, names, refShared));
+      const answeredNow = pending.length ? answeredTogether(pending) : visible.filter((m) => m.fromType === "human").slice(-1);
+      const turnTexts = answeredNow.map((m) => m.body);
+      const requestedSkills = requestedSkillsOf(app.skills, chat.ownerUserId, turnTexts);
       return {
         chat: toInfo(chat),
         recentQuestions,
@@ -2080,6 +2100,7 @@ export function createAgentChats(app: FastifyInstance) {
           body: turn.now?.interrupt && hidden.has(m.id) ? "" : m.body,
         })),
         ...(referencedChats.length ? { referencedChats } : {}),
+        ...(requestedSkills.length ? { requestedSkills } : {}),
         memory: app.memory
           .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${visible.at(-1)?.body ?? ""}` })
           .map(({ kind, title, body }) => ({ kind, title, body })),

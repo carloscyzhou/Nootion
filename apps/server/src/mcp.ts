@@ -41,6 +41,7 @@ import {
   SKILL_RULES,
   skillCacheDirName,
   skillFilesIn,
+  skillMatchesQuery,
   type SkillInfo,
   MEMORY_SCOPES,
   MEMORY_STATUSES,
@@ -167,7 +168,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress with steps (after each, and at least every 5 minutes), task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, connector_add connects a new MCP server, connector_update changes or disables one, connector_check refreshes its tools, and connector_delete removes one when your person asks.
-- Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
+- Reusable skills of your person: skill_list tells which skills are available (optional query and tag), skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Giving out work. ${DISPATCH_RULES}
 - Existing tasks come first. Look them up with task_list or task_get before task_create. Paused: task_resume. Done, and the original requirements were not met: task_rework (same card, new round). New work that builds on a finished card: task_continue. Still open and the requirements changed: task_steer. In review: task_review, not a new card.
 - Conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`, or a partial reference with \`ref\`: \`summary\`, \`recent\` + \`turns\`, or \`messages\` + \`message_ids\`) to inspect conversation history you can view: your own chats, including those without a project, and shared project chats of others (read-only & sanitized). A quote from here keeps the selected message and up to 5 earlier visible ones; \`chat_read\` with those \`message_ids\` returns that range. Others' non-project chats stay hidden. Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
@@ -1189,17 +1190,18 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       "skill_list",
       {
         title: "List reusable skills",
-        description: `Reusable skills defined by your person for all agents: ${skills.map((s) => s.name).join(", ")}. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
+        description: `Reusable skills defined by your person for all agents: ${skills.map((s) => s.name).join(", ")}. Pass query to search by name, description or tag. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
         inputSchema: {
+          query: z.string().max(80).optional().describe("Search name, description or tags."),
           tag: z.string().max(40).optional().describe("Optional tag filter."),
           disabled: z.boolean().optional().describe("Also those that are turned off."),
         },
         annotations: read,
       },
-      async ({ tag, disabled }) => {
+      async ({ query, tag, disabled }) => {
         const { skills: list } = await call<SkillsResponse>("GET", disabled ? "/skills?all=1" : "/skills");
         const needle = tag?.trim().toLowerCase();
-        const filtered = list.filter((s) => !needle || s.tags.some((x) => x.toLowerCase() === needle));
+        const filtered = list.filter((s) => (!needle || s.tags.some((x) => x.toLowerCase() === needle)) && skillMatchesQuery(s, query ?? ""));
         return json(filtered.map(skillFacts));
       },
     );

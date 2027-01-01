@@ -13,6 +13,7 @@ import { Empty } from "../ui/empty";
 import { AgentSpaceProvider, spacePath, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
 import { mentionedAgents, useMentions } from "./Mentions";
+import { useInstalledSkills } from "./SkillsDialog";
 import { MessageBox, SendButton } from "./MessageBox";
 import { AgentMark, Button, IconButton, Picker } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
@@ -313,7 +314,8 @@ function Composer({
   const { spaceId, agents } = useAgentSpace();
   const box = useRef<HTMLTextAreaElement>(null);
   const pages = useWorkspacePages(spaceId).data ?? [];
-  const mentions = useMentions({ agents: agents.filter((a) => !a.parentAgentId), body, setBody: (next) => setBody(() => next), box, above: true });
+  const installedSkills = useInstalledSkills().data?.skills ?? [];
+  const mentions = useMentions({ agents: agents.filter((a) => !a.parentAgentId), skills: installedSkills, body, setBody: (next) => setBody(() => next), box, above: true });
   const ready = !!body.trim() && !files.pending;
   const send = () => ready && onSend();
   return (

@@ -1,7 +1,7 @@
 import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link, useInRouterContext } from "react-router-dom";
-import { Braces, Check, ChevronDown, Copy, Database, FileCode2, FileImage, FileText, Hash, ListTodo, Lock, MessageSquareText, Settings2, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
-import { parseChatMentionRef, parseTaskMentionHref, t, type ChatMentionRef } from "@nootion/shared";
+import { Braces, Check, ChevronDown, Copy, Database, FileCode2, FileImage, FileText, Hash, ListTodo, Lock, MessageSquareText, Settings2, Sparkles, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
+import { parseChatMentionRef, parseSkillMentionHref, parseTaskMentionHref, t, type ChatMentionRef } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
 import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
@@ -141,6 +141,20 @@ function ChatLinkChip({ href, chatRef, label }: { href: string; chatRef: ChatMen
     <a href={href} className={cls} data-chat-link={chatRef.chatId} data-chat-ref-mode={chatRef.mode}>
       {content}
     </a>
+  );
+}
+
+/** Chip for a skill named with `@`, kept as `[name](/skills/id)` in the stored message. */
+function SkillLinkChip({ skillId, label }: { skillId: string; label: string }) {
+  return (
+    <span
+      className="inline-flex items-baseline gap-1 rounded-md bg-fill px-1.5 py-0.5 text-xs font-medium text-ink"
+      data-skill-link={skillId}
+      title={label}
+    >
+      <Sparkles size={12} className="shrink-0 self-center text-dim" aria-hidden />
+      <span>{label}</span>
+    </span>
   );
 }
 
@@ -285,6 +299,10 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       if (taskId) {
         return <TaskLinkChip key={i} href={src} taskId={taskId} label={label} />;
       }
+      const skillId = !link[1] ? parseSkillMentionHref(src) : null;
+      if (skillId) {
+        return <SkillLinkChip key={i} skillId={skillId} label={label} />;
+      }
       if (/^https?:\/\//i.test(href)) {
         const own = typeof window !== "undefined" && (href === window.location.origin || href === `${window.location.origin}/`);
         if (own) return <Fragment key={i}>{label}</Fragment>;
@@ -313,6 +331,8 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
       if (chatRef) return <ChatLinkChip key={i} href={src} chatRef={chatRef} label={part} />;
       const taskId = parseTaskMentionHref(src);
       if (taskId) return <TaskLinkChip key={i} href={src} taskId={taskId} label={part} />;
+      const skillId = parseSkillMentionHref(src);
+      if (skillId) return <SkillLinkChip key={i} skillId={skillId} label={part} />;
       return (
         <A key={i} href={part}>
           {part}

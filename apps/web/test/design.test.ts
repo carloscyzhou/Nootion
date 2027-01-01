@@ -25,6 +25,18 @@ describe("DESIGN.md", () => {
     for (const [what, found] of FORBIDDEN) expect(read(file).match(found)?.[0], what).toBeUndefined();
   });
 
+  it("keeps the client update reminder compact, overlayed, and safe on a phone", () => {
+    const banner = read("components/UpdateNotice.tsx");
+    expect(banner).toContain("data-client-update-banner");
+    expect(banner).toContain("h-10");
+    expect(banner).toContain("min-w-0");
+    expect(banner).toContain("truncate");
+    expect(banner).toContain("env(safe-area-inset-top)");
+    expect(banner).toContain("createPortal");
+    expect(banner).toContain("update.clientRefreshWarn");
+    expect(banner).toContain("data-client-update-refresh");
+  });
+
   it("Motion moves as the style sheet does", () => {
     const css = read("index.css");
     for (const [name, seconds] of Object.entries(DURATION)) expect(css).toContain(`--nt-dur-${name}: ${Math.round(seconds * 1000)}ms;`);

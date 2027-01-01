@@ -506,6 +506,13 @@ describe("referenced project conversations in chat prompts and follow-ups", () =
     expect(followUp).toContain("Auth Design");
     expect(followUp).toContain("Agreed on HttpOnly cookies.");
 
+    const named = {
+      ...baseCtx,
+      requestedSkills: [{ id: "sk1", name: "Code Review", description: "Review diffs", instructions: "Check tests." }],
+    };
+    expect(buildChatPrompt(named, { name: "agy", duty: "", message: msg, before: [] })).toContain("Check tests.");
+    expect(buildChatFollowUp(named, { id: "sess-1", seq: 0, told: prevTold }, { message: msg, before: [], keyOf })).toContain("Skills named for this turn");
+
     const partialPrompt = buildChatPrompt(
       {
         ...baseCtx,
