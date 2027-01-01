@@ -58,6 +58,7 @@ import {
   type AgentChatTalkInfo,
   type AgentFile,
   type AgentInfo,
+  type AgentTuning,
   type AgentMessageInfo,
   type AgentProject,
   type AgentTaskInfo,
@@ -80,7 +81,7 @@ import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
 import { sortAgentsForPicker } from "./cliOrder";
-import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
+import { AgentSpaceProvider, lastSign, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
@@ -623,29 +624,31 @@ interface ChatContextProps {
 
 function contextUsage({ contextLimit, contextTokens }: ChatContextProps) {
   const limit = contextLimit && contextLimit > 0 ? contextLimit : 0;
-  const used = contextTokens != null && contextTokens >= 0 && (!limit || contextTokens <= limit) ? contextTokens : null;
+  const used = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
+  const pending = Boolean(limit) && used == null;
   const pct = limit && used != null ? Math.round(100 * used / limit) : null;
   const usage = t("agents.chat.context.tokens", { current: used == null ? "–" : used.toLocaleString(), max: limit ? limit.toLocaleString() : "–" });
-  return { limit, pct, usage };
+  return { limit, used, pending, pct, usage };
 }
 
 export function ChatContextRing(props: ChatContextProps) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
-  const { pct, usage } = contextUsage(props);
-  if (pct == null || !Number.isFinite(pct)) return null;
-  const label = pct + "%";
-  const tone = pct >= 95 ? "text-bad" : pct >= 80 ? "text-warn" : "text-accent";
+  const { limit, pending, pct, usage } = contextUsage(props);
+  if (!limit) return null;
+  const label = pending || pct == null || !Number.isFinite(pct) ? "–" : pct + "%";
+  const fill = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+  const tone = pending ? "text-dim" : (pct ?? 0) >= 95 ? "text-bad" : (pct ?? 0) >= 80 ? "text-warn" : "text-accent";
   return (
     <>
       <button ref={button} type="button" aria-haspopup="dialog" aria-expanded={open}
-        aria-label={t("agents.chat.context.title") + " " + label} title={usage}
+        aria-label={t("agents.chat.context.title") + " " + (pending ? t("agents.chat.context.tokensPending") : label)} title={pending ? t("agents.chat.context.tokensPending") : usage}
         onClick={() => setOpen((v) => !v)}
         className="flex h-7 w-20 shrink-0 items-center justify-center gap-1.5 rounded-full border border-line bg-card text-xs font-medium whitespace-nowrap text-ink tabular-nums hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent">
         <svg className={`size-3.5 shrink-0 -rotate-90 ${tone}`} viewBox="0 0 18 18" aria-hidden>
           <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4" className="opacity-20" />
-          {!!pct && <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4"
-            strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - pct}
+          {!!fill && <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4"
+            strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - fill}
             className="transition-all motion-reduce:transition-none" />}
         </svg>
         <span>{label}</span>
@@ -661,7 +664,7 @@ export function ChatContextRing(props: ChatContextProps) {
 
 export function ChatContextPopoverBody(props: ChatContextProps) {
   const { native, autoCompactMode, autoCompactThreshold, canEditConfig, onChangeConfig, canCompact, compacting, onCompact } = props;
-  const { limit, usage } = contextUsage(props);
+  const { limit, pending, usage } = contextUsage(props);
   const [draft, setDraft] = useState<number | null>(null);
   const saved = autoCompactMode === "off" ? 0 : limit && autoCompactThreshold
     ? Math.min(100, Math.round(100 * autoCompactThreshold / limit)) : CHAT_AUTO_COMPACT_TOKEN_RATIO * 100;
@@ -684,14 +687,16 @@ export function ChatContextPopoverBody(props: ChatContextProps) {
     <div role="dialog" aria-label={title} className="min-w-0 p-3 text-xs whitespace-nowrap text-dim tabular-nums">
       <div className="flex h-8 min-w-0 items-center justify-between gap-2">
         <span className="min-w-0 truncate font-medium text-ink" title={title}>{title}</span>
-        <button type="button" data-context-compact-button="" disabled={!native || !canCompact || compacting}
-          className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-          title={native ? compactLabel : setting} onClick={onCompact}>
-          {compacting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Minimize2 size={16} />}
-          {compactLabel}
-        </button>
+        {native ? (
+          <button type="button" data-context-compact-button="" disabled={!canCompact || compacting}
+            className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            title={compactLabel} onClick={onCompact}>
+            {compacting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Minimize2 size={16} />}
+            {compactLabel}
+          </button>
+        ) : null}
       </div>
-      <div className="h-6 truncate leading-6" title={usage}>{usage}</div>
+      <div className="h-6 truncate leading-6" title={pending ? t("agents.chat.context.tokensPending") : usage}>{usage}</div>
       <div className="mt-2 h-6 truncate leading-6" title={setting}>{setting}</div>
       {native && limit > 0 && (
         <input type="range" min={0} max={100} step={1} value={value} disabled={!adjustable}
@@ -1040,8 +1045,50 @@ const NO_TUNE = {
 };
 export type ChatTune = typeof NO_TUNE;
 
-/** Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind. */
-export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): AgentChatInfo {
+/**
+ * Target agent fields used to resolve an empty conversation model the same way the server does.
+ */
+export type ChatTuneAgent = Pick<AgentInfo, "model" | "tuning">;
+
+/**
+ * Reads CLI metadata and the identity model from either a target agent or a bare tuning object.
+ * @param source Target agent, its tuning, or nothing when the conversation has no agent.
+ */
+function chatTuneSource(source?: ChatTuneAgent | Pick<AgentTuning, "models" | "defaults"> | null): {
+  identityModel: string;
+  tuning: Pick<AgentTuning, "models" | "defaults"> | null;
+} {
+  if (!source) return { identityModel: "", tuning: null };
+  if ("models" in source) return { identityModel: "", tuning: source };
+  return { identityModel: source.model ?? "", tuning: source.tuning ?? null };
+}
+
+/**
+ * Resolves the model whose window the server would use: explicit chat model, else the target agent's identity model, else the CLI default.
+ * @param chatModel Model stored on the conversation; empty means "use the agent's default".
+ * @param identityModel Target agent's configured model.
+ * @param tuning Target agent's CLI metadata, including `defaults.model`.
+ */
+export function chatEffectiveModel(
+  chatModel: string | null | undefined,
+  identityModel?: string | null,
+  tuning?: Pick<AgentTuning, "defaults"> | null,
+): string {
+  return chatModel?.trim() || identityModel?.trim() || tuning?.defaults?.model?.trim() || "";
+}
+
+/**
+ * Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind.
+ * @param chat Cached conversation being patched.
+ * @param part Fields the composer is changing.
+ * @param agent Current target agent, or its tuning; an empty model falls back to the agent's identity/default model before resolving the window.
+ */
+export function applyChatTune(
+  chat: AgentChatInfo,
+  part: Partial<ChatTune>,
+  agent?: ChatTuneAgent | Pick<AgentTuning, "models" | "defaults"> | null,
+): AgentChatInfo {
+  const { identityModel, tuning } = chatTuneSource(agent);
   const currentMode = normalizeChatBackupMode(chat);
   const nextMode: ChatBackupMode =
     part.backupMode === "auto"
@@ -1066,22 +1113,29 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
   });
   const compactChanged =
     part.autoCompactMode !== undefined || part.autoCompactThreshold !== undefined || part.autoCompactUnit !== undefined;
+  const modelChanged =
+    (part.model !== undefined && part.model !== chat.model) ||
+    (part.agentId !== undefined && part.agentId !== (chat.agentId ?? ""));
+  const nextModel = part.model !== undefined ? part.model : chat.model;
+  const nextLimit = modelChanged ? modelContextLimit(chatEffectiveModel(nextModel, identityModel, tuning), tuning) : (chat.contextLimit ?? null);
+  const nextTokens = modelChanged ? null : (chat.contextTokens ?? null);
   const nextAutoCompact =
-    compactChanged && chat.autoCompact
+    (compactChanged || modelChanged) && chat.autoCompact
       ? evaluateChatAutoCompact({
           mode: compactCfg.autoCompactMode,
           customThreshold: compactCfg.autoCompactThreshold,
           customUnit: compactCfg.autoCompactUnit,
           chars: chat.autoCompact.chars,
           messageCount: chat.autoCompact.messageCount,
-          contextTokens: chat.contextTokens ?? null,
-          contextLimit: chat.contextLimit ?? null,
+          contextTokens: nextTokens,
+          contextLimit: nextLimit,
         })
       : chat.autoCompact;
   return {
     ...chat,
     ...part,
     ...compactCfg,
+    ...(modelChanged ? { contextTokens: nextTokens, contextLimit: nextLimit } : {}),
     ...(nextAutoCompact ? { autoCompact: nextAutoCompact } : {}),
     backupMode: nextMode,
     backupAgentId: nextBackupAgentId,
@@ -1094,6 +1148,28 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
           }
         : {}),
   };
+}
+
+/**
+ * Resolves the composer ring's context window.
+ * Reported occupancy keeps the stored CLI/server limit. While occupancy is pending, a stored value that only matches the static table yields to the current agent's trusted metadata.
+ * @param storedLimit Limit currently cached on the conversation.
+ * @param storedMatches Whether the cached model still matches the composer selection.
+ * @param contextTokens Latest-turn occupancy; null means not reported yet.
+ * @param catalogLimit Window resolved from the current agent's metadata and the static table.
+ * @param staticLimit Window from the static model table alone, used to detect an optimistic fallback write.
+ */
+export function chatPreviewContextLimit(
+  storedLimit: number | null | undefined,
+  storedMatches: boolean,
+  contextTokens: number | null | undefined,
+  catalogLimit: number | null,
+  staticLimit: number | null = null,
+): number | null {
+  const stored = storedMatches ? (storedLimit ?? null) : null;
+  if (contextTokens != null) return stored ?? catalogLimit;
+  if (stored != null && catalogLimit != null && stored !== catalogLimit && stored === staticLimit) return catalogLimit;
+  return stored ?? catalogLimit;
 }
 
 function Conversation({
@@ -1257,8 +1333,12 @@ function Conversation({
       void qc.cancelQueries({ queryKey: chatKey, exact: true });
       const prevChat = qc.getQueryData<Read>(chatKey);
       const prevList = qc.getQueryData<AgentChatInfo[]>(listKey);
-      qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: applyChatTune(now.chat, part) } : now));
-      qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? applyChatTune(c, part) : c)));
+      const tuneLimit = (row: AgentChatInfo) => {
+        const targetId = part.agentId !== undefined ? part.agentId : row.agentId;
+        return applyChatTune(row, part, allAgents.find((a) => a.id === targetId));
+      };
+      qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: tuneLimit(now.chat) } : now));
+      qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? tuneLimit(c) : c)));
       return { chatKey, listKey, prevChat, prevList };
     },
     onSuccess: ({ chat: updated }, { chatId }) => {
@@ -1380,6 +1460,30 @@ function Conversation({
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
+  const queuedBehind = Boolean(answered && answeringAgent && !answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0);
+  const activeOtherChat = queuedBehind && (spaceChats.data ?? chats).find(
+    (candidate) => candidate.id !== chat?.id && answeringAgent?.runningTaskIds.includes(`chat:${candidate.id}`),
+  );
+  const [observedWakeup, setObservedWakeup] = useState<{ waitingId: string; chat: AgentChatInfo; receiptId: string }>();
+  const observed = observedWakeup && observedWakeup.waitingId === answered?.id ? observedWakeup : undefined;
+  const otherChat = activeOtherChat || observed?.chat;
+  const otherTurn = useQuery({
+    queryKey: ["agents", spaceId, "queued-behind-chat", otherChat?.id],
+    queryFn: () => api<Read>(spacePath(spaceId, `/chats/${otherChat!.id}?limit=30`)),
+    enabled: Boolean(otherChat),
+    refetchInterval: (query) => observed && query.state.data?.messages.some((message) => message.replyToId === observed.receiptId) ? false : 1000,
+  });
+  const otherReplyTo = otherTurn.data?.liveActivity?.replyToId
+    ?? (activeOtherChat && otherTurn.data ? turnOf(otherTurn.data.messages).now?.id : undefined);
+  useEffect(() => {
+    if (!activeOtherChat || !answered?.id || !otherReplyTo?.startsWith(CHAT_WAKEUP_PREFIX)) return;
+    setObservedWakeup({ waitingId: answered.id, chat: activeOtherChat, receiptId: otherReplyTo });
+  }, [activeOtherChat, answered?.id, otherReplyTo]);
+  const otherReceiptId = otherReplyTo?.startsWith(CHAT_WAKEUP_PREFIX) ? otherReplyTo : observed?.chat.id === otherChat?.id ? observed?.receiptId : undefined;
+  const otherReceipt = otherTurn.data?.messages.find((message) => message.id === otherReceiptId);
+  const otherReply = otherReceipt && otherTurn.data?.messages.find(
+    (message) => message.fromType === "agent" && message.replyToId === otherReceipt.id,
+  );
   const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
@@ -1514,9 +1618,11 @@ function Conversation({
     wasWaiting.current = waiting;
   }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
-  const previewContextLimit =
-    activeChat?.contextLimit ??
-    (agent ? modelContextLimit(chatModel || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null);
+  const previewModel = chatEffectiveModel(chatModel, agent?.model, agent?.tuning);
+  const catalogLimit = agent ? modelContextLimit(previewModel, agent.tuning) : null;
+  const storedLimitMatches = !activeChat?.model || !chatModel || activeChat.model === chatModel || activeChat.model === set.model;
+  const previewContextLimit = chatPreviewContextLimit(activeChat?.contextLimit, storedLimitMatches, activeChat?.contextTokens, catalogLimit, modelContextLimit(previewModel));
+  const compactWarn = activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
   const triggerCompact = () => {
     if (!chat || waiting || say.isPending || agent?.kind !== "codex") return;
     say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });
@@ -2130,6 +2236,23 @@ function Conversation({
                       {m === lastTalk && !waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && m.fromType === "agent" && (
                         <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
                       )}
+                      {m.id === liveAnchorId && otherChat && otherReceipt && (
+                        <ReceiptCard
+                          key={otherReceipt.id}
+                          message={otherReceipt}
+                          tasks={otherTurn.data?.tasks[otherReceipt.id] ?? NO_TASKS}
+                          reply={otherReply}
+                          onOpenChat={() => setParams((params) => {
+                            const next = new URLSearchParams(params);
+                            next.set("chat", otherChat.id);
+                            next.delete("task");
+                            if (otherChat.projectId) next.set("project", otherChat.projectId);
+                            else next.delete("project");
+                            return next;
+                          })}
+                          chatTitle={otherChat.title}
+                        />
+                      )}
                       {m.id === liveAnchorId && answeringAgent && answered && (
                         <li className="space-y-1.5" role="status" data-chat-waiting={answered.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
@@ -2167,7 +2290,7 @@ function Conversation({
                                 active
                                 since={answered.createdAt}
                                 claimed={answeringAgent.runningTaskIds.includes(answered.threadId)}
-                                queuedBehind={!answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0}
+                                queuedBehind={queuedBehind}
                                 updated={!liveReplyToId || liveReplyToId === answered.id ? read.data?.liveActivity?.at : undefined}
                                 heartbeat={!liveReplyToId || liveReplyToId === answered.id ? read.data?.liveActivity?.heartbeatAt : undefined}
                               />
@@ -2207,8 +2330,31 @@ function Conversation({
                     <ArrowDown size={16} />
                   </button>
                 )}
+                {compactWarn && (
+                  <div
+                    role="status"
+                    className="absolute right-0 bottom-full left-0 z-20 mb-2 flex h-9 min-w-0 items-center gap-2 rounded-xl border border-warn/25 bg-card px-3 text-xs text-warn"
+                    data-chat-compact-warn=""
+                  >
+                    <CircleAlert size={14} className="shrink-0" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate" title={t("agents.chat.context.approachingAutoCompact", { percent: Math.round((compactWarn.ratio ?? 0) * 100) })}>
+                      {t("agents.chat.context.approachingAutoCompact", { percent: Math.round((compactWarn.ratio ?? 0) * 100) })}
+                    </span>
+                    {agent?.kind === "codex" ? (
+                      <button
+                        type="button"
+                        className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                        disabled={!chat || waiting || say.isPending}
+                        onClick={triggerCompact}
+                      >
+                        {t("agents.chat.context.compactNow")}
+                      </button>
+                    ) : null}
+                  </div>
+                )}
                 <ComposerErrorBar
                   error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error}
+                  className={compactWarn ? "mb-12" : ""}
                   onDismiss={() => {
                     approval.reset();
                     say.reset();
@@ -2834,7 +2980,13 @@ export function PendingQueueBar({
 }
 
 /** Compact single-row collapsible card for task completion/status receipts written back to chat. */
-function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: AgentTaskInfo[] }) {
+function ReceiptCard({ message: m, tasks, onOpenChat, chatTitle, reply }: {
+  message: AgentMessageInfo;
+  tasks: AgentTaskInfo[];
+  onOpenChat?: () => void;
+  chatTitle?: string;
+  reply?: AgentMessageInfo;
+}) {
   const [open, setOpen] = useState(false);
   const parsed = parseReceipt(m.body);
   const toneColor = { good: "text-good", warn: "text-warn", bad: "text-bad", dim: "text-dim" }[parsed.tone];
@@ -2879,6 +3031,12 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
         )}
       </div>
       <Made tasks={tasks} />
+      {reply && <RichText text={reply.body} files={reply.files} className="text-sm" />}
+      {onOpenChat && (
+        <Button variant="ghost" onClick={onOpenChat} className="h-8 max-w-full text-xs">
+          <span className="truncate" title={chatTitle}>{chatTitle}</span>
+        </Button>
+      )}
     </li>
   );
 }
@@ -3412,6 +3570,7 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
           <ul className="divide-y divide-line" data-chat-tasks-list="">
             {tasks.map((x) => {
               const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
+              const reportedAt = lastSign(x);
               return (
                 <li key={x.id} data-chat-task-row={x.id}>
                   <button
@@ -3437,7 +3596,9 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
                           {x.progressNote}
                         </span>
                       )}
-                      <Ago at={x.updatedAt} className="ml-auto shrink-0" />
+                      <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
+                        {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
+                      </span>
                     </div>
                     <TaskProgress task={x} />
                   </button>
