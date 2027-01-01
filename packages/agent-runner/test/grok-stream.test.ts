@@ -33,7 +33,7 @@ describe("Grok Build stream-json", () => {
   });
 
   it("joins Grok partial fragments and keeps a later snapshot from duplicating them", () => {
-    const seen: { id?: string; name: string; output?: string }[] = [];
+    const seen: { id?: string; name: string; status?: string; output?: string }[] = [];
     const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
     const events = [
       { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "思考" }] }, timestamp_ms: 1 },
@@ -49,6 +49,19 @@ describe("Grok Build stream-json", () => {
     const visible = seen.filter((a) => a.name === "Thinking" || a.status === "running");
     expect(visible.map((a) => a.name)).toEqual(["Thinking", "Read", "Thinking", "Read"]);
     expect(visible.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["思考一", "思考二"]);
+  });
+
+  it("keeps repeated Grok deltas and the trailing whole message of the same sentence", () => {
+    const seen: { id?: string; name: string; output?: string }[] = [];
+    const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+    const events = [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈哈" }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" } } } },
+    ];
+    feed(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    expect(seen.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["哈哈"]);
   });
 
   it("gives each Grok public sentence its own thought id", () => {

@@ -511,12 +511,40 @@ export const watchStream = (cwd: string, onActivity: OnActivity) =>
     for (const tool of event ? toolsIn(event, cwd) : []) onActivity(tool);
   });
 
+/** One public progress piece: protocol deltas append, snapshots replace the same segment. */
+type SaidPiece = { id: string; text: string; kind: "delta" | "snapshot" | "grok"; stamped?: boolean };
+
+/** Buffered public progress for the sentence between two tools. */
+type SaidBuf = { id: string; text: string; kind: SaidPiece["kind"] | ""; grokParts: { text: string; stamped: boolean }[] };
+
+const emptySaid = (): SaidBuf => ({ id: "", text: "", kind: "", grokParts: [] });
+
+/**
+ * Rebuilds a Grok sentence from `--include-partial-messages`: incremental deltas, then the whole message.
+ * A trailing whole message equals the join of the pieces before it; a final echo may omit `timestamp_ms`.
+ * @param parts Assistant texts of the current Grok sentence, in arrival order.
+ * @returns The sentence to keep for this segment.
+ */
+function grokSaidText(parts: { text: string; stamped: boolean }[]): string {
+  let kept = parts;
+  while (kept.length >= 2) {
+    const last = kept[kept.length - 1]!;
+    const prev = kept.slice(0, -1);
+    const joined = prev.map((part) => part.text).join("");
+    const echo = !last.stamped && last.text === prev[prev.length - 1]!.text;
+    const whole = last.text === joined && (last.text !== prev[prev.length - 1]!.text || !last.stamped);
+    if (!echo && !whole) break;
+    kept = prev;
+  }
+  return kept.map((part) => part.text).join("");
+}
+
 /** What an agent writes in an event, by the message it is part of: Claude Code tells a text whole, Antigravity in pieces. */
-function textIn(event: Event): { id: string; text: string } | null {
+function textIn(event: Event): SaidPiece | null {
   if (event.type === "item.completed") {
     const item = record(event.item);
     if (item.type === "agent_message" && typeof item.text === "string" && item.phase !== "final_answer") {
-      return { id: String(item.id ?? ""), text: item.text };
+      return { id: String(item.id ?? ""), text: item.text, kind: "snapshot" };
     }
   }
   if (event.type === "assistant") {
@@ -526,28 +554,33 @@ function textIn(event: Event): { id: string; text: string } | null {
       .filter((c) => c.type === "text" && typeof c.text === "string")
       .map((c) => c.text)
       .join("\n");
-    return text ? { id: String(message.id ?? ""), text } : null;
+    if (!text) return null;
+    // Grok assistant lines have no message id: partial deltas and the whole sentence share this shape.
+    if (!message.id) return { id: "", text, kind: "grok", stamped: event.timestamp_ms != null };
+    return { id: String(message.id), text, kind: "snapshot" };
   }
   const step = record(event.step_update);
   if (event.event !== "step_update" || step.step_type !== "agent_response" || typeof step.text_delta !== "string") return null;
-  return { id: `step-${step.step_index}`, text: step.text_delta };
+  return { id: `step-${step.step_index}`, text: step.text_delta, kind: "delta" };
 }
 
 /**
- * 把同一段公开进度的分片或快照并进当前缓冲。
- * 同一消息 id、或 Grok 无 id 的连续片段属于同一段：快照覆盖已累积文本，增量则追加。
- * 工具边界之后由调用方清空缓冲，下一段进度才会成为新条目。
- * @param said 当前段已缓冲的进度。
- * @param next 新到达的分片或快照。
- * @returns 合并后的当前段。
+ * Merges one protocol piece into the current public-progress segment.
+ * `text_delta` always appends; a snapshot replaces that segment; Grok keeps deltas and drops the trailing whole message.
+ * Tool boundaries clear the buffer so the next sentence is a new entry. Replay of a new watcher keeps the same said ids.
+ * @param said Current segment buffer.
+ * @param next Newly arrived delta, snapshot, or Grok piece.
+ * @returns Updated segment buffer.
  */
-function mergeSaid(said: { id: string; text: string }, next: { id: string; text: string }): { id: string; text: string } {
-  const sameSegment = Boolean(said.text) && ((!next.id && !said.id) || (Boolean(next.id) && next.id === said.id));
-  if (!sameSegment) return next;
-  if (next.text === said.text) return said;
-  if (next.text.startsWith(said.text)) return { id: said.id || next.id, text: next.text };
-  if (said.text.startsWith(next.text)) return said;
-  return { id: said.id || next.id, text: said.text + next.text };
+function mergeSaid(said: SaidBuf, next: SaidPiece): SaidBuf {
+  if (next.kind === "grok") {
+    const grokParts = said.kind === "grok" ? [...said.grokParts, { text: next.text, stamped: next.stamped !== false }] : [{ text: next.text, stamped: next.stamped !== false }];
+    return { id: "", text: grokSaidText(grokParts), kind: "grok", grokParts };
+  }
+  const sameSegment = Boolean(said.text) && Boolean(next.id) && next.id === said.id && said.kind === next.kind;
+  if (!sameSegment) return { id: next.id, text: next.text, kind: next.kind, grokParts: [] };
+  if (next.kind === "delta") return { ...said, text: said.text + next.text };
+  return { ...said, text: next.text };
 }
 
 /**
@@ -561,14 +594,14 @@ export const watchToolStream = (
   logDir?: string,
 ) => {
   let geminiTurn = 0;
-  let said = { id: "", text: "" };
+  let said = emptySaid();
   /** Each published sentence needs its own id: Grok assistant events have no message id, and a reused id would overwrite the previous thought. */
   let saidSeq = 0;
   function publishProgress(aside: string) {
     const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
     saidSeq += 1;
     onActivity({ id: `said-${saidSeq}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
-    said = { id: "", text: "" };
+    said = emptySaid();
   }
   return lineReader((line) => {
     const event = grokEvent(parse(line));
@@ -577,7 +610,7 @@ export const watchToolStream = (
     const own = !event.parent_tool_use_id;
     if (event.type === "tool_use") geminiTurn++;
     const text = !own ? null : event.type === "message" && event.role === "assistant" && typeof event.content === "string"
-      ? { id: `gemini-${geminiTurn}`, text: event.content }
+      ? { id: `gemini-${geminiTurn}`, text: event.content, kind: "delta" as const }
       : textIn(event);
     if (text) {
       said = mergeSaid(said, text);
@@ -587,7 +620,7 @@ export const watchToolStream = (
         // The sentence before a checklist is complete even when the list is streaming.
         const start = said.text.search(/^[-*] \[[ xX]\] /m);
         if (start > 0 && said.text.slice(0, start).trim()) {
-          const remaining = { ...said, text: said.text.slice(start) };
+          const remaining = { ...said, text: said.text.slice(start), grokParts: [] as SaidBuf["grokParts"] };
           publishProgress(said.text.slice(0, start).trim());
           said = remaining;
         }
