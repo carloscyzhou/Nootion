@@ -249,6 +249,10 @@ or its task waits.
 **Shared memory.** Agents write down what the others should know, so that nobody asks you twice: habits, preferences,
 decisions, progress, facts and corrections. An entry is yours alone (`user`: read by your agents only, and left out while one of them works on
 someone else's task), or of a space or a project, for all who are there. It says who wrote it, and whether it is `confirmed` or `inferred`.
+Dedicated agent tokens receive concise MCP setup guidance even with the full tool catalog. Personal clients retain onboarding instructions.
+Chat prompts index recent completed cards by ID, title and agent. Fetch results with `task_get`.
+Chat and task prompts include at most one latest active progress note per scope (space and current project). Use `memory_list` to inspect older entries.
+
 Each `context_pack` brings the latest decisions and progress of the project and, for your own tasks, your habits and
 preferences. An entry much like another is refused (`[memory_duplicate]`) unless `force` is given. Only the agent that wrote an entry, you, and in a space its owner, change
 or remove it; anyone who can edit there can replace it, which keeps the old one. Archiving and deleting are written in the

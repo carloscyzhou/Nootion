@@ -29,9 +29,9 @@ async function token(workspaceIds: string[], readOnly: boolean) {
   return (await boris.post("/api/tokens", { name: "Claude", workspaceIds, readOnly, expiresInDays: null })).json().token as string;
 }
 
-async function connect(bearer: string) {
+async function connect(bearer: string, query = "") {
   const client = new McpClient({ name: "test", version: "1.0.0" });
-  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp`), { requestInit: { headers: { authorization: `Bearer ${bearer}` } } }));
+  await client.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp${query}`), { requestInit: { headers: { authorization: `Bearer ${bearer}` } } }));
   return client;
 }
 
@@ -547,6 +547,14 @@ describe("OAuth", () => {
 
     const worker = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "Worker", kind: "claude-code" })).json() as { token: string; agent: { id: string } };
     const workerMcp = await connect(worker.token);
+    const scoped = await connect(worker.token, "?tools=task");
+    expect(scoped.getInstructions()).toContain("tool_call");
+    expect(scoped.getInstructions()).toContain("SECURITY BOUNDARY");
+    expect(scoped.getInstructions()).not.toContain("pnpm test:related");
+    await scoped.close();
+    expect(workerMcp.getInstructions()).toContain("SECURITY BOUNDARY");
+    expect(workerMcp.getInstructions()).not.toContain("agent_wait");
+    expect(client.getInstructions()).toContain("agent_wait");
     const stolen = await call(workerMcp, "task_rework", { task_id: again.id, reason: "not yours", space_id: personal });
     expect(stolen.error).toBe(true);
     expect(stolen.text).toMatch(/not_yours|Only the agent that gave/);

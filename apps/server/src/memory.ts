@@ -312,7 +312,8 @@ export function createMemory(app: FastifyInstance) {
     const own = !place.projectId && place.userId ? active(["habit", "preference", "correction"], eq(memoryEntries.ownerUserId, place.userId)).all() : [];
     const rows = [
       ...active(["decision", "correction"], here).limit(10).all(),
-      ...active(["progress"], here).limit(5).all(),
+      ...active(["progress"], and(here, eq(memoryEntries.scope, "space"))).limit(1).all(),
+      ...(place.projectId ? active(["progress"], and(here, eq(memoryEntries.scope, "project"))).limit(1).all() : []),
       ...own
         .map((r) => ({ r, s: score(r) }))
         .sort((a, b) => b.s - a.s)

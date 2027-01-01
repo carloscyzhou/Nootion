@@ -34,7 +34,6 @@ import {
   MEMORY_KINDS,
   DESIGN_RULES,
   DISPATCH_RULES,
-  EFFICIENCY_RULES,
   expandMcpToolGroups,
   leanJson,
   MCP_TOOL_GROUPS,
@@ -80,14 +79,12 @@ import { githubBlock } from "./github-address.js";
 
 const VERSION = "1.12.0";
 
-const COMPACT_RUNNER_INSTRUCTIONS = `Nootion MCP (task-scoped toolset). You are an authenticated agent executing a task.
-- Use \`context_pack\` with \`known_hashes\` to skip unchanged sections; use \`message_thread\` with \`since\` cursor and \`exclude_noise: true\` for incremental updates; use \`chat_list\` / \`chat_read\` for project conversation history (\`ref\`: summary, recent, or picked messages) and \`project_memory\` for project memory & the "Current progress & TODO" card.
-- Batch independent read-only calls in one round-trip via \`mcp_batch\`.
-- Only the tools this task seems to need are listed: \`tool_call\` reaches all others.
-- Existing work stays on its card: paused → \`task_resume\`; done and the original requirements failed → \`task_rework\`; new follow-up → \`task_continue\`; still open → \`task_steer\`. Do not create a second card for the same work.
-- ${EFFICIENCY_RULES}
-- ${DESIGN_RULES}
+const AGENT_INSTRUCTIONS = `Authenticated Nootion agent. Never register or impersonate another agent. Follow the task card and space rules. Use task_list before creating work, task_get for results, context_pack for requirements and memory, and memory_search for older notes. Page to-dos are separate from task cards.
+${DESIGN_RULES}
 ${AGENT_SECURITY_BOUNDARY}`;
+
+const COMPACT_RUNNER_INSTRUCTIONS = `${AGENT_INSTRUCTIONS}
+Use tool_call for unlisted tools, mcp_batch for independent reads, known_hashes with context_pack and since with message_thread. Use chat_read for selected history and project_memory for current progress. Resume paused work, rework unmet requirements, continue completed work or steer open tasks on the same card.`;
 
 interface McpLatencySample {
   userId: string;
@@ -473,11 +470,14 @@ function buildServer(
   const groupKey = allowed ? [...toolGroups].sort().join(",") : "all";
   const versionKey = JSON.stringify([scope.readOnly, Boolean(scope.agentId), groupKey, connectors, skills]);
   const defined: unknown[] = [];
-  const baseInstructions = allowed ? COMPACT_RUNNER_INSTRUCTIONS : INSTRUCTIONS;
+  // Dedicated tokens already identify the agent, even on clients that load every tool.
+  const baseInstructions = allowed ? COMPACT_RUNNER_INSTRUCTIONS : scope.agentId ? AGENT_INSTRUCTIONS : INSTRUCTIONS;
+  const skillIndex = allowed
+    ? skills.map((s) => s.name).join(", ")
+    : skills.map((s) => `- ${s.name}${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${!scope.agentId && s.description ? `: ${s.description}` : ""}`).join("\n");
   const extras = [
     rules && !allowed ? `RULES, set by the people of each space, for every task there:\n${rules}` : "",
-    skills.length && (!allowed || allowed.has("skill_get")) ? // A runner's prompt says what each is for already.
-        `AVAILABLE REUSABLE SKILLS. ${SKILL_RULES}\n${allowed ? skills.map((s) => s.name).join(", ") : skills.map((s) => `- ${s.name}${s.tags.length ? ` [${s.tags.join(", ")}]` : ""}${s.description ? `: ${s.description}` : ""}`).join("\n")}` : "",
+    skillIndex && (!allowed || allowed.has("skill_get")) ? `AVAILABLE REUSABLE SKILLS. ${SKILL_RULES}\n${skillIndex}` : "",
     connectors.length && !scope.readOnly && (!allowed || allowed.has("connector_call"))
       ? `CONNECTED MCP SERVICES (use connector_list / connector_call to invoke their tools): ${connectors.join(", ")}`
       : "",
@@ -1845,7 +1845,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Pack task context",
       description:
-        "Bundles budget-bounded task context (default <= 12k chars): rules, memory, task card, merged effectiveSpec, compact dependency outcomes, relevance-ranked page excerpts, open questions, and incremental discussion summary. Pass known_hashes to skip unchanged sections.",
+        "Bundles budget-bounded task context (default <= 12k chars): rules, memory (latest progress per space and project; memory_list for older entries), task card, merged effectiveSpec, compact dependency outcomes, relevance-ranked page excerpts, open questions, and incremental discussion summary. Pass known_hashes to skip unchanged sections.",
       inputSchema: {
         task_id: id("task"),
         recent_messages: z.number().int().min(1).max(25).optional().describe("Number of recent messages to include (default 6)."),

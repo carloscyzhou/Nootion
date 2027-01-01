@@ -291,6 +291,9 @@ describe("persistent conversation session reuse", () => {
     expect(fullTurn1).toContain("full CLI capabilities");
     expect(fullTurn1).toContain("## Recent completed tasks");
     expect(fullTurn1).toContain("Previous diff viewer task");
+    expect(fullTurn1).toContain("t-done-1");
+    expect(fullTurn1).not.toContain("Added diff drawer");
+    expect(JSON.parse(chatParts(ctx)["Recent completed tasks"]!)).toEqual([{ id: "t-done-1", title: "Previous diff viewer task", agent: "agy-macmini" }]);
     expect(fullTurn1).toContain("taskUpdates");
     expect(fullTurn1).toContain("reopen: true");
 

@@ -57,6 +57,17 @@ const newTask = async (who: Client, body: Record<string, unknown> = {}) =>
 const packOf = async (call: Call, task: AgentTaskInfo) => (await call("context_pack", { task_id: task.id })).json().contextPack as AgentContextPack;
 
 describe("the memory agents share", () => {
+  it("keeps only the latest progress per scope in automatic context without deleting history", async () => {
+    const worker = await agent(admin, "Worker");
+    const where = { scope: "project", project_id: project.id, kind: "progress" };
+    const old = await write(worker.call, { ...where, title: "Old", body: "Earlier work" });
+    const space = await write(worker.call, { scope: "space", space_id: team, kind: "progress", title: "Team", body: "Shared" });
+    const latest = await write(worker.call, { ...where, title: "Current", body: "Next work" });
+    const task = await newTask(admin, { projectId: project.id, assigneeAgentIds: [worker.id] });
+    expect((await packOf(worker.call, task)).memory!.map((m) => m.id).sort()).toEqual([space.id, latest.id].sort());
+    expect((await list(worker.call, where)).entries.map((m) => m.id)).toContain(old.id);
+  });
+
   it("keeps project revisions and hides peer agent names in history and search", async () => {
     const writer = await agent(admin, "private-machine");
     const peer = await agent(lea, "peer");

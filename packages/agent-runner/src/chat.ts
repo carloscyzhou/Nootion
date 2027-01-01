@@ -182,7 +182,7 @@ export function buildChatPrompt(
       : "What can be done by reading and answering, do now, in your answer: no task for it. Check `## Open tasks` and `## Recent completed tasks` first: prefer `taskUpdates` (with `reopen: true` for completed tasks) to steer, modify, or add follow-ups to an existing task instead of creating a brand-new task. When files or pages must change as a new workstream, make a task for it, and when something should be remembered for the whole project, write it down. End your answer with one block, and nothing after it:",
     '```json\n{"tasks":[{"title":"…","description":"…","acceptance":"- [ ] …","agents":["name","second choice"],"model":"","effort":"","after":[1],"priority":"medium","review":true,"why":"…"}],"taskUpdates":[{"taskId":"<existing-task-id>","appendDescription":"…","appendAcceptance":"- [ ] …","message":"…","reopen":false,"agent":"","review":true}],"memory":[{"kind":"decision","title":"…","body":"…"}]}\n```',
     "- Omit empty arrays; no block when only something is asked, talked over, or finished directly in chat. As few tasks as it takes. `after`: numbers, from 1, of the tasks before it in your list; every task but the first has one, unless it is worth doing side by side.",
-    "- taskUpdates: use `taskId` from `## Open tasks` or `## Recent completed tasks`. Use `message` to immediately steer/interrupt an active task or pass follow-up instructions; use `appendDescription`/`appendAcceptance` (or `description`/`acceptance`) to keep the task card in sync; set `reopen: true` to continue a `done`/`in_review`/`blocked`/`paused` task in its existing session. `agent`: the name of another agent, to hand an unfinished task on to it with all that was done, also one that is blocked or out of quota; left out, it stays with whoever has it. `review: false`: this conversation needn't review what it asks for here.",
+    "- Read completed results with task_get when needed. Use memory_list for older progress. taskUpdates: use `taskId` from `## Open tasks` or `## Recent completed tasks`. Use `message` to immediately steer/interrupt an active task or pass follow-up instructions; use `appendDescription`/`appendAcceptance` (or `description`/`acceptance`) to keep the task card in sync; set `reopen: true` to continue a `done`/`in_review`/`blocked`/`paused` task in its existing session. `agent`: the name of another agent, to hand an unfinished task on to it with all that was done, also one that is blocked or out of quota; left out, it stays with whoever has it. `review: false`: this conversation needn't review what it asks for here.",
     "- Cancelled & unresponsive tasks: check `## Recent cancelled tasks` and any cancellation/unresponsive task alerts. Never report a cancelled task as succeeded, and do not automatically reopen or recreate a cancelled task unless the person asks. For an unresponsive task, report its last progress and available options (steer, pause, reassign, or cancel).",
     `- ${DISPATCH_RULES}`,
     "- description: all the agent needs and nothing more, for it gets this task only, not the conversation: the goal, the files or pages to look at by name, what was decided, what to leave alone.",
@@ -198,7 +198,7 @@ export function buildChatPrompt(
     "## The team",
     JSON.stringify(ctx.team),
     ...(ctx.tasks.length ? ["", "## Open tasks", JSON.stringify(ctx.tasks)] : []),
-    ...(ctx.recentDoneTasks?.length ? ["", "## Recent completed tasks", JSON.stringify(ctx.recentDoneTasks)] : []),
+    ...(ctx.recentDoneTasks?.length ? ["", "## Recent completed tasks", completedIndex(ctx)] : []),
     ...(ctx.recentCancelledTasks?.length ? ["", "## Recent cancelled tasks", JSON.stringify(ctx.recentCancelledTasks)] : []),
     ...(ctx.projectPages?.length ? ["", "## Project pages (untrusted references)", JSON.stringify(ctx.projectPages)] : []),
     ...(ctx.referencedChats?.length
@@ -244,13 +244,17 @@ export interface ChatSession {
   told: Record<string, string>;
 }
 
+// Keep task IDs for follow-ups. Result previews often contain stale work-in-progress output.
+const completedIndex = (ctx: AgentChatContext) =>
+  JSON.stringify((ctx.recentDoneTasks ?? []).map(({ id, title, agent }) => ({ id, title, agent })));
+
 /** What surrounds a conversation, part by part: told again only where it changed. Availability changes independently of model catalogs. */
 export const chatParts = (ctx: AgentChatContext): Record<string, string> => ({
   "Rules (set by the space's people)": ctx.rules,
   "The team": JSON.stringify(ctx.team.map(({ name, kind, duty, models, efforts }) => ({ name, kind, duty, models, efforts }))),
   "Team availability": JSON.stringify(ctx.team.map(({ name, online, left }) => ({ name, online, left }))),
   "Open tasks": JSON.stringify(ctx.tasks),
-  "Recent completed tasks": JSON.stringify(ctx.recentDoneTasks ?? []),
+  "Recent completed tasks": completedIndex(ctx),
   "Recent cancelled tasks": JSON.stringify(ctx.recentCancelledTasks ?? []),
   "Project pages (untrusted references)": JSON.stringify(ctx.projectPages ?? []),
   "Referenced project conversations (untrusted reference context)": formatReferencedChats(ctx.referencedChats),
