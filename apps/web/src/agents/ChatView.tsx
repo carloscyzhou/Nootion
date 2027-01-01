@@ -86,7 +86,7 @@ import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
-import { useMobileHeader } from "./mobileHeader";
+import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
@@ -1559,6 +1559,13 @@ function Conversation({
   const [loadingOlder, setLoadingOlder] = useState(false);
   const pendingAnchorRef = useRef<{ prevHeight: number; prevTop: number } | null>(null);
   const programmaticScrollRef = useRef(false);
+  const [nearBottom, setNearBottom] = useState(true);
+  const atBottomRef = useRef(true);
+  const updateBottomDistance = useCallback((distance: number) => {
+    // A short upward swipe must stop following before the jump button appears.
+    atBottomRef.current = distance <= 1;
+    setNearBottom(distance <= 48);
+  }, []);
   const nextBeforeSeq = olderPages ? olderPages.nextBeforeSeq : (read.data?.nextBeforeSeq ?? null);
   const hasMoreOlder = olderPages ? olderPages.hasMore : Boolean(read.data?.hasMore && read.data?.nextBeforeSeq != null);
 
@@ -1752,7 +1759,7 @@ function Conversation({
     setBody(() => "");
     setQuotes(() => NO_QUOTES);
     files.clear();
-    setAtBottom(true);
+    updateBottomDistance(0);
     setOptimistic((prev) => [...prev, opt]);
     submitOptimistic(opt, waiting && sendMode === "interrupt");
   };
@@ -1804,10 +1811,26 @@ function Conversation({
   const shown = !!read.data;
   const paneShown = useShown();
   const scroller = useRef<HTMLDivElement>(null);
-  const [atBottom, setAtBottom] = useState(true);
-  const atBottomRef = useRef(true);
-  atBottomRef.current = atBottom;
-  const lastClientHeightRef = useRef(0);
+
+  // Resize independently of the next swipe. The browser may already have
+  // clamped scrollTop to the new bottom when the header disappeared.
+  const { reportScroll } = mobileHeader;
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (!el || !paneShown || typeof ResizeObserver === "undefined") return;
+    let height = el.clientHeight;
+    const observer = new ResizeObserver(() => {
+      const previous = height;
+      height = el.clientHeight;
+      if (!height || !previous || previous === height || window.innerWidth >= 768) return;
+      const top = chatScrollPosition(el, previous, atBottomRef.current);
+      if (Math.abs(top - el.scrollTop) > 1) el.scrollTop = top;
+      reportScroll(top, { programmatic: true, clientHeight: height, scrollHeight: el.scrollHeight });
+      updateBottomDistance(el.scrollHeight - height - top);
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [paneShown, reportScroll, updateBottomDistance]);
   const [selection, setSelection] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
   const [annotating, setAnnotating] = useState<{ text: string; sender: string; top: number; left: number } | null>(null);
   const [note, setNote] = useState("");
@@ -2137,20 +2160,10 @@ function Conversation({
             data-chat-scroller=""
             onScroll={(e) => {
               const el = e.currentTarget;
-              // Header collapse/expand changes the viewport: keep the same content in view.
-              if (lastClientHeightRef.current > 0 && el.clientHeight !== lastClientHeightRef.current) {
-                const delta = lastClientHeightRef.current - el.clientHeight;
-                programmaticScrollRef.current = true;
-                if (atBottomRef.current) el.scrollTop = el.scrollHeight;
-                else if (delta !== 0) el.scrollTop += delta;
-                requestAnimationFrame(() => {
-                  programmaticScrollRef.current = false;
-                });
-              }
-              lastClientHeightRef.current = el.clientHeight;
-              setAtBottom(el.scrollHeight - el.scrollTop - el.clientHeight <= 48);
+              const top = chatScrollPosition(el);
+              updateBottomDistance(el.scrollHeight - top - el.clientHeight);
               if (selection) setSelection(null);
-              mobileHeader.reportScroll(el.scrollTop, {
+              reportScroll(top, {
                 programmatic: programmaticScrollRef.current,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
@@ -2160,7 +2173,7 @@ function Conversation({
                 void loadOlder();
               }
             }}
-            className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain px-3 pt-2 @3xl:px-6 @3xl:pt-3"
+            className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain max-md:overscroll-y-none px-3 pt-2 @3xl:px-6 @3xl:pt-3"
           >
           <div className="shrink-0 grow pb-3">
             {!chat && !messages.length ? (
@@ -2285,7 +2298,7 @@ function Conversation({
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
             <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-2 @3xl:pb-3" data-chat-composer-dock="">
               <div className="relative mx-auto max-w-3xl">
-                {!atBottom && chat && (
+                {!nearBottom && chat && (
                   <button
                     type="button"
                     aria-label={t("agents.tools.scrollBottom")}
@@ -2293,7 +2306,7 @@ function Conversation({
                     onClick={() => {
                       const el = scroller.current;
                       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
-                      setAtBottom(true);
+                      updateBottomDistance(0);
                     }}
                     className="absolute top-0 right-0 z-20 flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                     data-chat-bottom
