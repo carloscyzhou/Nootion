@@ -673,6 +673,8 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
       headers: { authorization: `Bearer ${runnerToken}` },
       payload: {
         workspaceConfig: {
+          chatRoot: "/Users/owner/.nootion/chat-workspaces",
+          cloneRoot: "/Users/owner/GitHub",
           defaultDir: "/Users/owner/Work",
           reposDir: "/Users/owner/GitHub",
           defaultDirExists: true,
@@ -686,6 +688,10 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     });
     expect(hb.statusCode).toBe(200);
     const ownerRunners = (await owner.get("/api/runner-control/runners")).json().runners;
+    expect(ownerRunners[0].workspaceConfig).toMatchObject({
+      chatRoot: "/Users/owner/.nootion/chat-workspaces",
+      cloneRoot: "/Users/owner/GitHub",
+    });
     expect(ownerRunners[0].workspaceConfig.defaultDir).toBe("/Users/owner/Work");
     expect((await teammate.get("/api/runner-control/runners")).json().runners).toEqual([]);
   });
@@ -757,10 +763,11 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(listed.find((item) => item.id === cmdId)?.status).toBe("succeeded");
   });
 
-  it("keeps a pasted API key off the owner command view and strips it after the runner reports", async () => {
+  it.each(["account_login_key", "account_login_gateway"])("keeps %s secrets off the command view and strips them after delivery", async (type) => {
     const { runnerId, runnerToken } = await bindOwnerRunner("mac-mini-key");
     const created = await owner.post(`/api/runner-control/runners/${runnerId}/commands`, {
-      type: "account_login_key",
+      type,
+      ...(type === "account_login_gateway" ? { baseUrl: "https://relay.example" } : {}),
       kind: "claude-code",
       apiKey: "sk-ant-secret-key-9999",
       label: "Claude Key",
@@ -777,6 +784,7 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     });
     expect(poll.statusCode).toBe(200);
     const delivered = (poll.json().commands as { id: string; payload: { apiKey?: string } }[]).find((item) => item.id === commandId);
+    if (type === "account_login_gateway") expect(delivered?.payload).toMatchObject({ baseUrl: "https://relay.example" });
     expect(delivered?.payload.apiKey).toBe("sk-ant-secret-key-9999");
 
     const updated = await app.inject({

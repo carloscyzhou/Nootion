@@ -73,7 +73,10 @@ export function maskApiKey(key: string): string {
 function signedIn(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): unknown {
   const cliHome = cliHomeOf(home, env);
   const key = storedApiKey(cliHome);
-  if (key) return ["api-key", createHash("sha256").update(key).digest("hex")];
+  if (key) {
+    const base = readText(path.join(cliHome, ".nootion-api-base"))?.trim();
+    return ["api-key", createHash("sha256").update(key).digest("hex"), ...(base ? [base] : [])];
+  }
   if (kind === "codex") {
     const auth = readJson(path.join(codexFolder(home, env), "auth.json"));
     return auth && [within(auth, "OPENAI_API_KEY"), within(auth, "tokens", "account_id"), subject(within(auth, "tokens", "id_token"))];

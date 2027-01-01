@@ -17,6 +17,7 @@ export const RUNNER_COMMAND_TYPES = [
   "account_login_callback",
   "account_login_cancel",
   "account_login_key",
+  "account_login_gateway",
   "account_start",
   "account_stop",
   "account_restart",
@@ -31,6 +32,26 @@ export type RunnerCommandType = (typeof RUNNER_COMMAND_TYPES)[number];
 /** CLIs that can sign in with a pasted API key, besides the official account login. */
 export const CLI_KEY_LOGIN_KINDS = ["codex", "claude-code", "antigravity", "gemini-cli", "grok-build"] as const;
 export const cliSupportsKeyLogin = (kind: string): boolean => (CLI_KEY_LOGIN_KINDS as readonly string[]).includes(kind);
+
+export const gatewayKinds = ["codex", "claude-code", "gemini-cli"] as const;
+export function supportsGateway(kind: string): kind is (typeof gatewayKinds)[number] {
+  return gatewayKinds.some((k) => k === kind);
+}
+
+/** Keep credentials out of URLs. Plain HTTP is only for a local relay. */
+export function gatewayBaseUrl(kind: string, raw: unknown): string | null {
+  if (!supportsGateway(kind) || typeof raw !== "string" || raw.length > 500 || /[?#\\\s]/.test(raw)) return null;
+  try {
+    const url = new URL(raw);
+    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+    if (url.username || url.password || (url.protocol !== "https:" && !(local && url.protocol === "http:"))) return null;
+    const base = url.href.replace(/\/+$/, "");
+    if (kind === "codex") return url.pathname === "/" ? base + "/v1" : base;
+    return base.replace(kind === "claude-code" ? /\/v1$/ : /\/v1beta$/, "");
+  } catch {
+    return null;
+  }
+}
 
 export const RUNNER_COMMAND_STATUSES = [
   "pending",
@@ -91,6 +112,13 @@ export type RunnerCliToolInfo = z.infer<typeof runnerCliToolSchema>;
 
 /** Sanitized workspace directory configuration for an owner's personal runner (strictly owner-private). */
 export const runnerWorkspaceConfigSchema = z.object({
+  accountRoots: z.array(z.object({
+    account: z.string().max(120),
+    chat: z.string().max(500),
+    repos: z.string().max(500),
+  })).max(100).optional(),
+  chatRoot: z.string().trim().max(500).optional(),
+  cloneRoot: z.string().trim().max(500).optional(),
   defaultDir: z.string().trim().max(500).nullable().default(null),
   reposDir: z.string().trim().max(500).nullable().default(null),
   defaultDirExists: z.boolean().default(false),
@@ -273,6 +301,15 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("account_login_cancel"),
     loginCommandId: z.string().trim().min(1).max(64),
+  }),
+  z.object({
+    type: z.literal("account_login_gateway"),
+    kind: z.enum(gatewayKinds),
+    baseUrl: z.string().trim().refine((url) => Boolean(gatewayBaseUrl("codex", url))),
+    apiKey: z.string().trim().min(8).max(400),
+    label: z.string().trim().max(60).optional(),
+    spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    newSpaces: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("account_login_key"),

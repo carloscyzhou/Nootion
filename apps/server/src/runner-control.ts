@@ -66,6 +66,11 @@ function sanitizeCliTools(tools: RunnerCliToolInfo[] | undefined): RunnerCliTool
 function sanitizeWorkspaceConfig(cfg: RunnerWorkspaceConfig | null | undefined): RunnerWorkspaceConfig | null {
   if (!cfg) return null;
   return {
+    ...(cfg.accountRoots ? { accountRoots: cfg.accountRoots.map(({ account, chat, repos }) => ({
+      account: redactSecrets(account), chat: redactSecrets(chat), repos: redactSecrets(repos),
+    })) } : {}),
+    ...(cfg.chatRoot ? { chatRoot: redactSecrets(cfg.chatRoot).slice(0, 500) } : {}),
+    ...(cfg.cloneRoot ? { cloneRoot: redactSecrets(cfg.cloneRoot).slice(0, 500) } : {}),
     defaultDir: cfg.defaultDir ? redactSecrets(cfg.defaultDir).slice(0, 500) : null,
     reposDir: cfg.reposDir ? redactSecrets(cfg.reposDir).slice(0, 500) : null,
     defaultDirExists: Boolean(cfg.defaultDirExists),
@@ -86,7 +91,7 @@ function publicCommandPayload(type: string, payload: Record<string, unknown>): R
       target: parsed ? `${parsed.hostname}:${parsed.port}` : "localhost",
     };
   }
-  if (type === "account_login_key") {
+  if (type === "account_login_key" || type === "account_login_gateway") {
     const { apiKey: _apiKey, ...rest } = payload;
     return rest;
   }
@@ -535,7 +540,7 @@ export function createRunnerControl(app: FastifyInstance) {
     const isTerminal = TERMINAL_STATUSES.has(input.status);
     // Once a callback replay finishes, clear the raw callbackUrl from DB payload so OAuth codes are not retained at rest.
     const nextPayload =
-      (isTerminal && row.type === "account_login_callback") || row.type === "account_login_key"
+      (isTerminal && row.type === "account_login_callback") || row.type === "account_login_key" || row.type === "account_login_gateway"
         ? publicCommandPayload(row.type, row.payload)
         : row.payload;
 

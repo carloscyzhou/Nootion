@@ -18,9 +18,9 @@ import {
 } from "../src/cli-tools.js";
 import { bindPersonalRunner, claimPersonalRunner, extractAuthUrl, PersonalRunnerControl, readControlConfig, saveControlConfig, type PersonalRunnerControlConfig } from "../src/control.js";
 import { Fleet } from "../src/fleet.js";
-import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts } from "../src/accounts.js";
+import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts, updateAccount } from "../src/accounts.js";
 import { savedConnections } from "../src/connect.js";
-import { explicitSpaceProject, inspectWorkDir, setWorkDir } from "../src/projects.js";
+import { currentWorkspaceConfig, explicitSpaceProject, inspectWorkDir, setWorkDir } from "../src/projects.js";
 import { chatDirectory } from "../src/runner.js";
 
 let home: string;
@@ -870,6 +870,51 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(setOut?.workspaceConfig?.defaultDir).toBe(newDir);
     expect(setOut?.workspaceConfig?.defaultDirWritable).toBe(true);
     expect(explicitSpaceProject(home, "space-1", dataDir)).toBe(newDir);
+  });
+
+  it("only reports account directories belonging to the bound server and owner", async () => {
+    const config = makeConfig();
+    for (const id of ["mine", "another", "elsewhere"]) {
+      createAccount(home, { kind: "codex", accountId: id });
+      updateAccount(home, id, {
+        ownerUserId: id === "another" ? "other" : config.ownerUserId,
+        baseUrl: id === "elsewhere" ? "https://elsewhere.example" : config.baseUrl,
+      });
+    }
+    const dataDir = path.join(home, ".nootion");
+    let roots;
+    const ctrl = new PersonalRunnerControl({
+      home, dataDir, config,
+      fetchFn: async (_input, init) => {
+        roots = JSON.parse(String(init?.body)).workspaceConfig.accountRoots;
+        return Response.json({ commands: [] });
+      },
+    });
+    await ctrl.sendHeartbeat([]);
+    expect(roots).toEqual([{
+      account: "mine",
+      chat: path.join(dataDir, "accounts", "mine", "chat-workspaces"),
+      repos: path.join(dataDir, "accounts", "mine", "repos"),
+    }]);
+  });
+
+  it("reports real fallback roots without creating them or moving existing chats on save", () => {
+    const dataDir = path.join(home, ".nootion", "accounts", "one");
+    const ws = currentWorkspaceConfig(home, dataDir);
+    expect(ws.defaultDir).toBeNull();
+    expect(ws.cloneRoot).toBe(path.join(dataDir, "repos"));
+    expect(currentWorkspaceConfig(home).cloneRoot).toBe(path.join(home, "GitHub"));
+    expect(fs.existsSync(ws.chatRoot!)).toBe(false);
+    const cfg = { dataDir, repoDir: home, explicitWorkDir: () => explicitSpaceProject(home, "s", dataDir) };
+    const chat = { id: "a", spaceId: "s", projectId: null };
+    const old = chatDirectory(cfg, chat);
+    expect(path.dirname(old)).toBe(ws.chatRoot);
+    fs.writeFileSync(path.join(old, "note"), "original");
+    const next = path.join(home, "next");
+    expect(setWorkDir({ home, dataDir, target: "default", rawPath: next, createIfMissing: true }).ok).toBe(true);
+    expect(chatDirectory(cfg, chat)).toBe(next);
+    expect(fs.existsSync(path.join(next, "note"))).toBe(false);
+    expect(fs.readFileSync(path.join(old, "note"), "utf8")).toBe("original");
   });
 
   it("auto-creates and reuses persistent isolated working directories for space-level chats with no project/repo/explicit dir and supports real file read/write", () => {

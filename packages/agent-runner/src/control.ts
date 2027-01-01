@@ -6,6 +6,7 @@ import {
   AGENT_CLI_KINDS,
   AGENT_TOKEN_PREFIX,
   cliSupportsKeyLogin,
+  gatewayBaseUrl,
   isBuiltInCli,
   parseLoopbackCallbackUrl,
   redactSecrets,
@@ -40,7 +41,7 @@ import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type Vers
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
-import { currentWorkspaceConfig, inspectWorkDir, setWorkDir } from "./projects.js";
+import { chatWorkspaceRoot, currentWorkspaceConfig, defaultCloneRoot, explicitSpaceProject, inspectWorkDir, savedReposDir, setWorkDir } from "./projects.js";
 import { readRemoteFile } from "./remote-file.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
@@ -394,6 +395,15 @@ export class PersonalRunnerControl {
   async sendHeartbeat(cliTools?: RunnerCliToolInfo[]): Promise<RunnerCommandInfo[]> {
     const runnerVersion = sha256File(installedRunnerPath(this.opts.home))?.slice(0, 12) ?? "dev";
     const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
+    const { home, config } = this.opts;
+    workspaceConfig.accountRoots = listAccounts(home)
+      .filter((a) => !a.loginPending && a.ownerUserId === config.ownerUserId && a.baseUrl?.replace(/\/+$/, "") === this.baseUrl)
+      .slice(0, 100)
+      .map((a) => ({
+        account: a.accountId.slice(0, 120),
+        chat: (explicitSpaceProject(home, "", a.dataDir, path.join(home, ".nootion")) ?? chatWorkspaceRoot(home, a.dataDir)).slice(0, 500),
+        repos: (savedReposDir(home, a.dataDir) ?? defaultCloneRoot(home, a.dataDir)).slice(0, 500),
+      }));
     const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {
       machine: this.opts.config.machine || os.hostname(),
       platform: process.platform,
@@ -681,7 +691,7 @@ export class PersonalRunnerControl {
       return;
     }
 
-    if (cmd.type === "account_login_key") {
+    if (cmd.type === "account_login_key" || cmd.type === "account_login_gateway") {
       await this.handleLoginKey(cmd);
       return;
     }
@@ -937,6 +947,11 @@ export class PersonalRunnerControl {
       await this.updateCommand(cmd.id, { status: "failed", error: `CLI "${kind}" does not support API key login.` });
       return;
     }
+    const baseUrl = cmd.type === "account_login_gateway" ? gatewayBaseUrl(kind, payload.baseUrl) : null;
+    if (cmd.type === "account_login_gateway" && !baseUrl) {
+      await this.updateCommand(cmd.id, { status: "failed", error: "Invalid gateway URL or unsupported CLI." });
+      return;
+    }
     if (apiKey.length < 8) {
       await this.updateCommand(cmd.id, { status: "failed", error: "API key is missing." });
       return;
@@ -955,7 +970,7 @@ export class PersonalRunnerControl {
       loginPending: true,
     });
     ensureAccountCliDirs(account);
-    storeAccountApiKey(account.cliConfigDir, apiKey);
+    storeAccountApiKey(account.cliConfigDir, apiKey, baseUrl);
     const isolatedEnv = cliEnvForAccount(account);
     const fullEnv: NodeJS.ProcessEnv = isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv));
 
@@ -994,7 +1009,8 @@ export class PersonalRunnerControl {
             a.accountId !== account.accountId &&
             a.kind === kind &&
             ((summary.fingerprint && a.fingerprint === summary.fingerprint) ||
-              (summary.label && a.maskedHandle && a.maskedHandle.toLowerCase() === summary.label.toLowerCase())),
+              (cmd.type !== "account_login_gateway" && cmd.type !== "account_login_key" &&
+                summary.label && a.maskedHandle && a.maskedHandle.toLowerCase() === summary.label.toLowerCase())),
         )
       : undefined;
 

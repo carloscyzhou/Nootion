@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import readline from "node:readline";
 import {
+  gatewayBaseUrl,
   parseLoopbackCallbackUrl,
   type AgentCliAccount,
   type AgentKind,
@@ -145,7 +146,21 @@ export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" |
     env.XDG_STATE_HOME = path.join(account.cliConfigDir, ".local", "state");
   }
   const apiKey = readAccountApiKey(account.cliConfigDir);
-  if (apiKey) Object.assign(env, apiKeyEnv(account.kind, apiKey));
+  if (apiKey) {
+    Object.assign(env, apiKeyEnv(account.kind, apiKey));
+    const file = path.join(account.cliConfigDir, ".nootion-api-base");
+    // A key bound without a URL must not inherit a relay from the host shell.
+    if (account.kind === "codex") env.OPENAI_BASE_URL = "https://api.openai.com/v1";
+    if (account.kind === "claude-code") env.ANTHROPIC_BASE_URL = "https://api.anthropic.com";
+    if (account.kind === "gemini-cli") env.GOOGLE_GEMINI_BASE_URL = "https://generativelanguage.googleapis.com";
+    if (fs.existsSync(file)) {
+      const base = gatewayBaseUrl(account.kind, fs.readFileSync(file, "utf8").trim());
+      if (!base) throw new Error("Invalid account gateway URL.");
+      if (account.kind === "codex") env.OPENAI_BASE_URL = base;
+      if (account.kind === "claude-code") env.ANTHROPIC_BASE_URL = base;
+      if (account.kind === "gemini-cli") env.GOOGLE_GEMINI_BASE_URL = base;
+    }
+  }
   return env;
 }
 
@@ -167,7 +182,10 @@ export function readAccountApiKey(cliConfigDir: string): string | null {
  * @param cliConfigDir Isolated CLI configuration directory.
  * @param apiKey Secret pasted by the person; stored only on this computer.
  */
-export function storeAccountApiKey(cliConfigDir: string, apiKey: string): void {
+export function storeAccountApiKey(cliConfigDir: string, apiKey: string, baseUrl?: string | null): void {
+  const file = path.join(cliConfigDir, ".nootion-api-base");
+  if (baseUrl) writePrivateAtomic(file, baseUrl);
+  else fs.rmSync(file, { force: true });
   writePrivateAtomic(accountApiKeyPath(cliConfigDir), `${apiKey.trim()}\n`);
 }
 
@@ -407,8 +425,13 @@ export async function loginAccountWithApiKey(
   const bin = binary ?? findCli(kind, home);
   if (!bin) return { ok: false, status: null, error: `CLI "${kind}" is not installed on this machine.` };
   prepareApiKeyLogin(kind, env);
+  if (kind === "codex" && env.CODEX_HOME && env.OPENAI_BASE_URL && env.OPENAI_BASE_URL !== "https://api.openai.com/v1") {
+    const file = path.join(env.CODEX_HOME, "config.toml");
+    const prev = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    writePrivateAtomic(file, `openai_base_url = ${JSON.stringify(env.OPENAI_BASE_URL)}\n${prev.replace(/^openai_base_url *=.*\n?/m, "")}`);
+  }
   if (kind === "codex") {
-    const accepted = await checkProviderApiKey("https://api.openai.com/v1/models", { Authorization: `Bearer ${apiKey}` }, "OpenAI");
+    const accepted = await checkProviderApiKey(`${env.OPENAI_BASE_URL || "https://api.openai.com/v1"}/models`, { Authorization: `Bearer ${apiKey}` }, "OpenAI");
     if (!accepted.ok) return accepted;
     const logged = await run(bin, ["login", "--with-api-key"], env, apiKey);
     if (!logged.ok) return logged;
@@ -416,7 +439,7 @@ export async function loginAccountWithApiKey(
   }
   if (kind === "claude-code") {
     const accepted = await checkProviderApiKey(
-      "https://api.anthropic.com/v1/models",
+      `${env.ANTHROPIC_BASE_URL || "https://api.anthropic.com"}/v1/models`,
       { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
       "Anthropic",
     );
@@ -428,7 +451,7 @@ export async function loginAccountWithApiKey(
     return checkApiKeyLogin(kind, await run(bin, ["whoami"], env));
   }
   if (kind === "antigravity" || kind === "gemini-cli") {
-    const accepted = await checkProviderApiKey("https://generativelanguage.googleapis.com/v1beta/models", { "x-goog-api-key": apiKey }, "Google");
+    const accepted = await checkProviderApiKey(`${kind === "gemini-cli" && env.GOOGLE_GEMINI_BASE_URL || "https://generativelanguage.googleapis.com"}/v1beta/models`, { "x-goog-api-key": apiKey }, "Google");
     if (!accepted.ok) return accepted;
     if (kind === "gemini-cli") return { ok: true, status: 0 };
     return checkApiKeyLogin(kind, await run(bin, ["--no-server", "login", "--status"], env));
@@ -452,7 +475,7 @@ async function checkXaiApiKey(apiKey: string): Promise<LoginRunnerResult> {
  */
 async function checkProviderApiKey(url: string, headers: Record<string, string>, provider: string): Promise<LoginRunnerResult> {
   try {
-    const res = await fetch(url, { headers });
+    const res = await fetch(url, { headers, redirect: "error", signal: AbortSignal.timeout(15000) });
     if (res.ok) return { ok: true, status: res.status };
     return { ok: false, status: res.status, error: `${provider} rejected the API key (HTTP ${res.status}).` };
   } catch (err) {

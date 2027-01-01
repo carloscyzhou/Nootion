@@ -42,14 +42,19 @@ export function saveReposDir(home: string, dir: string | null, dataDir?: string)
   return resolved;
 }
 
+export const chatWorkspaceRoot = (home: string, dataDir?: string) =>
+  path.join(dataDir ?? path.join(home, ".nootion"), "chat-workspaces");
+
+export const defaultCloneRoot = (home: string, dataDir?: string) =>
+  isIsolatedDataDir(home, dataDir) ? path.join(dataDir!, "repos") : path.join(home, "GitHub");
+
 /** Clones a GitHub repository into the user's isolated repos dir (or ~/GitHub for default profile) without writing tokens to .git/config. */
 export function cloneRepository(
   home: string,
   info: { owner: string; repo: string; cloneUrl: string; token?: string | null },
   dataDir?: string,
 ): string {
-  const isolated = isIsolatedDataDir(home, dataDir);
-  const baseDir = savedReposDir(home, dataDir) ?? (isolated ? path.join(dataDir!, "repos") : path.join(home, "GitHub"));
+  const baseDir = savedReposDir(home, dataDir) ?? defaultCloneRoot(home, dataDir);
   fs.mkdirSync(baseDir, { recursive: true });
   const safeName = info.repo.replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
   const safeOwner = info.owner.replace(/[^A-Za-z0-9._-]/g, "_") || "owner";
@@ -311,6 +316,8 @@ export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWo
   const defCheck = defaultDir ? inspectWorkDir(defaultDir, home, dataDir) : null;
   const repoCheck = reposDir ? inspectWorkDir(reposDir, home, dataDir) : null;
   return {
+    chatRoot: chatWorkspaceRoot(home, dataDir),
+    cloneRoot: defaultCloneRoot(home, dataDir),
     defaultDir,
     reposDir,
     defaultDirExists: Boolean(defCheck?.exists && defCheck.isDirectory),

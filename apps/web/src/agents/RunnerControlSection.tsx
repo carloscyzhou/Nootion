@@ -30,6 +30,8 @@ import {
   DEFAULT_DISPATCH_QUOTA_THRESHOLD,
   isQuotaThresholdReached,
   cliSupportsKeyLogin,
+  gatewayBaseUrl,
+  supportsGateway,
   parseLoopbackCallbackUrl,
   quotaLow,
   quotaOut,
@@ -477,7 +479,7 @@ export function RunnerControlSection({
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
-        const workdirSummary = ws?.defaultDir || t("agents.runner.workdirMissing");
+        const workdirSummary = ws?.defaultDir || ws?.chatRoot || t("agents.runner.workdirMissing");
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
         const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
@@ -1474,6 +1476,8 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
 export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; onClose: () => void }) {
   const [target, setTarget] = useState<"default" | "repos">("default");
   const ws: RunnerWorkspaceConfig | null | undefined = runner.workspaceConfig;
+  const configured = target === "repos" ? ws?.reposDir : ws?.defaultDir;
+  const current = configured || (target === "repos" ? ws?.cloneRoot : ws?.chatRoot);
   const [dirPath, setDirPath] = useState(ws?.defaultDir ?? "");
   const [createIfMissing, setCreateIfMissing] = useState(true);
   const [commandId, setCommandId] = useState<string | null>(null);
@@ -1518,11 +1522,11 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
             onChange={setTarget}
           />
 
-          <div className="flex items-center justify-between gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs">
-            <span className="min-w-0 truncate font-mono text-ink" title={(target === "repos" ? ws?.reposDir : ws?.defaultDir) ?? undefined}>
-              {(target === "repos" ? ws?.reposDir : ws?.defaultDir) || t("agents.runner.workdirMissing")}
+          <div className="flex h-14 min-w-0 items-center justify-between gap-2 text-xs">
+            <span className="min-w-0 flex-1 select-text overflow-y-auto font-mono text-ink [overflow-wrap:anywhere] max-h-14" title={current ?? undefined}>
+              {current || t("agents.runner.workdirMissing")}
             </span>
-            {(target === "repos" ? ws?.reposDir : ws?.defaultDir) && (
+            {configured && (
               <Badge
                 variant={
                   (target === "repos" ? ws?.reposDirExists && ws?.reposDirWritable : ws?.defaultDirExists && ws?.defaultDirWritable)
@@ -1539,11 +1543,26 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
             )}
           </div>
 
+          {Boolean(ws?.accountRoots?.length) && (
+            <ul className="max-h-36 min-w-0 divide-y divide-line overflow-y-auto">
+              {ws?.accountRoots?.map(({ account, chat, repos }) => (
+                <li key={account} className="flex h-12 min-w-0 flex-col justify-center gap-1 text-xs">
+                  <span className="truncate font-medium text-ink" title={account}>{account}</span>
+                  <span className="select-text overflow-x-auto whitespace-nowrap font-mono text-dim" dir="ltr">
+                    {target === "repos" ? repos : chat}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-pretty text-xs text-dim">
+            {t(target === "repos" ? "agents.runner.cloneHint" : "agents.runner.chatHint")}
+          </p>
           <label className="block space-y-1.5">
             <span className="block text-xs font-medium text-dim">{t("agents.runner.workdirPath")}</span>
             <input
               value={dirPath}
-              placeholder="~/Nootion"
+              placeholder={current ?? "~/Nootion"}
               onChange={(e) => setDirPath(e.target.value)}
               className={`${inputClass} font-mono text-xs`}
               data-workdir-path-input
@@ -1931,6 +1950,9 @@ export function RemoteLoginModal({
   const [mode, setMode] = useState<"account" | "key">("account");
   const [apiKey, setApiKey] = useState("");
   const keyLogin = cliSupportsKeyLogin(kind);
+  const [baseUrl, setBaseUrl] = useState("");
+  const custom = supportsGateway(kind) && Boolean(baseUrl.trim());
+  const invalidUrl = custom && !gatewayBaseUrl(kind, baseUrl.trim());
 
   const startLogin = useMutation({
     mutationFn: () =>
@@ -1954,7 +1976,7 @@ export function RemoteLoginModal({
       api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
         method: "POST",
         body: {
-          type: "account_login_key",
+          ...(custom ? { type: "account_login_gateway", baseUrl: baseUrl.trim() } : { type: "account_login_key" }),
           kind,
           apiKey: apiKey.trim(),
           ...(label.trim() ? { label: label.trim() } : {}),
@@ -2090,6 +2112,26 @@ export function RemoteLoginModal({
                   data-remote-login-label
                 />
               </label>
+              {mode === "key" && supportsGateway(kind) && (
+                <label className="block min-w-0 space-y-1.5">
+                  <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.gateway")}</span>
+                  <input
+                    type="url"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={baseUrl}
+                    maxLength={500}
+                    placeholder={kind === "codex" ? "https://api.openai.com/v1" : kind === "claude-code" ? "https://api.anthropic.com" : "https://generativelanguage.googleapis.com"}
+                    onChange={(e) => setBaseUrl(e.target.value)}
+                    aria-invalid={invalidUrl}
+                    className={`${inputClass} font-mono text-xs`}
+                    data-remote-login-base-url
+                  />
+                  <span className={`block h-8 text-xs ${invalidUrl ? "text-bad" : "text-dim"}`}>
+                    {t(invalidUrl ? "agents.runner.cli.gatewayInvalid" : "agents.runner.cli.gatewayHint")}
+                  </span>
+                </label>
+              )}
               {mode === "key" && keyLogin && (
                 <label className="block space-y-1.5">
                   <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.keyLabel")}</span>
@@ -2203,7 +2245,7 @@ export function RemoteLoginModal({
                 {t("common.cancel")}
               </Button>
               {mode === "key" && keyLogin ? (
-                <Button disabled={startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
+                <Button disabled={invalidUrl || startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
                   {t("agents.runner.cli.startKey")}
                 </Button>
               ) : (
