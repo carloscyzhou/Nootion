@@ -77,6 +77,23 @@ function spaceOf(agents: AgentInfo[]): AgentSpace {
   };
 }
 
+/** Builds a complete workspace record for the accounts page. */
+function workspace(extra: Partial<NonNullable<PersonalRunnerInfo["workspaceConfig"]>> = {}) {
+  return {
+    defaultDir: "/Users/carlos/GitHub",
+    cloneRoot: "/Users/carlos/GitHub",
+    chatRoot: "/Users/carlos/GitHub/Nootion-Chats",
+    reposDir: "/Users/carlos/GitHub",
+    defaultDirExists: true,
+    defaultDirWritable: true,
+    defaultDirIsGit: false,
+    reposDirExists: true,
+    reposDirWritable: true,
+    checkedAt: now,
+    ...extra,
+  };
+}
+
 function runner(extra: Partial<PersonalRunnerInfo> = {}): PersonalRunnerInfo {
   return {
     id: "r1",
@@ -160,7 +177,7 @@ describe("the accounts page CLI editor and empty states", () => {
         return {
           runners: [
             runner({
-              workspaceConfig: { defaultDir: "/Users/carlos/GitHub", cloneRoot: "/Users/carlos/GitHub", chatRoot: "/Users/carlos/GitHub/Nootion-Chats" },
+              workspaceConfig: workspace(),
             }),
           ],
           commands: [],
