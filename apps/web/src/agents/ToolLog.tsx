@@ -184,11 +184,20 @@ function renderProcessSegment(
 }
 
 /**
- * Chat process: thinking stays outside the tool box; each tool in a burst is its own thin row.
+ * Chat process: thinking stays outside as prose; a burst of tools folds into one expandable row.
  * @param seg One segment from {@link groupProcessSegments}.
+ * @param expanded Which group keys are open.
+ * @param setExpanded Toggles a group open or closed.
  * @param renderItem Renders one thought or tool row.
+ * @param active Whether the turn is still running.
  */
-function renderChatSegment(seg: { use: AgentToolUse; i: number }[], renderItem: (use: AgentToolUse, i: number) => ReactNode) {
+function renderChatSegment(
+  seg: { use: AgentToolUse; i: number }[],
+  expanded: Record<string, boolean>,
+  setExpanded: (update: (prev: Record<string, boolean>) => Record<string, boolean>) => void,
+  renderItem: (use: AgentToolUse, i: number) => ReactNode,
+  active: boolean,
+) {
   if (seg[0]!.use.name === "Thinking") {
     return (
       <div key={`t-${seg[0]!.i}`} data-chat-thinking-outside="">
@@ -196,11 +205,7 @@ function renderChatSegment(seg: { use: AgentToolUse; i: number }[], renderItem: 
       </div>
     );
   }
-  return (
-    <div key={`c-${seg[0]!.i}`} className="overflow-hidden rounded-xl border border-line bg-canvas" data-chat-tool-container="">
-      {seg.map(({ use, i }) => renderItem(use, i))}
-    </div>
-  );
+  return renderProcessSegment(seg, expanded, setExpanded, renderItem, active, "chat");
 }
 
 function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: boolean; scope: "chat" | "task" }) {
@@ -687,7 +692,7 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {segments.map((seg) => renderChatSegment(seg, renderItem))}
+      {segments.map((seg) => renderChatSegment(seg, expanded, setExpanded, renderItem, active))}
     </div>
   );
 

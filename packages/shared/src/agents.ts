@@ -1021,12 +1021,31 @@ export interface AgentPlanStep {
 /** The one entry of a trace that holds the plan: updated in place, and never pushed out by the tools used since. */
 export const PLAN_TOOL_ID = "plan";
 
-/** The newest of a trace, with its plan. */
-export function lastTools<T extends { id?: string }>(tools: T[], max: number): T[] {
+/**
+ * Whether a trace item must stay when older tools are dropped: the plan, and public thoughts.
+ * Grok's private `grok-think-*` dumps are not pinned.
+ * @param use Trace item with optional id and name.
+ * @returns True when the item should survive trimming.
+ */
+export function keepTraceItem(use: { id?: string; name?: string }): boolean {
+  if (use.id === PLAN_TOOL_ID) return true;
+  if (use.id?.startsWith("said-")) return true;
+  return use.name === "Thinking" && !use.id?.startsWith("grok-think");
+}
+
+/**
+ * The newest tools of a trace, keeping the plan and public thoughts so earlier thinking is not lost.
+ * @param tools Full trace in chronological order.
+ * @param max How many ordinary tool calls to keep from the end.
+ * @returns Trimmed trace in the original order.
+ */
+export function lastTools<T extends { id?: string; name?: string }>(tools: T[], max: number): T[] {
   if (tools.length <= max) return tools;
-  const plan = tools.find((u) => u.id === PLAN_TOOL_ID);
-  const newest = tools.slice(-max);
-  return !plan || newest.includes(plan) ? newest : [plan, ...newest.slice(1)];
+  const pinned = tools.filter(keepTraceItem);
+  const rest = tools.filter((use) => !keepTraceItem(use));
+  if (rest.length <= max) return tools;
+  const keep = new Set<T>([...pinned, ...rest.slice(-max)]);
+  return tools.filter((use) => keep.has(use));
 }
 
 /**

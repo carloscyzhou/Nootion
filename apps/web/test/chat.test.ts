@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { computeChatAutoCompact, evaluateChatAutoCompact, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { computeChatAutoCompact, evaluateChatAutoCompact, lastTools, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
@@ -125,7 +125,7 @@ describe("a conversation", () => {
 
     // Expanded process log renders Thinking directly as prose interleaved chronologically with tool calls
     const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true, defaultOpen: true }));
-    // While working, thoughts are in view without opening anything; tools stay thin rows.
+    // While working, thoughts are in view without opening anything; a single tool stays a thin row.
     const working = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true }));
     expect(working.split("data-chat-process-list")[1]).toContain("Analyze bug");
     expect(working).not.toContain("data-chat-progress");
@@ -717,7 +717,7 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
-it("shows thinking then tools one after another, with thoughts outside the tool box", () => {
+it("shows thinking then folded tool records one after another, with thoughts outside", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });
   const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
@@ -725,21 +725,39 @@ it("shows thinking then tools one after another, with thoughts outside the tool 
   expect(groupProcessSegments(tools).map((seg) => seg.map(({ use }) => use.id))).toEqual([["said-1"], ["a", "b"], ["said-2"], ["c"]]);
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
   expect(html).toContain("data-chat-thinking-outside");
-  expect(html).toContain("data-chat-tool-container");
-  expect(html.split('data-chat-process-item="run_command"').length - 1).toBe(3);
+  expect(html).toContain("data-chat-tool-group");
   expect(html).toContain("h-7");
-  expect(html).not.toContain("data-chat-tool-group");
+  // Consecutive tools stay folded until opened; a single later tool is its own thin row.
+  expect(html.split('data-chat-process-item="run_command"').length - 1).toBe(1);
+  expect(html).toContain('data-chat-process-item="run_command"');
   const firstThought = html.indexOf("先看仓库");
-  const firstBox = html.indexOf("data-chat-tool-container");
+  const firstGroup = html.indexOf("data-chat-tool-group");
   const secondThought = html.indexOf("再核对测试");
   const lastTool = html.lastIndexOf('data-chat-process-item="run_command"');
   expect(firstThought).toBeGreaterThan(-1);
-  expect(firstThought).toBeLessThan(firstBox);
-  expect(firstBox).toBeLessThan(secondThought);
+  expect(firstThought).toBeLessThan(firstGroup);
+  expect(firstGroup).toBeLessThan(secondThought);
   expect(secondThought).toBeLessThan(lastTool);
-  const outside = html.split("data-chat-tool-container")[0] ?? "";
+  const outside = html.split("data-chat-tool-group")[0] ?? "";
   expect(outside).toContain("先看仓库");
   expect(outside).not.toContain('data-chat-process-item="run_command"');
+});
+
+it("keeps earlier public thoughts when a chat trace grows past the tool cap", () => {
+  const at = "2026-12-30T00:00:00.000Z";
+  const tools: AgentToolUse[] = [
+    { id: "plan", at, name: "Plan", what: "", status: "running" },
+    { id: "said-1", at, name: "Thinking", what: "先看仓库", output: "先看仓库", status: "success" },
+    ...Array.from({ length: 61 }, (_, i) => ({ id: `t${i}`, at, name: "Read", what: `f${i}`, status: "success" as const })),
+    { id: "said-2", at, name: "Thinking", what: "再核对", output: "再核对", status: "success" },
+  ];
+  const kept = lastTools(tools, 60);
+  expect(kept.map((u) => u.id)).toContain("said-1");
+  expect(kept.map((u) => u.id)).toContain("said-2");
+  expect(kept.map((u) => u.id)).toContain("plan");
+  expect(kept.filter((u) => u.name === "Read")).toHaveLength(60);
+  expect(kept.some((u) => u.id === "t0")).toBe(false);
+  expect(kept.some((u) => u.id === "t60")).toBe(true);
 });
 
 it("folds the whole process once the reply is out", () => {
