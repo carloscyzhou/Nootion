@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
-import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
+import { boardTabCounts, filterTasksByUser, isAtWork } from "../src/agents/Board";
 import { chatScopeRedirect, chatTaskList, chatsForView, mergeChatMessages, reconcileChatWindow, splitChatTasks } from "../src/agents/ChatView";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -196,6 +196,12 @@ describe("Stage 2 UI helpers", () => {
     expect(agentsPage).not.toContain("!c.projectId || !activeProjectIds.has(c.projectId)");
     expect(agentsPage).toContain("data-archived-projects");
     expect(agentsPage).toContain("openConversation(c.projectId, c.id)");
+  });
+
+  it("keeps a task at work while a question put to its own agent is open, not while that agent waits for others", () => {
+    const asked = (askedAgentId: string | null) => ({ question: { askedAgentId } }) as AgentTaskInfo["openQuestion"];
+    const at = (openQuestion: AgentTaskInfo["openQuestion"]) => isAtWork(makeTask({ status: "in_progress", assigneeAgentId: "worker", openQuestion }));
+    expect([at(null), at(asked("worker")), at(asked("lead")), at(asked(null))]).toEqual([true, true, false, false]);
   });
 
   it("sends a cross-project chat link to that chat's project and keeps archived project chats reachable", () => {

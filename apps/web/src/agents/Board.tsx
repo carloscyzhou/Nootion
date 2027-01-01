@@ -399,7 +399,10 @@ export function TaskProgress({ task }: { task: AgentTaskInfo }) {
 }
 
 /** Whether someone is at work on it now, so that signs of it are to be expected. */
-export const isAtWork = (task: AgentTaskInfo) => ["claimed", "in_progress"].includes(task.status) && !task.openQuestion;
+/** A question put to the one who does the task doesn't stop the work; one they put to others does. */
+export const isAtWork = (task: AgentTaskInfo) =>
+  ["claimed", "in_progress"].includes(task.status) &&
+  (!task.openQuestion || (!!task.assigneeAgentId && task.openQuestion.question.askedAgentId === task.assigneeAgentId));
 
 export function TaskCard({
   task,
