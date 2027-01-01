@@ -26,6 +26,8 @@ import {
   SquarePen,
   TextQuote,
   Archive,
+  Brain,
+  FolderTree,
   Trash2,
   Undo2,
   Upload,
@@ -1824,22 +1826,38 @@ function Conversation({
               data-open-chat-tasks=""
             >
               <ListTodo size={16} aria-hidden />
-              {convTasks.length > 0 && <span className="tabular-nums">{convTasks.length}</span>}
+              <span className="inline-block w-5 shrink-0 text-right tabular-nums">{convTasks.length > 0 ? convTasks.length : ""}</span>
             </button>
           )}
+          {!chat?.readOnly && (chat || tree.data?.available) && (
+            <IconButton
+              label={t("agents.files.workspace")}
+              aria-pressed={filesOpen}
+              onClick={openFiles}
+              className={`size-8 rounded-lg ${filesOpen ? "bg-fill text-ink" : ""}`}
+              data-chat-files=""
+            >
+              <FolderTree size={16} aria-hidden />
+            </IconButton>
+          )}
+          <IconButton
+            label={t("agents.memory")}
+            aria-pressed={memory}
+            onClick={() => {
+              if (!memory) setTasksPref(() => "closed");
+              setMemory(!memory);
+            }}
+            className={`size-8 rounded-lg ${memory ? "bg-fill text-ink" : ""}`}
+            data-chat-memory=""
+          >
+            <Brain size={16} aria-hidden />
+          </IconButton>
           <ChatMoreMenu
             spaceId={spaceId}
             chat={chat}
             mayEdit={mayEdit}
             spaceName={spaceName}
             projectName={project?.name}
-            onOpenFiles={!chat?.readOnly && (chat || tree.data?.available) ? openFiles : undefined}
-            filesOpen={filesOpen}
-            onOpenMemory={() => {
-              if (!memory) setTasksPref(() => "closed");
-              setMemory(!memory);
-            }}
-            memoryOpen={memory}
             onArchive={
               chat && mayEdit && !chat.archived
                 ? async () => {

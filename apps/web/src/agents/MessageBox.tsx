@@ -32,7 +32,7 @@ export function MessageBox({
 }: {
   box: RefObject<HTMLTextAreaElement | null>;
   body: string;
-  mentions: Pick<ReturnType<typeof useMentions>, "draft" | "list" | "field" | "onKeyDown">;
+  mentions: Pick<ReturnType<typeof useMentions>, "draft" | "list" | "field" | "onKeyDown"> & { undo?: () => boolean };
   files: Files;
   placeholder: string;
   maxLength?: number;
@@ -68,9 +68,14 @@ export function MessageBox({
   useEffect(() => {
     if (!shown || !files.canUndo) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "z") return;
       const active = document.activeElement;
       if (active === box.current) {
+        if (mentions.undo?.()) {
+          e.preventDefault();
+          return;
+        }
         if (textEditedSinceRemove.current && body.length > 0) return;
       } else if (active instanceof HTMLElement && (active.isContentEditable || active.tagName === "INPUT" || active.tagName === "TEXTAREA")) {
         return;
@@ -79,7 +84,7 @@ export function MessageBox({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [shown, files, box, body]);
+  }, [shown, files, box, body, mentions]);
 
   return (
     <div {...data}>

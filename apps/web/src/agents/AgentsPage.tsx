@@ -105,10 +105,8 @@ const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || 
 
 const RAIL = "relative flex h-full shrink-0 flex-col border-r border-line bg-card max-md:hidden";
 const RAIL_BOUNDS = { defaultWidth: 264, min: 200, max: 340 } as const;
-/** Always as tall, whatever is loaded. */
-const HEADER = "flex h-14 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-6";
-/** Chat keeps a shorter project bar so the conversation gets the rest of the pane. */
-const HEADER_CHAT = "flex h-10 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-4";
+/** Same height on every project view, matching the conversation bar. */
+const HEADER = "flex h-10 shrink-0 items-center gap-2 border-b border-line bg-card px-3 @3xl:px-4";
 
 /** The views, under the header where it has no room for them. */
 const TABS = "flex h-13 shrink-0 items-center border-b border-line bg-card px-3 @3xl:px-6 @2xl:hidden";
@@ -248,7 +246,7 @@ export function AgentsPage() {
         <div className="flex h-full flex-col text-ink" data-agents-page>
           <header className={HEADER}>
             <MenuButton />
-            <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>
+            <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight">{title}</h1>
           </header>
           <Empty
             icon={CircleAlert}
@@ -637,16 +635,23 @@ export function AgentsPage() {
   const boardLabel = (
     <span className="inline-flex items-center gap-1.5 tabular-nums" data-board-tab-counts>
       <span>{t("agents.board")}</span>
-      {boardCounts.inProgress > 0 && <span data-board-in-progress={boardCounts.inProgress}>{boardCounts.inProgress}</span>}
-      {boardCounts.blocked > 0 && (
-        <>
-          <span className="text-dim" aria-hidden>|</span>
-          <span className="inline-flex items-center gap-0.5 text-bad" data-board-blocked={boardCounts.blocked}>
-            <TriangleAlert size={13} className="shrink-0" aria-hidden />
-            <span>{boardCounts.blocked}</span>
-          </span>
-        </>
-      )}
+      <span className="inline-block w-6 shrink-0 text-right" data-board-in-progress={boardCounts.inProgress}>
+        {boardCounts.inProgress > 0 ? boardCounts.inProgress : ""}
+      </span>
+      <span
+        className={`inline-flex w-10 shrink-0 items-center justify-end gap-0.5 ${boardCounts.blocked > 0 ? "text-bad" : "invisible"}`}
+        data-board-blocked={boardCounts.blocked}
+        aria-hidden={boardCounts.blocked > 0 ? undefined : true}
+      >
+        <TriangleAlert size={13} className="shrink-0" aria-hidden />
+        <span>{boardCounts.blocked}</span>
+      </span>
+    </span>
+  );
+  const closedLabel = (
+    <span className="inline-flex items-center gap-1.5 tabular-nums">
+      <span>{t("agents.group.closed")}</span>
+      <span className="inline-block w-8 shrink-0 text-right">{closed.length > 0 ? closed.length : ""}</span>
     </span>
   );
   const viewSegments = (className?: string) => (
@@ -656,7 +661,7 @@ export function AgentsPage() {
       options={[
         { value: CHAT, label: t("agents.chat"), data: CHAT },
         { value: BOARD, label: boardLabel, data: BOARD },
-        { value: CLOSED, label: closed.length ? `${t("agents.group.closed")} ${closed.length}` : t("agents.group.closed"), data: CLOSED },
+        { value: CLOSED, label: closedLabel, data: CLOSED },
         { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
       ]}
       value={view}
@@ -824,7 +829,7 @@ function PageSkeleton({
       <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
         <header className={HEADER}>
           <MenuButton className={railCollapsed ? "" : "md:hidden"} />
-          <h1 className="min-w-0 truncate text-xl font-semibold tracking-tight">{title}</h1>
+          <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight">{title}</h1>
         </header>
         {tabs && (
           <div className={TABS}>
@@ -1166,7 +1171,7 @@ function AgentsDetailChrome({
   return (
     <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail data-mobile-header-compact={compact ? "true" : undefined}>
       {/* Fixed top bar — collapses to a single compact row on mobile when scrolling down */}
-      <header className={`${view === CHAT ? HEADER_CHAT : HEADER} ${compact ? "max-md:h-11 max-md:px-3" : ""}`}>
+      <header className={`${HEADER} ${compact ? "max-md:h-11 max-md:px-3" : ""}`}>
         <MenuButton className={railCollapsed ? "" : "md:hidden"} />
         {railCollapsed && (
           <IconButton
@@ -1178,6 +1183,7 @@ function AgentsDetailChrome({
             <PanelLeftOpen size={16} />
           </IconButton>
         )}
+        {!inside && view !== QUOTA && <div className="hidden min-w-0 shrink-0 @2xl:block">{viewSegments()}</div>}
         {inside ? (
           <button
             type="button"
@@ -1190,7 +1196,7 @@ function AgentsDetailChrome({
           </button>
         ) : (
           <div className={`flex min-w-0 items-center gap-1.5 ${compact ? "max-md:hidden" : ""}`}>
-            <h1 className={`min-w-0 truncate font-semibold tracking-tight ${view === CHAT ? "text-sm" : "text-xl"}`}>{place}</h1>
+            <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight">{place}</h1>
             {project && (
               <IconButton label={t("agents.project.settings")} onClick={() => onEditProject(project)} className="size-8" data-edit-project={project.name}>
                 <Settings2 size={16} />
@@ -1211,7 +1217,6 @@ function AgentsDetailChrome({
           </button>
         )}
         <span className={`flex-1 ${compact ? "max-md:hidden" : ""}`} />
-        {!inside && view !== QUOTA && <div className="hidden @2xl:block">{viewSegments()}</div>}
         <span className={compact ? "max-md:hidden" : ""}>
           <SyncStatus />
         </span>

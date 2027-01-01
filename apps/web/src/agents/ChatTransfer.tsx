@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { Archive, Brain, Check, CircleAlert, Download, ExternalLink, FileArchive, FolderTree, Loader2, MoreHorizontal, Upload, X } from "lucide-react";
+import { Archive, Check, CircleAlert, Download, ExternalLink, FileArchive, Loader2, MoreHorizontal, Upload, X } from "lucide-react";
 import {
   buildExternalChatPrompt,
   t,
@@ -140,7 +140,7 @@ export async function downloadChatExport(spaceId: string, chatId: string, fallba
   return { kind: "ok", message: t("agents.chat.export.done", { files: filesCount }) };
 }
 
-/** Compact overflow menu in the conversation header: the conversation's less-used tools, out of the header row. */
+/** Compact overflow menu in the conversation header: export, import, copy and archive stay here. */
 export function ChatMoreMenu({
   spaceId,
   chat,
@@ -148,10 +148,6 @@ export function ChatMoreMenu({
   onArchive,
   onOpenImport,
   onExportFeedback,
-  onOpenFiles,
-  filesOpen,
-  onOpenMemory,
-  memoryOpen,
   spaceName,
   projectName,
 }: {
@@ -161,12 +157,6 @@ export function ChatMoreMenu({
   onArchive?: () => void;
   onOpenImport: () => void;
   onExportFeedback: (fb: ChatExportFeedback) => void;
-  /** Opens the workspace files panel (a toggle: shows as on while it is open). */
-  onOpenFiles?: () => void;
-  filesOpen?: boolean;
-  /** Opens the memory panel (a toggle: shows as on while it is open). */
-  onOpenMemory?: () => void;
-  memoryOpen?: boolean;
   spaceName?: string | null;
   projectName?: string | null;
 }) {
@@ -259,38 +249,6 @@ export function ChatMoreMenu({
               >
                 {copied ? <Check size={15} className="shrink-0 text-good" aria-hidden /> : <ExternalLink size={15} className="shrink-0 text-dim" aria-hidden />}
                 <span className="min-w-0 flex-1 truncate">{copied ? t("common.copied") : t("agents.chat.copyExternal")}</span>
-              </button>
-            )}
-            {chat && onOpenFiles && (
-              <button
-                type="button"
-                role="menuitem"
-                aria-pressed={filesOpen}
-                onClick={() => {
-                  setOpen(false);
-                  onOpenFiles();
-                }}
-                className={`flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent ${filesOpen ? "font-medium text-ink" : "text-ink"}`}
-                data-chat-files-menu=""
-              >
-                <FolderTree size={15} className={`shrink-0 ${filesOpen ? "text-accent" : "text-dim"}`} aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{t("agents.files.workspace")}</span>
-              </button>
-            )}
-            {onOpenMemory && (
-              <button
-                type="button"
-                role="menuitem"
-                aria-pressed={memoryOpen}
-                onClick={() => {
-                  setOpen(false);
-                  onOpenMemory();
-                }}
-                className={`flex h-9 w-full items-center gap-2 rounded-lg px-2.5 text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent ${memoryOpen ? "font-medium text-ink" : "text-ink"}`}
-                data-chat-memory-menu=""
-              >
-                <Brain size={15} className={`shrink-0 ${memoryOpen ? "text-accent" : "text-dim"}`} aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{t("agents.memory")}</span>
               </button>
             )}
             {chat && mayEdit && !chat.archived && onArchive && (

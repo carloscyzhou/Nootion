@@ -41,6 +41,20 @@ export function mentionDraft(body: string, agents: readonly { name: string }[] =
     return raw;
   }
 
+  /**
+   * Maps a stored-body caret back to the shorter text shown in the field.
+   * @param bodyAt Caret offset in the stored body.
+   */
+  function displayAt(bodyAt: number) {
+    let exact = -1;
+    for (let i = 0; i <= value.length; i++) {
+      const raw = offset(i);
+      if (raw === bodyAt) exact = i;
+      else if (exact < 0 && raw > bodyAt) return i;
+    }
+    return exact >= 0 ? exact : value.length;
+  }
+
   // Anchor the edit at the browser's caret so deleting either identical label preserves the right ID.
   function edit(next: string, caret: number) {
     if (next === value) return { text: body, at: offset(caret) };
@@ -61,5 +75,5 @@ export function mentionDraft(body: string, agents: readonly { name: string }[] =
     }
     return { text, at };
   }
-  return { value, ranges, offset, edit };
+  return { value, ranges, offset, displayAt, edit };
 }

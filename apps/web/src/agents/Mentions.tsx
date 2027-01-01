@@ -1,5 +1,6 @@
+import { createDraftHistory, pushDraftHistory, redoDraftHistory, undoDraftHistory, type DraftHistory } from "./draftHistory";
 import { mentionDraft } from "./mentionDraft";
-import { useCallback, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { ArrowLeft, Check, CheckSquare, ChevronRight, FileText, History, ListChecks, MessageSquareText, RotateCw, type LucideIcon } from "lucide-react";
 import {
   CHAT_MENTION_DEFAULT_TURNS,
@@ -199,9 +200,15 @@ export function useMentions({
   field: { onChange: (e: { target: HTMLTextAreaElement }) => void; onSelect: (e: { currentTarget: HTMLTextAreaElement }) => void };
   onKeyDown: (e: KeyboardEvent) => boolean;
   open: () => void;
+  /** Restores the previous draft after typing or an @ insertion. */
+  undo: () => boolean;
+  /** Reapplies a draft that undo took back. */
+  redo: () => boolean;
 } {
   const draft = useMemo(() => mentionDraft(body, agents), [body, agents]);
   const [caret, setCaret] = useState(0);
+  const historyRef = useRef<DraftHistory>(createDraftHistory(body));
+  const applyingHistory = useRef(false);
   const [active, setActive] = useState(0);
   const [dismissed, setDismissed] = useState(false);
   const [pickingChat, setPickingChat] = useState<AgentChatInfo | null>(null);
@@ -297,18 +304,49 @@ export function useMentions({
     [spaceId],
   );
 
-  const put = (text: string, at: number) => {
+  /** Writes a draft and records it so Ctrl+Z can restore the previous text. */
+  const writeBody = (text: string, at: number) => {
+    historyRef.current = pushDraftHistory(historyRef.current, text, at);
+    if (text !== body) applyingHistory.current = true;
     setBody(text);
     setCaret(at);
+  };
+  useEffect(() => {
+    if (applyingHistory.current) {
+      applyingHistory.current = false;
+      return;
+    }
+    if (historyRef.current.stack[historyRef.current.index]?.body !== body) {
+      historyRef.current = createDraftHistory(body, caret);
+    }
+  }, [body, caret]);
+  /** Moves the field caret to a stored-body offset after undo, redo or insert. */
+  const placeCaret = (text: string, at: number) => {
+    requestAnimationFrame(() => {
+      box.current?.focus();
+      const pos = mentionDraft(text, agents).displayAt(at);
+      box.current?.setSelectionRange(pos, pos);
+    });
+  };
+  const restoreSnap = (dir: "undo" | "redo") => {
+    const next = dir === "undo" ? undoDraftHistory(historyRef.current) : redoDraftHistory(historyRef.current);
+    if (!next) return false;
+    historyRef.current = next.history;
+    applyingHistory.current = true;
+    setBody(next.snap.body);
+    setCaret(next.snap.caret);
+    setDismissed(true);
+    setPickingChat(null);
+    placeCaret(next.snap.body, next.snap.caret);
+    return true;
+  };
+  const put = (text: string, at: number) => {
+    writeBody(text, at);
     setDismissed(false);
     setPickingChat(null);
     setPickingStep("scope");
     setSelectedMsgIds([]);
-    requestAnimationFrame(() => {
-      box.current?.focus();
-      const pos = mentionDraft(text.slice(0, at)).value.length;
-      box.current?.setSelectionRange(pos, pos);
-    });
+    placeCaret(text, at);
   };
   const insertChatWithScope = (chat: AgentChatInfo, scope?: ChatMentionScope) => {
     const inserted = formatChatMention(chat, scope);
@@ -324,7 +362,7 @@ export function useMentions({
     if (choice.kind === "command") {
       const start = caret - (query?.length ?? 0) - 1;
       const next = `${body.slice(0, start)}${body.slice(caret)}`.trimStart();
-      setBody(next);
+      writeBody(next, Math.min(start, next.length));
       setCaret(Math.min(start, next.length));
       setDismissed(true);
       choice.command.run();
@@ -642,14 +680,24 @@ export function useMentions({
     field: {
       onChange: (e) => {
         const { text, at } = draft.edit(e.target.value, e.target.selectionStart);
-        setBody(text);
-        setCaret(at);
+        writeBody(text, at);
         setDismissed(false);
         setPickingChat(null);
       },
       onSelect: (e) => setCaret(draft.offset(e.currentTarget.selectionStart)),
     },
     onKeyDown: (e) => {
+      const key = e.key.toLowerCase();
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && key === "z") {
+        if (!restoreSnap(e.shiftKey ? "redo" : "undo")) return false;
+        e.preventDefault();
+        return true;
+      }
+      if (e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && key === "y") {
+        if (!restoreSnap("redo")) return false;
+        e.preventDefault();
+        return true;
+      }
       if (pickingChat) {
         if (e.key === "Escape") {
           if (pickingStep === "messages") {
@@ -695,5 +743,7 @@ export function useMentions({
       const at = /[\w.-]$/.test(before) ? " @" : "@";
       put(before + at + body.slice(caret), caret + at.length);
     },
+    undo: () => restoreSnap("undo"),
+    redo: () => restoreSnap("redo"),
   };
 }
