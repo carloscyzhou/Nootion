@@ -17,7 +17,7 @@ const listenKey = (key: string, l: () => void) => {
   };
 };
 
-// Persist text and failed chat sends only. Never replay requests on reload.
+// Persist text, uploaded draft files, and failed chat sends. Never replay requests on reload.
 let draftPrefix = "";
 export function claimDrafts(userId: string) {
   const prefix = `nootion:draft:${userId}:`;
@@ -26,6 +26,7 @@ export function claimDrafts(userId: string) {
 }
 
 const isOutbox = (key: string) => key.startsWith("chat:") && key.endsWith(":sending");
+const isDraftFiles = (key: string) => key.endsWith(":files");
 
 function isFailedSend(item: unknown) {
   if (!item || typeof item !== "object") return false;
@@ -35,11 +36,55 @@ function isFailedSend(item: unknown) {
     Array.isArray(m.files) && m.files.every((file) => typeof file?.id === "string");
 }
 
+/** Uploaded file metadata that can be sent again after a reload. */
+type SavedAgentFile = { id: string; name: string; mimeType: string; size: number; url: string; thumbnailUrl?: string };
+
+/**
+ * Reads an uploaded file record from storage or from a chosen draft item.
+ * @param value Candidate file object.
+ */
+function asAgentFile(value: unknown): SavedAgentFile | null {
+  if (!value || typeof value !== "object") return null;
+  const file = value as Record<string, unknown>;
+  if (typeof file.id !== "string" || typeof file.name !== "string" || typeof file.mimeType !== "string" || typeof file.size !== "number" || typeof file.url !== "string") return null;
+  return {
+    id: file.id,
+    name: file.name,
+    mimeType: file.mimeType,
+    size: file.size,
+    url: file.url,
+    ...(typeof file.thumbnailUrl === "string" ? { thumbnailUrl: file.thumbnailUrl } : {}),
+  };
+}
+
+/**
+ * Rebuilds a composer attachment from an uploaded file so preview and send still work.
+ * @param file Uploaded file kept with the draft.
+ */
+function chosenDraftFile(file: SavedAgentFile) {
+  return { key: file.id, name: file.name, mimeType: file.mimeType, size: file.size, url: file.url, file, error: null };
+}
+
+/**
+ * Keeps only uploaded draft files. shortcut: a file still uploading has no id yet and is dropped on reload.
+ * @param value In-memory chosen files, or a previously saved list.
+ */
+function savedDraftFiles(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((item) => {
+    const file = item && typeof item === "object" ? asAgentFile((item as { file?: unknown }).file ?? item) : null;
+    return file ? [chosenDraftFile(file)] : [];
+  });
+}
+
 function saveDraft(key: string, value: unknown) {
   if (!draftPrefix) return;
   if (isOutbox(key)) {
     const failed = Array.isArray(value) ? value.filter(isFailedSend) : [];
     value = failed.length ? JSON.stringify(failed) : "";
+  } else if (isDraftFiles(key)) {
+    const files = savedDraftFiles(value);
+    value = files.length ? JSON.stringify(files) : "";
   } else if (!key.endsWith(":text")) return;
   try {
     if (typeof value === "string" && value) sessionStorage.setItem(draftPrefix + key, value);
@@ -58,6 +103,18 @@ function read<T>(key: string, initial: T): T {
         const failed = saved.filter(isFailedSend);
         kept.set(key, failed);
         return failed as T;
+      }
+    } catch {
+      return initial;
+    }
+  }
+  if (draftPrefix && isDraftFiles(key) && Array.isArray(initial)) {
+    try {
+      const raw = sessionStorage.getItem(draftPrefix + key);
+      if (raw) {
+        const files = savedDraftFiles(JSON.parse(raw));
+        kept.set(key, files);
+        return files as T;
       }
     } catch {
       return initial;

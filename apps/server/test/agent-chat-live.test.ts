@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import type { ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentRunner, QuotaError, type AgentAnswerer } from "@nootion/agent-runner";
 import {
@@ -44,6 +47,10 @@ afterEach(async () => {
   fs.rmSync(repoDir, { recursive: true, force: true });
 });
 
+/**
+ * Starts a runner and opens one conversation.
+ * @param answerer Simulated CLI answers, or null when the test talks without a runner.
+ */
 async function begin(answerer: AgentAnswerer | null) {
   const { token, agent } = (await admin.post(url("/tokens"), { name: "claude", kind: "claude-code" })).json() as { token: string; agent: AgentInfo };
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -53,7 +60,30 @@ async function begin(answerer: AgentAnswerer | null) {
   const say = async (body: string, more: object = {}) => (await admin.post(url(`/chats/${chat.id}/messages`), { body, ...more })).json().message as AgentMessageInfo;
   const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[]; usageBy: AgentUsage[] };
   const me = async () => ((await admin.get(url(""))).json().agents as AgentInfo[]).find((a) => a.id === agent.id)!;
-  return { token, chat, say, read, me, baseUrl };
+  return { token, agent, chat, say, read, me, baseUrl };
+}
+
+/**
+ * Records live `agents` events the open page uses to refetch chat titles.
+ * @param userId Signed-in person who owns the conversations.
+ */
+function liveTab(userId: string) {
+  const got: { type: string; workspaceId?: string }[] = [];
+  const res = { write: (chunk: string) => void got.push(JSON.parse(chunk.replace(/^data: /, ""))), end() {} } as unknown as ServerResponse;
+  app.liveEvents.connect(userId, res);
+  return got;
+}
+
+/**
+ * Calls one MCP tool and parses the JSON text it returns.
+ * @param client Connected MCP client.
+ * @param name Tool name.
+ * @param args Tool arguments.
+ */
+async function callMcp(client: McpClient, name: string, args: Record<string, unknown> = {}) {
+  const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+  const text = res.content[0]?.text ?? "";
+  return { error: res.isError ?? false, json: () => JSON.parse(text) as Record<string, unknown> };
 }
 const soon = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 8000, interval: 50 });
 const result = (text: string) => ({ text, tokensUsed: 0, costCentsUsed: 0 });
@@ -120,6 +150,61 @@ it("shows a picture on the agent's computer in the answer, and names the convers
   await say("再来一次");
   await soon(async () => expect((await read()).messages.filter((m) => m.fromType === "agent")).toHaveLength(2));
   expect((await read()).chat.title).toBe("Mine");
+});
+
+it("auto-names space and project chats after the first reply, notifies the page, and lets MCP read the title", async () => {
+  const named = "动机图与总览图";
+  const projectId = (await admin.post(url("/projects"), { name: "Paper" })).json().project.id as string;
+  const { agent, chat: spaceChat, baseUrl } = await begin(async ({ prompt }) => result(naming(prompt) ? named : "图好了"));
+  const projectChat = (await admin.post(url("/chats"), { agentId: agent.id, projectId })).json().chat as AgentChatInfo;
+  const notes: string[] = [];
+  const notify = app.liveEvents.notifyAgentsChanged.bind(app.liveEvents);
+  app.liveEvents.notifyAgentsChanged = (workspaceId: string) => {
+    notes.push(workspaceId);
+    notify(workspaceId);
+  };
+  const tab = liveTab(await admin.id());
+  const mcpToken = (await admin.post("/api/tokens", { name: "mcp", workspaceIds: [space], readOnly: false, expiresInDays: null })).json().token as string;
+  const mcp = new McpClient({ name: "chat-title-mcp", version: "1.0.0" });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${mcpToken}` } } }));
+
+  /**
+   * Sends the first message, waits until the reply is done and the generated title is stored, then reads it back.
+   * @param chat Conversation under test.
+   * @param asked First person message.
+   */
+  const namedAfterReply = async (chat: AgentChatInfo, asked: string) => {
+    const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    const notesBefore = notes.length;
+    await admin.post(url(`/chats/${chat.id}/messages`), { body: asked });
+    await soon(async () => {
+      const shown = await read();
+      expect(shown.messages.some((m) => m.fromType === "agent")).toBe(true);
+      expect(shown.chat.waiting).toBe(false);
+      expect(shown.chat.title).toBe(named);
+    });
+    expect(notes.length).toBeGreaterThan(notesBefore);
+    app.liveEvents.flush();
+    expect(tab).toContainEqual({ type: "agents", workspaceId: space });
+    expect((await read()).chat.title).toBe(named);
+    expect(((await admin.get(url("/chats"))).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)?.title).toBe(named);
+    const listed = (await admin.get(url(`/chats/query${chat.projectId ? `?projectId=${chat.projectId}` : ""}`))).json().chats as AgentChatInfo[];
+    expect(listed.find((c) => c.id === chat.id)?.title).toBe(named);
+    expect(((await admin.get(url(`/chats/${chat.id}/messages?ref=summary`))).json() as { chat: AgentChatInfo }).chat.title).toBe(named);
+    const mcpList = callMcp(mcp, "chat_list", chat.projectId ? { project_id: chat.projectId, space_id: space } : { space_id: space });
+    expect((await mcpList).error).toBe(false);
+    expect(((await mcpList).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)?.title).toBe(named);
+    const mcpRead = await callMcp(mcp, "chat_read", { chat_id: chat.id, space_id: space, ref: "summary" });
+    expect(mcpRead.error).toBe(false);
+    expect((mcpRead.json().chat as AgentChatInfo).title).toBe(named);
+  };
+
+  try {
+    await namedAfterReply(spaceChat, "帮我画一张动机图");
+    await namedAfterReply(projectChat, "项目里也画一张动机图");
+  } finally {
+    await mcp.close();
+  }
 });
 
 it("hides queued bodies from agent history even by ID while the person can still see them", async () => {

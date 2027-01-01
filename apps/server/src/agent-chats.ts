@@ -860,7 +860,7 @@ export function createAgentChats(app: FastifyInstance) {
           .where(
             and(
               eq(agentTasks.spaceId, chat.spaceId),
-              eq(agentTasks.projectId, chat.projectId!),
+              chat.projectId ? eq(agentTasks.projectId, chat.projectId) : isNull(agentTasks.projectId),
               eq(agentTaskChats.chatId, chat.id),
               inArray(agentTaskChats.messageId, rowIds),
             ),
@@ -893,7 +893,7 @@ export function createAgentChats(app: FastifyInstance) {
       .select({ id: agentTasks.id })
       .from(agentTasks)
       .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
-      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id)))
+      .where(and(eq(agentTasks.spaceId, chat.spaceId), chat.projectId ? eq(agentTasks.projectId, chat.projectId) : isNull(agentTasks.projectId), eq(agentTaskChats.chatId, chat.id)))
       .orderBy(asc(agentTasks.createdAt))
       .all();
     const seenAll = new Set<string>();

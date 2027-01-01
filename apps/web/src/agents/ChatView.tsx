@@ -253,6 +253,17 @@ export function chatTaskList(
   return out.sort((a, b) => Number(closed(a.status)) - Number(closed(b.status)) || b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/**
+ * Splits this conversation's tasks into unfinished and finished lists.
+ * @param tasks Tasks already scoped to the current chat.
+ */
+export function splitChatTasks(tasks: AgentTaskInfo[]) {
+  const open: AgentTaskInfo[] = [];
+  const done: AgentTaskInfo[] = [];
+  for (const task of tasks) (task.status === "done" || task.status === "cancelled" ? done : open).push(task);
+  return { open, done };
+}
+
 /** Formats a quoted chat message (or selection) with an optional annotation for the composer. */
 export function formatMessageQuote(sender: string, text: string, note?: string): string {
   const clean = text.trim();
@@ -3259,56 +3270,83 @@ export const Said = memo(function Said({
 /** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
 function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode; tasks: AgentTaskInfo[]; onClose: () => void }) {
   const { openTask, allAgents } = useAgentSpace();
+  const { open, done } = splitChatTasks(tasks);
+  const [showDone, setShowDone] = useState(false);
+  /** One conversation task row: title, holder, and progress, fixed height so the overlay can show 3–4 items. */
+  const row = (x: AgentTaskInfo) => {
+    const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
+    return (
+      <li key={x.id} data-chat-task-row={x.id}>
+        <button
+          type="button"
+          onClick={() => openTask(x.id)}
+          className="flex h-16 w-full flex-col justify-center gap-0.5 overflow-hidden px-3.5 text-left outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+        >
+          <div className="flex w-full min-w-0 items-center gap-2">
+            {who && <AgentMark kind={who.kind} size={18} agent={who} />}
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
+              {x.title}
+            </span>
+            <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
+          </div>
+          <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
+            {who && (
+              <span className="max-w-32 shrink-0 truncate font-medium" title={who.name}>
+                {who.name}
+              </span>
+            )}
+            {x.progressNote && (
+              <span className="min-w-0 flex-1 truncate" title={x.progressNote}>
+                {x.progressNote}
+              </span>
+            )}
+            <Ago at={x.updatedAt} className="ml-auto shrink-0" />
+          </div>
+          <TaskProgress task={x} />
+        </button>
+      </li>
+    );
+  };
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={HEAD}>
         <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("agents.chat.tasksPanel")}</h2>
-        <span className="shrink-0 text-xs text-dim tabular-nums">{tasks.length}</span>
+        <span className="shrink-0 text-xs text-dim tabular-nums">{open.length}</span>
         <IconButton label={t("agents.chat.tasksCollapse")} onClick={onClose} className="size-8 rounded-lg" data-chat-tasks-close="">
           <PanelRightClose size={16} />
         </IconButton>
       </div>
-      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
         {tasks.length === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-dim">{t("agents.chat.tasksEmpty")}</p>
         ) : (
-          <ul className="divide-y divide-line" data-chat-tasks-list="">
-            {tasks.map((x) => {
-              const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
-              return (
-                <li key={x.id} data-chat-task-row={x.id}>
-                  <button
-                    type="button"
-                    onClick={() => openTask(x.id)}
-                    className="flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-                  >
-                    <div className="flex w-full min-w-0 items-center gap-2">
-                      {who && <AgentMark kind={who.kind} size={18} agent={who} />}
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
-                        {x.title}
-                      </span>
-                      <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
-                    </div>
-                    <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
-                      {who && (
-                        <span className="max-w-32 shrink-0 truncate font-medium" title={who.name}>
-                          {who.name}
-                        </span>
-                      )}
-                      {x.progressNote && (
-                        <span className="min-w-0 flex-1 truncate" title={x.progressNote}>
-                          {x.progressNote}
-                        </span>
-                      )}
-                      <Ago at={x.updatedAt} className="ml-auto shrink-0" />
-                    </div>
-                    <TaskProgress task={x} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            {open.length > 0 && (
+              <ul className="ag-scroll max-h-64 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-line bg-card" data-chat-tasks-list="" data-chat-tasks-open={open.length}>
+                {open.map(row)}
+              </ul>
+            )}
+            {done.length > 0 && (
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-done={done.length}>
+                <button
+                  type="button"
+                  aria-expanded={showDone}
+                  onClick={() => setShowDone(!showDone)}
+                  className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs font-medium outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="min-w-0 flex-1 truncate text-left">{t("agents.status.done")}</span>
+                  <span className="shrink-0 text-dim tabular-nums">{done.length}</span>
+                  <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${showDone ? "rotate-90" : ""}`} aria-hidden />
+                </button>
+                {showDone && (
+                  <ul className="ag-scroll max-h-48 min-h-0 overflow-y-auto overscroll-contain border-t border-line" data-chat-tasks-done-list="">
+                    {done.map(row)}
+                  </ul>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
       {outputs}
