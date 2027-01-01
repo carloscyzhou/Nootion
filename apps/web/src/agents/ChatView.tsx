@@ -86,7 +86,7 @@ import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, QuotaRing, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
@@ -1658,7 +1658,7 @@ function Conversation({
       setLoadingOlder(false);
     }
   }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
-  const outputs = useMemo(() => chatOutputs(rawServerMessages, convTasks), [rawServerMessages, convTasks]);
+  const outputs = useMemo(() => chatOutputs(rawServerMessages, convTasks, chat?.id), [rawServerMessages, convTasks, chat?.id]);
   const outputPanel = chat && <ChatOutputs key={chat.id} chatId={chat.id} items={outputs} more={hasMoreOlder} loading={loadingOlder} failed={olderFailed} load={loadOlder} />;
 
   useEffect(() => {
@@ -1724,8 +1724,13 @@ function Conversation({
 
   const referenceMessageToChat = (messageId: string, targetChatId: string) => {
     if (!activeChat || !projectId) return;
+    const at = messages.findIndex((item) => item.id === messageId);
+    const from = Math.max(0, at < 0 ? 0 : at - 5);
+    const ids = (at < 0 ? messages : messages.slice(from, at + 1))
+      .filter((item) => !isReceipt(item) && item.kind !== "status_update")
+      .map((item) => item.id);
     const targetDraft = targetChatId === NEW ? `chat:${projectId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
-    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, messageId));
+    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, ids.length ? ids : [messageId]));
     onOpen(targetChatId);
   };
 
@@ -1901,8 +1906,8 @@ function Conversation({
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
-          {chat && !memory && !showTasksDesktop && (
-            <div className="absolute top-3 right-4 z-20 flex max-h-[calc(100%-1.5rem)] w-72 flex-col gap-2 @max-5xl:hidden">
+          {chat && !memory && !showTasksDesktop && (outputPanel || convTasks.some((task) => !["done", "cancelled"].includes(task.status))) && (
+            <div className="flex shrink-0 flex-col gap-2 border-b border-line px-3 py-2 @max-5xl:hidden">
               <ChatTasksOverlay tasks={convTasks} />
               {outputPanel}
             </div>
@@ -2877,45 +2882,25 @@ function ReferenceToChatButton({
         </button>
       )}
       {open && (
-        <Popover anchor={btn.current} onClose={() => setOpen(false)} width={264}>
+        <Popover anchor={btn.current} onClose={() => setOpen(false)} width={280}>
           <div className="flex flex-col" data-chat-ref-targets="">
-            <div className="flex h-8 shrink-0 items-center border-b border-line px-2.5 text-xs font-medium text-dim">
-              {t("agents.chat.ref.pickTargetChat")}
-            </div>
-            <div className="ag-scroll max-h-56 space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setOpen(false);
-                  onPick(messageId, NEW);
-                }}
-                className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-                data-chat-ref-target={NEW}
-              >
-                <Plus size={14} className="shrink-0 text-dim" aria-hidden />
-                <span className="min-w-0 flex-1 truncate font-medium">{t("agents.chat.new")}</span>
-              </button>
-              {targets.map((target) => {
-                const title = target.title || t("agents.chat.new");
-                return (
-                  <button
-                    key={target.id}
-                    type="button"
-                    onClick={() => {
-                      setOpen(false);
-                      onPick(messageId, target.id);
-                    }}
-                    className="flex h-8 w-full items-center gap-2 rounded-lg px-2 text-left text-xs text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-                    data-chat-ref-target={target.id}
-                  >
-                    <MessageSquareText size={14} className="shrink-0 text-dim" aria-hidden />
-                    <span className="min-w-0 flex-1 truncate" title={title}>
-                      {title}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
+            <PickerList
+              label={t("agents.chat.ref.pickTargetChat")}
+              search
+              chosen={[]}
+              options={[
+                { value: NEW, label: t("agents.chat.ref.fork"), icon: <Plus size={14} className="shrink-0 text-dim" aria-hidden /> },
+                ...targets.map((target) => ({
+                  value: target.id,
+                  label: target.title || t("agents.chat.new"),
+                  icon: <MessageSquareText size={14} className="shrink-0 text-dim" aria-hidden />,
+                })),
+              ]}
+              onPick={(value) => {
+                setOpen(false);
+                onPick(messageId, value);
+              }}
+            />
           </div>
         </Popover>
       )}

@@ -129,6 +129,10 @@ export const users = sqliteTable(
     totpLastStep: integer("totp_last_step"),
     // SHA-256 of the unused recovery codes.
     recoveryCodes: text("recovery_codes", { mode: "json" }).$type<string[]>().notNull().default([]),
+    /** This person's own standing rules for their agents, in Markdown. */
+    agentRules: text("agent_rules").notNull().default(""),
+    agentRulesVersion: integer("agent_rules_version").notNull().default(1),
+    agentRulesUpdatedAt: integer("agent_rules_updated_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
   (t) => [uniqueIndex("users_email_unique").on(t.email)],

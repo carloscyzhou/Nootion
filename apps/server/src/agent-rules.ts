@@ -17,7 +17,7 @@ import {
   type AgentRulesSnapshot,
   type AgentRulesUpdateInput,
 } from "@nootion/shared";
-import { agentChats, agentEvents, agentMessages, agentProjects, agentRuleVersions, agentTasks, spaceAgentSettings, users } from "./db/schema.js";
+import { agentChats, agentEvents, agentMessages, agentProjects, agentRuleVersions, agentTasks, spaceAgentSettings, users, workspaces } from "./db/schema.js";
 import type { AgentCaller } from "./agents.js";
 import { currentTokenScope } from "./api-tokens.js";
 import { audit } from "./audit.js";
@@ -25,7 +25,8 @@ import { HttpError } from "./http.js";
 import { getWorkspaceRole } from "./permissions.js";
 
 const rulesHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 12);
-const scopeKeyOf = (scope: AgentRuleScope, projectId: string | null) => (scope === "global" ? "global" : `project:${projectId}`);
+const scopeKeyOf = (scope: AgentRuleScope, projectId: string | null, userId?: string) =>
+  scope === "global" ? `user:${userId ?? "unknown"}` : `project:${projectId}`;
 
 type RuleAuthOperation =
   | { kind: "update"; mode: AgentRuleEditMode; content: string; match?: string }
@@ -959,6 +960,30 @@ export function createAgentRules(app: FastifyInstance) {
     return row;
   }
 
+  /** Personal workspace used as the stable home of this person's global-rule history. */
+  function historySpaceId(userId: string, fallback: string) {
+    return db.select({ id: workspaces.id }).from(workspaces)
+      .where(and(eq(workspaces.createdBy, userId), eq(workspaces.kind, "personal")))
+      .get()?.id ?? fallback;
+  }
+
+  /** This person's global rules. Copies a space's old rules once when the person has none yet. */
+  function ensureUserRules(userId: string, spaceId: string, now = new Date()) {
+    const row = db.select().from(users).where(eq(users.id, userId)).get();
+    if (!row) throw new HttpError(404, "user_not_found", "User not found.");
+    if (row.agentRules) return row;
+    const owned = db.select({ createdBy: workspaces.createdBy }).from(workspaces).where(eq(workspaces.id, spaceId)).get();
+    if (owned?.createdBy !== userId) return row;
+    const space = ensureSpaceSettings(spaceId, now);
+    if (!space.rules) return row;
+    db.update(users).set({
+      agentRules: space.rules,
+      agentRulesVersion: space.rulesVersion,
+      agentRulesUpdatedAt: now,
+    }).where(eq(users.id, userId)).run();
+    return { ...row, agentRules: space.rules, agentRulesVersion: space.rulesVersion, agentRulesUpdatedAt: now };
+  }
+
   function loadProject(spaceId: string, projectId: string) {
     const proj = db.select().from(agentProjects).where(and(eq(agentProjects.id, projectId), eq(agentProjects.spaceId, spaceId))).get();
     if (!proj) throw new HttpError(404, "project_not_found", `Project "${projectId}" was not found in this space.`);
@@ -1137,7 +1162,7 @@ export function createAgentRules(app: FastifyInstance) {
       );
     }
 
-    const key = scopeKeyOf(scope, project?.id ?? null);
+    const key = scopeKeyOf(scope, project?.id ?? null, caller.userId);
     let sourceKind: "chat" | "task";
     let sourceId: string;
     let sourceMessageId: string | null = null;
@@ -1229,7 +1254,7 @@ export function createAgentRules(app: FastifyInstance) {
     }
 
     verifyAuthorizationBinding(spaceId, authText, { scope, project, sourceKind, sourceProjectId, operation });
-    assertSourceNotConsumed(spaceId, key, sourceKind, sourceId, sourceMessageId);
+    assertSourceNotConsumed(scope === "global" ? historySpaceId(caller.userId, spaceId) : spaceId, key, sourceKind, sourceId, sourceMessageId);
 
     return { sourceKind, sourceId, sourceMessageId };
   }
@@ -1245,12 +1270,12 @@ export function createAgentRules(app: FastifyInstance) {
   function read(caller: AgentCaller, spaceId: string, query: AgentRulesReadQuery, onOthersTask = false): AgentRulesSnapshot {
     const project = query.scope === "project" ? loadProject(spaceId, query.projectId!) : null;
     const perm = canEditScope(caller, spaceId, query.scope, project, onOthersTask);
-    const key = scopeKeyOf(query.scope, project?.id ?? null);
+    const key = scopeKeyOf(query.scope, project?.id ?? null, caller.userId);
     const history = query.includeHistory
       ? db
           .select()
           .from(agentRuleVersions)
-          .where(and(eq(agentRuleVersions.spaceId, spaceId), eq(agentRuleVersions.scopeKey, key)))
+          .where(query.scope === "global" ? eq(agentRuleVersions.scopeKey, key) : and(eq(agentRuleVersions.spaceId, spaceId), eq(agentRuleVersions.scopeKey, key)))
           .orderBy(desc(agentRuleVersions.version))
           .limit(query.historyLimit)
           .all()
@@ -1258,17 +1283,17 @@ export function createAgentRules(app: FastifyInstance) {
       : undefined;
 
     if (query.scope === "global") {
-      const row = ensureSpaceSettings(spaceId);
+      const row = ensureUserRules(caller.userId, spaceId);
       return {
         spaceId,
         scope: "global",
         projectId: null,
         projectName: null,
-        rules: row.rules,
-        version: row.rulesVersion,
-        hash: rulesHash(row.rules),
+        rules: row.agentRules,
+        version: row.agentRulesVersion,
+        hash: rulesHash(row.agentRules),
         canEdit: perm.allowed,
-        updatedAt: row.updatedAt.toISOString(),
+        updatedAt: (row.agentRulesUpdatedAt ?? new Date()).toISOString(),
         ...(history ? { history } : {}),
       };
     }
@@ -1288,13 +1313,12 @@ export function createAgentRules(app: FastifyInstance) {
   }
 
   function listHistory(caller: AgentCaller, spaceId: string, query: AgentRulesHistoryQuery): { versions: AgentRuleVersionInfo[]; total: number } {
-    void caller;
     const project = query.scope === "project" ? loadProject(spaceId, query.projectId!) : null;
-    const key = scopeKeyOf(query.scope, project?.id ?? null);
+    const key = scopeKeyOf(query.scope, project?.id ?? null, caller.userId);
     const all = db
       .select()
       .from(agentRuleVersions)
-      .where(and(eq(agentRuleVersions.spaceId, spaceId), eq(agentRuleVersions.scopeKey, key)))
+      .where(query.scope === "global" ? eq(agentRuleVersions.scopeKey, key) : and(eq(agentRuleVersions.spaceId, spaceId), eq(agentRuleVersions.scopeKey, key)))
       .orderBy(desc(agentRuleVersions.version))
       .all();
     return {
@@ -1343,21 +1367,22 @@ export function createAgentRules(app: FastifyInstance) {
   }): { snapshot: AgentRulesSnapshot; change: AgentRuleVersionInfo } {
     const { caller, spaceId, scope, project, expectedVersion, computeNext, mode, reason, sourceKind, sourceId, sourceMessageId, restoredFromVersion, req, now } = params;
     const actor = actorMeta(caller);
-    const key = scopeKeyOf(scope, project?.id ?? null);
+    const key = scopeKeyOf(scope, project?.id ?? null, caller.userId);
+    const versionSpaceId = scope === "global" ? historySpaceId(caller.userId, spaceId) : spaceId;
 
     const committed = db.transaction(() => {
-      assertSourceNotConsumed(spaceId, key, sourceKind, sourceId, sourceMessageId);
+      assertSourceNotConsumed(versionSpaceId, key, sourceKind, sourceId, sourceMessageId);
       if (scope === "global") {
-        const current = ensureSpaceSettings(spaceId, now);
-        if (expectedVersion !== undefined && current.rulesVersion !== expectedVersion) {
-          throw new HttpError(409, "version_conflict", `Global rules version conflict: expected ${expectedVersion}, current is ${current.rulesVersion}. Re-read before editing.`);
+        const current = ensureUserRules(caller.userId, spaceId, now);
+        if (expectedVersion !== undefined && current.agentRulesVersion !== expectedVersion) {
+          throw new HttpError(409, "version_conflict", `Global rules version conflict: expected ${expectedVersion}, current is ${current.agentRulesVersion}. Re-read before editing.`);
         }
-        const nextContent = computeNext(current.rules);
-        const nextVersion = current.rulesVersion + 1;
+        const nextContent = computeNext(current.agentRules);
+        const nextVersion = current.agentRulesVersion + 1;
         const updated = db
-          .update(spaceAgentSettings)
-          .set({ rules: nextContent, rulesVersion: nextVersion, updatedAt: now })
-          .where(and(eq(spaceAgentSettings.spaceId, spaceId), eq(spaceAgentSettings.rulesVersion, current.rulesVersion)))
+          .update(users)
+          .set({ agentRules: nextContent, agentRulesVersion: nextVersion, agentRulesUpdatedAt: now })
+          .where(and(eq(users.id, caller.userId), eq(users.agentRulesVersion, current.agentRulesVersion)))
           .returning()
           .get();
         if (!updated) throw new HttpError(409, "version_conflict", "Global rules were updated concurrently; re-read and retry.");
@@ -1366,13 +1391,13 @@ export function createAgentRules(app: FastifyInstance) {
           .insert(agentRuleVersions)
           .values({
             id: randomUUID(),
-            spaceId,
+            spaceId: versionSpaceId,
             scope: "global",
             scopeKey: key,
             projectId: null,
             version: nextVersion,
-            previousVersion: current.rulesVersion,
-            previousContent: current.rules,
+            previousVersion: current.agentRulesVersion,
+            previousContent: current.agentRules,
             content: nextContent,
             mode,
             ...actor,
@@ -1385,7 +1410,7 @@ export function createAgentRules(app: FastifyInstance) {
           })
           .returning()
           .get();
-        return { rules: updated.rules, version: updated.rulesVersion, updatedAt: updated.updatedAt, versionRow };
+        return { rules: updated.agentRules, version: updated.agentRulesVersion, updatedAt: updated.agentRulesUpdatedAt ?? now, versionRow };
       }
 
       const current = loadProject(spaceId, project!.id);
@@ -1527,20 +1552,27 @@ export function createAgentRules(app: FastifyInstance) {
       { kind: "restore", targetVersion: input.targetVersion },
       opts,
     );
-    const key = scopeKeyOf(input.scope, project?.id ?? null);
+    const key = scopeKeyOf(input.scope, project?.id ?? null, caller.userId);
+    const versionSpaceId = input.scope === "global" ? historySpaceId(caller.userId, spaceId) : spaceId;
 
     // Resolve targetVersion: either a stored version row, or the baseline previousContent of the first recorded edit.
     const exact = db
       .select()
       .from(agentRuleVersions)
-      .where(and(eq(agentRuleVersions.spaceId, spaceId), eq(agentRuleVersions.scopeKey, key), eq(agentRuleVersions.version, input.targetVersion)))
+      .where(and(
+        input.scope === "global" ? eq(agentRuleVersions.scopeKey, key) : and(eq(agentRuleVersions.spaceId, versionSpaceId), eq(agentRuleVersions.scopeKey, key)),
+        eq(agentRuleVersions.version, input.targetVersion),
+      ))
       .get();
     const baseline = exact
       ? null
       : db
           .select()
           .from(agentRuleVersions)
-          .where(and(eq(agentRuleVersions.spaceId, spaceId), eq(agentRuleVersions.scopeKey, key), eq(agentRuleVersions.previousVersion, input.targetVersion)))
+          .where(and(
+            input.scope === "global" ? eq(agentRuleVersions.scopeKey, key) : and(eq(agentRuleVersions.spaceId, versionSpaceId), eq(agentRuleVersions.scopeKey, key)),
+            eq(agentRuleVersions.previousVersion, input.targetVersion),
+          ))
           .get();
     if (!exact && !baseline) {
       throw new HttpError(404, "rule_version_not_found", `Rules version ${input.targetVersion} was not found.`);
@@ -1579,11 +1611,11 @@ export function createAgentRules(app: FastifyInstance) {
     reason?: string;
     now?: Date;
   }) {
-    const key = scopeKeyOf(params.scope, params.projectId);
+    const key = scopeKeyOf(params.scope, params.projectId, params.actorUserId);
     db.insert(agentRuleVersions)
       .values({
         id: randomUUID(),
-        spaceId: params.spaceId,
+        spaceId: params.scope === "global" ? historySpaceId(params.actorUserId, params.spaceId) : params.spaceId,
         scope: params.scope,
         scopeKey: key,
         projectId: params.projectId,

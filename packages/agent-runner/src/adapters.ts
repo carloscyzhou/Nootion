@@ -616,7 +616,7 @@ export function buildAnswerPrompt(input: CliAnswerInput): string {
     "Someone wrote to you. Answer them, briefly and in their language. Look into the files here, or into Nootion, when that takes it; change nothing. For work to be done, say that it takes a task, which you then pick up by yourself.",
     ...(input.duty ? ["", `Your duty: ${input.duty}`] : []),
     ...(input.doing ? ["", `At the moment you are working on: ${input.doing}`] : []),
-    ...(input.rules ? ["", "## Rules (set by the space's people)", input.rules] : []),
+    ...(input.rules ? ["", "## Rules (this person's global rules, then the project's)", input.rules] : []),
     ...(input.before.length ? ["", "## Said before", ...input.before.map((m) => `- ${m.from}: ${m.body.slice(0, 1000)}`)] : []),
     "",
     `## The message, from ${input.from}`,

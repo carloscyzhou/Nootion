@@ -745,6 +745,26 @@ describe("All 8 CLI specs, preflight checks, failure classification & post-insta
     expect(tools[0]?.error).toContain("missing runtime library libfoo");
   });
 
+  it("does not treat a failed latest-version probe as a broken install", async () => {
+    const fetchFail = vi.fn(async () => {
+      throw new Error("offline");
+    }) as unknown as typeof fetch;
+    const tools = await detectCliTools({
+      home,
+      kinds: ["codex"],
+      checkLatest: true,
+      fetchFn: fetchFail,
+      npmBinary: "/usr/local/bin/npm",
+      findBinary: () => "/opt/homebrew/bin/codex",
+      runVersion: async () => "0.180.0",
+      platform: "darwin",
+      arch: "arm64",
+    });
+    expect(tools[0]?.installed).toBe(true);
+    expect(tools[0]?.currentVersion).toBe("0.180.0");
+    expect(tools[0]?.error).toBeUndefined();
+  });
+
   it("classifies 404, network, permission, dependency, platform, and post-install binary_not_found failures accurately", async () => {
     expect(classifyCliInstallFailure("install", "codex", 1, "npm error code E404 Not Found").errorCode).toBe("http_404");
     expect(classifyCliInstallFailure("install", "codex", 1, "npm error code EACCES permission denied").errorCode).toBe("permission");

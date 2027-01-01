@@ -1833,8 +1833,13 @@ export class AgentRunner {
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
     const sessionKey = `chat:${ctx.chat.id}:${keyOf(cwd)}`;
     let session = this.chatSession(sessionKey);
-    // What it last read was said over again: it would still go by what no longer stands.
-    if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
+    // Drop the session only when its last message is inside the loaded window and no longer there.
+    // A long chat keeps older seqs off this window; the same CLI can still resume that session.
+    if (session) {
+      const seqs = ctx.messages.map((m) => m.seq);
+      const oldest = seqs.length ? Math.min(...seqs) : 0;
+      if (!seqs.includes(session.seq) && session.seq >= oldest) session = null;
+    }
 
     // Those that wait behind it are answered later; an answer to one before it may have come after it.
     const pending = new Set(ctx.pendingIds);

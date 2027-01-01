@@ -286,6 +286,8 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
         return <TaskLinkChip key={i} href={src} taskId={taskId} label={label} />;
       }
       if (/^https?:\/\//i.test(href)) {
+        const own = typeof window !== "undefined" && (href === window.location.origin || href === `${window.location.origin}/`);
+        if (own) return <Fragment key={i}>{label}</Fragment>;
         return (
           <A key={i} href={href}>
             {label}

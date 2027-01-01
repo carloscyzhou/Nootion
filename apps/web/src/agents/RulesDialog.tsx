@@ -190,7 +190,7 @@ export function RulesHistoryView({
   );
 }
 
-/** Single global ruleset shared across all spaces (project-specific rules live in each project's settings). */
+/** This person's global rules. Project rules stay in each project's settings. */
 export function RulesDialog({ onClose }: { onClose: () => void }) {
   const board = useAgentBoard();
   return (
@@ -209,7 +209,7 @@ function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
   const rules = common(spaces.map((s) => s.settings.rules)) ?? spaces.find((s) => s.settings.rules.trim())?.settings.rules ?? "";
   const version = primarySpace?.settings.rulesVersion ?? 1;
   const draft = useDraft(rules, (text) =>
-    spaces.filter((s) => s.canEditRules).map((s) => ({ spaceId: s.spaceId, path: "/settings", method: "PUT", body: { rules: text } })),
+    primarySpace ? [{ spaceId: primarySpace.spaceId, path: "/settings", method: "PUT", body: { rules: text } }] : [],
   );
 
   return (

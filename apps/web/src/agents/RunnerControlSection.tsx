@@ -751,7 +751,9 @@ export function RunnerControlSection({
                   : tool.installSupported
                     ? t("agents.runner.cli.notInstalled")
                     : tool.installReason || t("agents.runner.cli.unsupported");
-                const failure = redactSecrets(tool.error || lastCliFail?.error || "");
+                const rawFailure = tool.error || lastCliFail?.error || "";
+                // A failed latest-version probe is not a broken install when this CLI already runs.
+                const failure = redactSecrets(tool.installed && tool.currentVersion && /npm registry|Failed to reach npm/i.test(rawFailure) ? "" : rawFailure);
                 return (
                   <li
                     key={tool.kind}

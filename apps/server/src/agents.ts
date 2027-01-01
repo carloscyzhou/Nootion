@@ -613,7 +613,31 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return info;
   }
 
-  function getSettings(spaceId: string): SpaceAgentSettings {
+  /** This person's own global rules. Empty rules fall back to a space they created, once. */
+  function userRules(userId: string, spaceId?: string): { rules: string; rulesVersion: number; updatedAt: string } {
+    const row = db.select({
+      rules: users.agentRules,
+      rulesVersion: users.agentRulesVersion,
+      updatedAt: users.agentRulesUpdatedAt,
+    }).from(users).where(eq(users.id, userId)).get();
+    if (row?.rules) {
+      return { rules: row.rules, rulesVersion: row.rulesVersion, updatedAt: (row.updatedAt ?? new Date()).toISOString() };
+    }
+    if (spaceId) {
+      const owned = db.select({ createdBy: workspaces.createdBy }).from(workspaces).where(eq(workspaces.id, spaceId)).get();
+      const space = owned?.createdBy === userId
+        ? db.select().from(spaceAgentSettings).where(eq(spaceAgentSettings.spaceId, spaceId)).get()
+        : undefined;
+      if (space?.rules) {
+        const now = new Date();
+        db.update(users).set({ agentRules: space.rules, agentRulesVersion: space.rulesVersion, agentRulesUpdatedAt: now }).where(eq(users.id, userId)).run();
+        return { rules: space.rules, rulesVersion: space.rulesVersion, updatedAt: now.toISOString() };
+      }
+    }
+    return { rules: row?.rules ?? "", rulesVersion: row?.rulesVersion ?? 1, updatedAt: (row?.updatedAt ?? new Date()).toISOString() };
+  }
+
+  function getSettings(spaceId: string, userId?: string): SpaceAgentSettings {
     const read = () => db.select().from(spaceAgentSettings).where(eq(spaceAgentSettings.spaceId, spaceId)).get();
     let row = read();
     if (!row) {
@@ -621,12 +645,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       db.insert(spaceAgentSettings).values({ spaceId, updatedAt: new Date() }).onConflictDoNothing().run();
       row = read()!;
     }
-    return { spaceId: row.spaceId, rules: row.rules, rulesVersion: row.rulesVersion, taskTokenBudget: row.taskTokenBudget, updatedAt: row.updatedAt.toISOString() };
+    const own = userId ? userRules(userId, spaceId) : null;
+    return {
+      spaceId: row.spaceId,
+      rules: own?.rules ?? row.rules,
+      rulesVersion: own?.rulesVersion ?? row.rulesVersion,
+      taskTokenBudget: row.taskTokenBudget,
+      updatedAt: own?.updatedAt ?? row.updatedAt.toISOString(),
+    };
   }
 
-  /** What applies to an agent: the space's rules, then its own. */
-  function settingsOf(agent: Pick<typeof agents.$inferSelect, "spaceId" | "overrides">): SpaceAgentSettings {
-    const space = getSettings(agent.spaceId);
+  /** What applies to an agent: their person's rules, then the agent's own. */
+  function settingsOf(agent: Pick<typeof agents.$inferSelect, "spaceId" | "overrides" | "ownerUserId">): SpaceAgentSettings {
+    const space = getSettings(agent.spaceId, agent.ownerUserId);
     return { ...space, rules: [space.rules, agent.overrides.rules].filter(Boolean).join("\n\n") };
   }
 
@@ -2403,18 +2434,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
     input: SpaceAgentSettingsInput,
     now = new Date(),
   ): SpaceAgentSettings {
-    const current = getSettings(spaceId);
+    const current = getSettings(spaceId, actorUserId);
     const rulesChanged = input.rules !== undefined && input.rules !== current.rules;
     const prevVersion = current.rulesVersion ?? 1;
     const nextVersion = rulesChanged ? prevVersion + 1 : prevVersion;
+    if (rulesChanged) {
+      db.update(users).set({
+        agentRules: input.rules ?? current.rules,
+        agentRulesVersion: nextVersion,
+        agentRulesUpdatedAt: now,
+      }).where(eq(users.id, actorUserId)).run();
+    }
     const next = {
       spaceId,
-      rules: input.rules ?? current.rules,
-      rulesVersion: nextVersion,
+      rules: current.rules,
+      rulesVersion: current.rulesVersion,
       taskTokenBudget: input.taskTokenBudget === undefined ? current.taskTokenBudget : input.taskTokenBudget,
       updatedAt: now,
     };
-    db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({ target: spaceAgentSettings.spaceId, set: next }).run();
+    db.insert(spaceAgentSettings).values(next).onConflictDoUpdate({
+      target: spaceAgentSettings.spaceId,
+      set: { taskTokenBudget: next.taskTokenBudget, updatedAt: now },
+    }).run();
     // That they changed, not the text, which may be long.
     if (rulesChanged) {
       logEvent(spaceId, "settings_updated", { actorUserId, payload: { rules: "updated", version: nextVersion }, now });
@@ -2425,14 +2466,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         previousVersion: prevVersion,
         version: nextVersion,
         previousContent: current.rules,
-        content: next.rules,
+        content: input.rules ?? current.rules,
         actorUserId,
         actorName: userNameOf(actorUserId),
         sourceKind: "web",
         now,
       });
     }
-    return getSettings(spaceId);
+    return getSettings(spaceId, actorUserId);
   }
 
   // --- Projects ---
@@ -4025,7 +4066,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
   const localeOf = (userId: string) => db.select({ locale: users.locale }).from(users).where(eq(users.id, userId)).get()?.locale ?? "en";
 
   function whoami(caller: AgentCaller, spaceId: string, now = new Date()): AgentWhoamiResponse {
-    const settings = getSettings(spaceId);
+    const settings = getSettings(spaceId, caller.userId);
     if (caller.type === "human") {
       const canEdit = atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "editor");
       return {
@@ -4133,6 +4174,27 @@ export function createAgentCollaboration(app: FastifyInstance) {
   }
 
   /** `at`: made at the word of a person, in a conversation (whatever else that agent does), and why it went to whom. */
+  /**
+   * The conversation this agent is answering, so a task it creates from that chat can show a card there.
+   * @param caller Who is creating the task.
+   * @param spaceId Space of the task.
+   */
+  function answeringChatId(caller: AgentCaller, spaceId: string): string | null {
+    if (caller.type !== "agent") return null;
+    const mine = db
+      .select({ id: agentChats.id })
+      .from(agentChats)
+      .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.agentId, caller.agentId), eq(agentChats.ownerUserId, caller.userId), isNull(agentChats.archivedAt)))
+      .all();
+    if (mine.length === 1) return mine[0]!.id;
+    const agent = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, caller.agentId)).get();
+    const running = agent
+      ? (db.select({ runningTaskIds: agentIdentities.runningTaskIds }).from(agentIdentities).where(eq(agentIdentities.id, agent.identityId)).get()?.runningTaskIds ?? [])
+      : [];
+    const open = mine.filter((chat) => running.includes(`${CHAT_WORK}${chat.id}`));
+    return open.length === 1 ? open[0]!.id : null;
+  }
+
   function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date(), at?: { dispatchNote: string; messageId: string }): AgentTaskInfo {
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
@@ -4202,7 +4264,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           cliSessionAccount: input.inheritSessionAccount ?? null,
           initiatorUserId: caller.type === "human" ? caller.userId : null,
           dispatcherAgentId: caller.type === "agent" ? caller.agentId : null,
-          sourceChatId: input.sourceChatId ?? null,
+          sourceChatId: input.sourceChatId ?? answeringChatId(caller, spaceId),
           shareResults: input.shareResults ?? true,
           currentRound: 1,
           reworkCount: 0,
@@ -7062,6 +7124,21 @@ export function createAgentCollaboration(app: FastifyInstance) {
         app.agentChats?.keepLiveActivityOnReply(chatId, row.id, now);
         app.agentChats?.clearUnresponsive(chatId);
         app.agentChats?.handOffIdleOpenMessages(chatId, true);
+        // Tasks this conversation created still get a card on the reply, even if the agent pasted a bad link.
+        const made = db
+          .select({ id: agentTasks.id, skipReview: agentTasks.skipReview })
+          .from(agentTasks)
+          .where(and(eq(agentTasks.sourceChatId, chatId), eq(agentTasks.spaceId, spaceId)))
+          .all();
+        for (const task of made) {
+          const linked = db
+            .select({ taskId: agentTaskChats.taskId })
+            .from(agentTaskChats)
+            .where(and(eq(agentTaskChats.taskId, task.id), eq(agentTaskChats.chatId, chatId)))
+            .get();
+          if (linked) continue;
+          db.insert(agentTaskChats).values({ taskId: task.id, chatId, messageId: row.id, reviewing: !task.skipReview }).onConflictDoNothing().run();
+        }
       }
       logEvent(spaceId, "message_sent", {
         agentId: caller.type === "agent" ? caller.agentId : null,
@@ -7744,7 +7821,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const maxChars = Math.min(Math.max(opts?.maxChars ?? CONTEXT_PACK_DEFAULTS.maxChars, 2_500), CONTEXT_PACK_DEFAULTS.hardMaxChars);
     const known = opts?.knownHashes;
     const reader = agentId ? db.select().from(agents).where(and(eq(agents.id, agentId), eq(agents.spaceId, spaceId))).get() : undefined;
-    const settings = reader ? settingsOf(reader) : getSettings(spaceId);
+    const settings = reader ? settingsOf(reader) : getSettings(spaceId, userId);
     const names = nameMaps(spaceId, userId);
     const fullTask = taskView(toTaskInfo(taskRow, names), userId);
     const task: AgentTaskInfo = compact

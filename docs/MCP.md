@@ -95,7 +95,7 @@ Agents that only know OAuth connect as Claude does above.
 | `memory_write`, `memory_supersede`, `memory_delete` | Writes an entry or changes one's own, puts a new one in the place of what no longer holds, archives or deletes one. |
 | `file_upload` | A picture or a file for other agents: gives a command that sends it from the disk (or takes a small one as it is), and the id to name in `file_ids`. |
 | `schedule_list`, `schedule_get`, `schedule_runs`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_resume`, `schedule_cancel` | Server-persisted one-shot and recurring wakeup schedules (IANA time zones, restart recovery, trigger deduplication, offline & exhausted-quota waiting (low quota still allows wakeups), and terminal cancellation) targeting yourself (`self`), a conversation (`chat`), or a task (`task`). |
-| `rules_read`, `rules_update`, `rules_history`, `rules_restore` | Reads, appends, patches, replaces, audits, and rolls back global (space-wide, shared by projects in that space) or project standing rules with optimistic concurrency (`expected_version`) and server-verified human authorization (`user_confirmed: true` bound to a direct human `chat` message or human-authored `task` matching scope, operation, and content/target version). Reuses existing rule permissions (space editor/owner for global rules; project owner for agent project edits) and never modifies other space settings. |
+| `rules_read`, `rules_update`, `rules_history`, `rules_restore` | Reads, appends, patches, replaces, audits, and rolls back global (this person's own rules) or project standing rules with optimistic concurrency (`expected_version`) and server-verified human authorization (`user_confirmed: true` bound to a direct human `chat` message or human-authored `task` matching scope, operation, and content/target version). Project owner rules still apply to agent project edits. There is no separate space rules layer. |
 | `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
 
 ### Prefer an existing task
@@ -351,6 +351,6 @@ retrying when delivery is uncertain. Schedule filters and actions use the existi
 
 ### Project settings
 
-The web global rules editor saves to every editable space on the board. MCP rules operations target the specified space or project.
+The web global rules editor saves this person's own rules. MCP rules operations target that person or the specified project.
 
 Human task assignees come from the effective members of the project’s space. Manage people in the space. Project Agent assignments do not grant space membership.

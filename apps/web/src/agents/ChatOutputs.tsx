@@ -8,7 +8,8 @@ type Output = { href: string; label: string; pageId?: string };
 
 export function chatOutputs(
   messages: readonly Pick<AgentMessageInfo, "fromType" | "kind" | "body" | "files">[],
-  tasks: readonly Pick<AgentTaskInfo, "resultFiles" | "resultSummary">[],
+  tasks: readonly Pick<AgentTaskInfo, "resultFiles" | "resultSummary" | "sourceChatId">[],
+  chatId?: string,
 ) {
   const items = new Map<string, Output>();
   function add(url: string, label: string) {
@@ -38,7 +39,10 @@ export function chatOutputs(
     const m = messages[i]!;
     if (m.fromType === "agent" && m.kind !== "status_update") collect(m.body, m.files);
   }
-  for (const task of tasks) collect(task.resultSummary ?? "", task.resultFiles ?? []);
+  for (const task of tasks) {
+    if (chatId && task.sourceChatId && task.sourceChatId !== chatId) continue;
+    collect(task.resultSummary ?? "", task.resultFiles ?? []);
+  }
   return [...items.values()];
 }
 
@@ -52,9 +56,9 @@ export function ChatOutputs({ chatId, items, more, loading, failed, load }: {
   failed: boolean;
   load: () => void;
 }) {
-  const [expanded, setExpanded] = useState<boolean>();
+  const [expanded, setExpanded] = useState(false);
   if (!items.length && !more) return null;
-  const open = expanded ?? items.length > 0;
+  const open = expanded;
   return (
     <section className="flex min-h-10 min-w-0 flex-col overflow-hidden rounded-xl border border-line bg-card" data-chat-outputs="">
       <button type="button" aria-expanded={open} onClick={() => setExpanded(!open)}

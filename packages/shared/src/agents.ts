@@ -590,7 +590,7 @@ export const MEMORY_RULES =
 
 /** So that what several agents draw looks made by one hand: told to all of them, whatever their app reads by itself. */
 export const DESIGN_RULES =
-  "User interface work (pages, components, styles, also when reviewing it): if the repository has a DESIGN.md at its root, read it first and follow it; what doesn't is not finished.";
+  "User interface work (pages, components, styles, also when reviewing it): follow the person's global rules and the project's rules in Nootion. Do not look for DESIGN.md, AGENTS.md, or CLAUDE.md in the repository.";
 
 /** So that whoever waits sees how far it is: told to command lines and conversations alike. */
 export const PROGRESS_RULES =

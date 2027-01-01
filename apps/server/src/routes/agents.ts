@@ -381,7 +381,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       agents: app.agentCollab.listAgents(req.params.spaceId, { includeRevoked, viewer: app.agentCollab.viewerOf(caller, others(req.query)) }),
       // How many there are of other people, listed with ?others=1.
       others: app.agentCollab.othersCount(req.params.spaceId, caller.userId),
-      settings: app.agentCollab.getSettings(req.params.spaceId),
+      settings: app.agentCollab.getSettings(req.params.spaceId, caller.userId),
     };
   });
 
@@ -436,8 +436,8 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   });
 
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/settings", async (req) => {
-    resolveSpaceCaller(app, req, req.params.spaceId);
-    return { settings: app.agentCollab.getSettings(req.params.spaceId) };
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return { settings: app.agentCollab.getSettings(req.params.spaceId, caller.userId) };
   });
 
   app.put<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/settings", async (req) => {

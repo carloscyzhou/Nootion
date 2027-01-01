@@ -822,6 +822,24 @@ export function createAgentChats(app: FastifyInstance) {
     for (const link of linked) {
       if (link.messageId) (tasks[link.messageId] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
     }
+    // A reply that names a task id still gets that task's card, even when the agent pasted a bad link.
+    const named = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+    for (const message of rows) {
+      if (message.fromType !== "agent") continue;
+      const ids = [...new Set(message.body.match(named) ?? [])];
+      for (const id of ids) {
+        const task = db.select({ id: agentTasks.id, sourceChatId: agentTasks.sourceChatId, projectId: agentTasks.projectId })
+          .from(agentTasks)
+          .where(and(eq(agentTasks.id, id), eq(agentTasks.spaceId, chat.spaceId)))
+          .get();
+        if (!task || (chat.projectId && task.projectId && task.projectId !== chat.projectId)) continue;
+        if (task.sourceChatId && task.sourceChatId !== chat.id) continue;
+        const already = (tasks[message.id] ?? []).some((item) => item.id === id);
+        if (already) continue;
+        linkTask(id, chat.id, message.id, false);
+        (tasks[message.id] ??= []).push(collab.getTask(chat.spaceId, id, caller));
+      }
+    }
     const allLinked = db
       .select({ id: agentTasks.id })
       .from(agentTasks)
@@ -1576,6 +1594,21 @@ export function createAgentChats(app: FastifyInstance) {
         : [];
       const tasks: Record<string, AgentTaskInfo[]> = {};
       for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
+      const named = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
+      for (const message of messages) {
+        if (message.fromType !== "agent") continue;
+        for (const taskId of [...new Set(message.body.match(named) ?? [])]) {
+          if ((tasks[message.id] ?? []).some((item) => item.id === taskId)) continue;
+          const task = db.select({ id: agentTasks.id, sourceChatId: agentTasks.sourceChatId, projectId: agentTasks.projectId })
+            .from(agentTasks)
+            .where(and(eq(agentTasks.id, taskId), eq(agentTasks.spaceId, spaceId)))
+            .get();
+          if (!task || (chat.projectId && task.projectId && task.projectId !== chat.projectId)) continue;
+          if (task.sourceChatId && task.sourceChatId !== chat.id) continue;
+          linkTask(taskId, chat.id, message.id, false);
+          (tasks[message.id] ??= []).push(collab.getTask(spaceId, taskId, caller));
+        }
+      }
       const allLinked = db
         .select({ id: agentTasks.id })
         .from(agentTasks)
@@ -2086,6 +2119,7 @@ export function createAgentChats(app: FastifyInstance) {
                 relatedPageIds: [],
                 requiredCapabilities: [],
                 maxAttempts: 3,
+                sourceChatId: id,
                 idempotencyKey: `chat-${asked.id}-${i}`,
               },
               new Date(),

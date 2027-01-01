@@ -611,7 +611,12 @@ export async function detectCliTools(opts?: {
           ? remote?.error ?? "Upgrade source returned HTTP 404."
           : upgradePre.reason ?? null;
       const errorCode = source404 ? "http_404" : installPre.errorCode ?? remote?.errorCode ?? null;
-      const error = source404 ? remote?.error ?? null : remote?.errorCode === "network" ? remote.error ?? null : probed.error;
+      // A failed latest-version probe is not a broken install when this CLI already runs.
+      const error = source404
+        ? remote?.error ?? null
+        : remote?.errorCode === "network" && !(installed && currentVersion)
+          ? remote.error ?? null
+          : probed.error;
 
       return {
         kind,

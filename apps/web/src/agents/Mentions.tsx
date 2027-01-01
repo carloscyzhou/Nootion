@@ -108,20 +108,21 @@ export function formatChatMention(
 export function mergeChatMessageMentionIntoDraft(
   draft: string,
   chat: Pick<AgentChatInfo, "id" | "spaceId" | "projectId" | "title">,
-  messageId: string,
+  messageId: string | readonly string[],
 ): string {
-  if (!/^[\w-]+$/.test(messageId)) return draft;
+  const incoming = (Array.isArray(messageId) ? messageId : [messageId]).filter((id) => /^[\w-]+$/.test(id));
+  if (!incoming.length) return draft;
   let merged = false;
   const next = draft.replace(/(?<!!)\[([^[\]\r\n]+)\]\((\/agents\?[^()\r\n\s]+)\)/g, (full, _label, href: string) => {
     if (merged) return full;
     const parsed = parseChatMentionRef(href);
     if (!parsed || parsed.chatId !== chat.id || parsed.mode !== "messages") return full;
     merged = true;
-    const ids = [...new Set([...(parsed.messageIds ?? []), messageId])].slice(0, CHAT_MENTION_MAX_MESSAGES);
+    const ids = [...new Set([...(parsed.messageIds ?? []), ...incoming])].slice(0, CHAT_MENTION_MAX_MESSAGES);
     return formatChatMention(chat, { mode: "messages", messageIds: ids });
   });
   if (merged) return next;
-  const mention = formatChatMention(chat, { mode: "messages", messageIds: [messageId] });
+  const mention = formatChatMention(chat, { mode: "messages", messageIds: incoming.slice(0, CHAT_MENTION_MAX_MESSAGES) });
   return draft.trim() ? `${draft.trimEnd()}\n${mention} ` : `${mention} `;
 }
 

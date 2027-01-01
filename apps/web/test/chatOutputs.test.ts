@@ -17,8 +17,14 @@ it("keeps the latest page title and merges attachments with task results", () =>
   ]);
   expect(items.map(x => x.label)).toEqual(["报告.pdf", "说明", "图"]);
   const html = renderToStaticMarkup(createElement(ChatOutputs, { ...props, items }));
-  expect(html).toContain('href="/page/p#section"');
-  expect(html).toContain('href="/api/attachments/b"');
+  expect(html).toContain('aria-expanded="false"');
+  expect(html).not.toContain('href="/page/p#section"');
+});
+
+it("keeps another conversation's task files out of this chat", () => {
+  expect(chatOutputs([], [
+    { resultFiles: [file], resultSummary: null, sourceChatId: "other" },
+  ], "c")).toEqual([]);
 });
 
 it("excludes user inputs, status, examples and external links", () => {

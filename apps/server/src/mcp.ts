@@ -2006,9 +2006,9 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "rules_read",
     {
       title: "Read global or project rules",
-      description: "Reads standing rules for global (space) or project scope along with version, hash, canEdit permission flag, and optional version history. Always read before calling rules_update.",
+      description: "Reads standing rules for global (this person's own rules) or project scope along with version, hash, canEdit permission flag, and optional version history. Always read before calling rules_update.",
       inputSchema: {
-        scope: z.enum(AGENT_RULE_SCOPES).default("global").describe('"global" for space-wide rules or "project" for a project\'s rules.'),
+        scope: z.enum(AGENT_RULE_SCOPES).default("global").describe('"global" for this person\'s own rules or "project" for a project\'s rules.'),
         project_id: z.string().max(64).optional().describe('Required when scope is "project".'),
         include_history: z.boolean().optional().describe("Include recent version history entries."),
         history_limit: z.number().int().min(1).max(50).optional(),
@@ -3900,7 +3900,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       description:
         "Appends, patches, or replaces global or project standing rules ONLY when the authorized person explicitly requests it in a verifiable Nootion chat message (source_kind: \"chat\" with chat_id + message_id) or human-authored task (source_kind: \"task\" with task_id, plus message_id if from a task message). The server verifies scope, operation, and content against that human record. Always call rules_read first and pass expected_version. Never modifies other space settings.",
       inputSchema: {
-        scope: z.enum(AGENT_RULE_SCOPES).describe('"global" for space-wide rules or "project" for project-level rules.'),
+        scope: z.enum(AGENT_RULE_SCOPES).describe('"global" for this person\'s own rules or "project" for project-level rules.'),
         project_id: z.string().max(64).optional().describe('Required when scope is "project".'),
         mode: z.enum(AGENT_RULE_EDIT_MODES).default("append").describe('"append" adds to end, "patch" replaces unique match text, "replace" overwrites entire rules text.'),
         content: z.string().max(AGENT_MAX_BODY_CHARS).describe("Rule Markdown text faithful to what the person explicitly authorized."),
