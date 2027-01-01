@@ -4342,6 +4342,8 @@ export const es: Catalogue = {
   "agents.runner.cli.resumeCallback": "Completar acceso",
   "agents.runner.cli.loginDone": "Cuenta conectada y en línea",
   "agents.runner.cli.loginAccount": "Inicio de sesión",
+  "agents.runner.cli.keyWaiting": "Esperando al Runner",
+  "agents.runner.cli.keyBinding": "Vinculando clave API",
   "agents.runner.cli.loginKey": "Vincular clave",
   "agents.runner.cli.keyLabel": "Clave API",
   "agents.runner.cli.keyPlaceholder": "Pega la clave API de este CLI",

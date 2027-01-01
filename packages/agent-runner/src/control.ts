@@ -364,14 +364,19 @@ export class PersonalRunnerControl {
         authorization: `Bearer ${this.opts.config.runnerToken}`,
       },
       body: JSON.stringify(body),
-      signal,
+      signal: signal ?? AbortSignal.timeout(15_000),
     });
     const data = (await res.json().catch(() => null)) as T | null;
     return { ok: res.ok, status: res.status, data };
   }
 
   private async updateCommand(commandId: string, update: RunnerCommandUpdateInput): Promise<void> {
-    await this.request(`/api/runner/commands/${commandId}/update`, update).catch(() => {});
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await this.request(`/api/runner/commands/${commandId}/update`, update, AbortSignal.timeout(8000)).catch(() => null);
+      if (res?.ok) return;
+      if (update.appendLogs || (res && res.status < 500)) break;
+    }
+    this.log(`Command ${commandId} status ${update.status} was not acknowledged`);
   }
 
   private async reportMaintenance(id: string, progress: string, result: Record<string, unknown> = {}, status: "running" | "succeeded" = "running") {
@@ -973,28 +978,35 @@ export class PersonalRunnerControl {
     }
 
     const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : undefined;
+    const claim = await this.request<{ command: RunnerCommandInfo }>(
+      `/api/runner/commands/${cmd.id}/update`, { status: "running" }, AbortSignal.timeout(8000),
+    );
+    if (!claim.ok || !claim.data?.command) throw new Error("Key login was not acknowledged by the server.");
+    if (claim.data.command.status !== "running") return;
     const account = createAccount(this.opts.home, {
       kind,
       label,
       enabled: true,
       loginPending: true,
     });
-    ensureAccountCliDirs(account);
-    storeAccountApiKey(account.cliConfigDir, apiKey, baseUrl);
-    const isolatedEnv = cliEnvForAccount(account);
-    const fullEnv: NodeJS.ProcessEnv = isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv));
+    try {
+      ensureAccountCliDirs(account);
+      storeAccountApiKey(account.cliConfigDir, apiKey, baseUrl);
+      const isolatedEnv = cliEnvForAccount(account);
+      const fullEnv: NodeJS.ProcessEnv = isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv));
 
-    await this.updateCommand(cmd.id, { status: "running", progress: `Binding API key for ${kind}...` });
-    const logged = await loginAccountWithApiKey(kind, this.opts.home, fullEnv, apiKey, undefined, binary);
-    if (!logged.ok) {
+      const logged = await loginAccountWithApiKey(kind, this.opts.home, fullEnv, apiKey, undefined, binary);
+      if (!logged.ok) {
+        await this.updateCommand(cmd.id, {
+          status: "failed",
+          error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 400),
+        });
+        return;
+      }
+      await this.completeCliLogin(cmd, account, kind, label, isolatedEnv, fullEnv, payload);
+    } finally {
       this.cleanupPendingAccount(account);
-      await this.updateCommand(cmd.id, {
-        status: "failed",
-        error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 400),
-      });
-      return;
     }
-    await this.completeCliLogin(cmd, account, kind, label, isolatedEnv, fullEnv, payload);
   }
 
   /** After a CLI is signed in, merge duplicate fingerprints, connect to Nootion, and start the account. */

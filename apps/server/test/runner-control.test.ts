@@ -713,6 +713,26 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(service.listForOwner(userId, now + 364_000).commands[0]?.status).toBe("failed");
   });
 
+  it("reconciles a late update only with a new boot on the expected build", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner();
+    const service = app.runnerControl;
+    const runner = service.authenticateRunner(runnerToken);
+    const userId = await owner.id();
+    const now = Date.now();
+    const cmd = service.enqueueCommand(userId, runnerId, { type: "runner_update", confirmed: true }, now);
+    const bootedAt = new Date(now).toISOString();
+    const nextHash = "123456789abc";
+    service.updateCommandFromRunner(runner, cmd.id, { status: "running", result: { bootedAt, nextHash } }, now);
+    const read = () => service.getCommandForOwner(userId, cmd.id);
+    service.heartbeat(runner, { bootedAt, runnerVersion: nextHash }, now + 181_000);
+    expect(read().status).toBe("failed");
+    const next = new Date(now + 182_000).toISOString();
+    service.heartbeat(runner, { bootedAt: next, runnerVersion: "old" }, now + 183_000);
+    expect(read().status).toBe("failed");
+    service.heartbeat(runner, { bootedAt: next, runnerVersion: nextHash }, now + 184_000);
+    expect(read()).toMatchObject({ status: "succeeded", error: null });
+  });
+
   it("requires both a new boot and the staged version after an update", async () => {
     const { runnerId, runnerToken } = await bindOwnerRunner();
     const service = app.runnerControl;
@@ -761,6 +781,27 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(back.statusCode).toBe(200);
     const listed = (await owner.get("/api/runner-control/runners")).json().commands as { id: string; status: string }[];
     expect(listed.find((item) => item.id === cmdId)?.status).toBe("succeeded");
+  });
+
+  it("cancels queued gateway logins without an OAuth session and prevents stale delivery", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner();
+    const service = app.runnerControl;
+    const runner = service.authenticateRunner(runnerToken);
+    const userId = await owner.id();
+    const now = Date.now();
+    const input = { type: "account_login_gateway", baseUrl: "https://relay.example", kind: "codex", apiKey: "test-only-key" } as const;
+    const cmd = service.enqueueCommand(userId, runnerId, input, now);
+    const cancel = (loginCommandId: string) => service.enqueueCommand(userId, runnerId, { type: "account_login_cancel", loginCommandId });
+    expect(cancel(cmd.id).status).toBe("canceled");
+    expect(service.updateCommandFromRunner(runner, cmd.id, { status: "running" }).command.status).toBe("canceled");
+    const stale = service.enqueueCommand(userId, runnerId, input, now);
+    expect(service.heartbeat(runner, {}, now + 46_000).commands).toEqual([]);
+    expect(service.getCommandForOwner(userId, stale.id).status).toBe("failed");
+    const active = service.enqueueCommand(userId, runnerId, input, now);
+    service.updateCommandFromRunner(runner, active.id, { status: "running" }, now);
+    expect(cancel(active.id).status).toBe("running");
+    expect(service.updateCommandFromRunner(runner, active.id, { status: "running" }, now + 181_000).command.status).toBe("failed");
+    expect((await service.pollCommands(runner, 0)).commands).toEqual([]);
   });
 
   it.each(["account_login_key", "account_login_gateway"])("keeps %s secrets off the command view and strips them after delivery", async (type) => {

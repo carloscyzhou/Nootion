@@ -519,10 +519,11 @@ function runCliLogin(binary: string, args: string[], env: NodeJS.ProcessEnv, std
     let out = "";
     const timer = setTimeout(() => {
       try {
-        child.kill("SIGTERM");
+        child.kill("SIGKILL");
       } catch {
         // The process may already have exited.
       }
+      resolve({ ok: false, status: null, error: "CLI login timed out." });
     }, 30_000);
     timer.unref?.();
     child.stderr?.on("data", (buf) => {
@@ -539,6 +540,10 @@ function runCliLogin(binary: string, args: string[], env: NodeJS.ProcessEnv, std
       clearTimeout(timer);
       const text = out.trim().slice(0, 400);
       resolve({ ok: code === 0, status: code, error: text, output: text });
+    });
+    child.stdin?.on("error", () => {
+      clearTimeout(timer);
+      resolve({ ok: false, status: null, error: "CLI closed the login input." });
     });
     if (stdin) child.stdin?.write(`${stdin}\n`);
     child.stdin?.end();
@@ -1146,6 +1151,7 @@ export async function syncLocalAccounts(
 
   let synced = 0;
   let failed = 0;
+  const signal = AbortSignal.timeout(15_000);
   for (const { account, running } of unique) {
     const payload = toSanitizedSyncPayload(account, {
       state: running ? "online" : "stopped",
@@ -1153,6 +1159,7 @@ export async function syncLocalAccounts(
     });
     try {
       const res = await doFetch(url, {
+        signal,
         method: "POST",
         headers: {
           "content-type": "application/json",

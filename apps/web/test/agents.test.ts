@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
+import { keyLoginText, groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -1002,6 +1002,8 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const done = { id: "c1", runnerId: "r1", type: "runner_update", status: "succeeded", progress: "done" } as never;
     const running = { id: "c2", runnerId: "r1", type: "runner_restart", status: "running", progress: "" } as never;
     const timeout = { id: "c0", runnerId: "r1", type: "runner_update", status: "failed" } as never;
+    expect(keyLoginText({ type: "account_login_gateway", status: "pending" } as never)).not.toContain("account_login_gateway");
+    expect(visibleRunnerCommand([done, { type: "runner_restart", status: "failed", error: "Runner confirmation timed out" } as never])).toBeNull();
     expect(visibleRunnerCommand([timeout])?.id).toBe("c0");
     expect(visibleRunnerCommand([done, timeout])).toBeNull();
     expect(visibleRunnerCommand([done])).toBeNull();

@@ -66,6 +66,32 @@ function makeCmd(type: RunnerCommandInfo["type"], payload: Record<string, unknow
   };
 }
 
+it.each(["canceled", "running"])("checks the gateway login claim before writing credentials (%s)", async (status) => {
+  const reports: RunnerCommandUpdateInput[] = [];
+  const provider = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 401 }));
+  try {
+    const ctrl = new PersonalRunnerControl({
+      home, dataDir: path.join(home, ".nootion"), config: makeConfig(), findBinary: () => "/mock/codex",
+      fetchFn: (async (_url, init) => {
+        reports.push(JSON.parse(String(init?.body)));
+        return Response.json({ command: { status } });
+      }) as typeof fetch,
+    });
+    await ctrl.dispatchCommand(makeCmd("account_login_gateway", {
+      kind: "codex", baseUrl: "https://relay.example/v1", apiKey: "test-only-key",
+    }));
+    if (status === "canceled") expect(provider).not.toHaveBeenCalled();
+    else {
+      expect(provider.mock.calls[0]?.[0]).toBe("https://relay.example/v1/models");
+      expect(reports.at(-1)?.error).toContain("401");
+    }
+    expect(JSON.stringify(reports)).not.toContain("test-only-key");
+    expect(fs.existsSync(path.join(home, ".nootion/accounts/codex"))).toBe(false);
+  } finally {
+    provider.mockRestore();
+  }
+});
+
 it.each([false, true])("uses the running bundle when checking updates (disk replaced: %s)", async (replaced) => {
   const onRestart = vi.fn();
   const reports: RunnerCommandUpdateInput[] = [];
@@ -99,7 +125,7 @@ it.each([200, 503])("only restarts after acknowledgement (%i) and leaves complet
   });
   await ctrl.dispatchCommand(makeCmd("runner_restart", {}));
   expect(reports[0]?.result?.bootedAt).toBeTruthy();
-  expect(reports.map((r) => r.status)).toEqual(status === 200 ? ["running"] : ["running", "failed"]);
+  expect(reports.map((r) => r.status)).toEqual(status === 200 ? ["running"] : ["running", "failed", "failed"]);
   expect(onRestart).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
 });
 

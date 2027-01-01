@@ -26,6 +26,7 @@ import {
   Unlink,
 } from "lucide-react";
 import {
+  KEY_LOGIN_TYPES, runnerCommandTimeout,
   AGENT_CLI_KINDS,
   DEFAULT_DISPATCH_QUOTA_THRESHOLD,
   isQuotaThresholdReached,
@@ -242,7 +243,9 @@ export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[]): Ru
   return (
     commands.find((command) => command.status === "waiting_callback" || command.status === "running" || command.status === "pending") ??
     commands.find((command, index) => command.status === "failed" &&
-      ((command.type !== "runner_update" && command.type !== "runner_restart") || !commands.slice(0, index).some((newer) => newer.type === command.type && newer.status === "succeeded"))) ??
+      !commands.slice(0, index).some((newer) => newer.status === "succeeded" &&
+        (newer.type === command.type || (command.error === "Runner confirmation timed out" &&
+          (newer.type === "runner_update" || newer.type === "runner_restart"))))) ??
     null
   );
 }
@@ -257,18 +260,30 @@ function maintenanceInFlight(cmd: RunnerCommandInfo) {
   return (cmd.type === "runner_update" || cmd.type === "runner_restart") && (cmd.status === "pending" || cmd.status === "running");
 }
 
+function commandDeadline(cmd: RunnerCommandInfo) {
+  return cmd.status === "pending" || cmd.status === "running"
+    ? Date.parse(cmd.createdAt) + runnerCommandTimeout(cmd.type, cmd.status)
+    : Infinity;
+}
+
+export function keyLoginText(cmd: RunnerCommandInfo) {
+  if (cmd.error === "Key login confirmation timed out") return t("agents.runner.timeout");
+  if (cmd.status === "pending") return t("agents.runner.cli.keyWaiting");
+  if (cmd.status === "running") return t("agents.runner.cli.keyBinding");
+  return cmd.error || cmd.progress || t("agents.runner.cli.loginKey");
+}
+
 // A failed refetch can leave the last successful response in the query cache indefinitely.
 function useRunnerCommands(commands: RunnerCommandInfo[] | undefined) {
   const [now, setNow] = useState(() => Date.now());
-  const deadline = Math.min(...(commands ?? []).filter(maintenanceInFlight)
-    .map((cmd) => Date.parse(cmd.createdAt) + 180_000).filter((at) => at > now));
+  const deadline = Math.min(...(commands ?? []).map(commandDeadline).filter((at) => at > now));
   useEffect(() => {
     if (!Number.isFinite(deadline)) return;
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [deadline]);
-  return (commands ?? []).map((cmd) => maintenanceInFlight(cmd) && Date.parse(cmd.createdAt) + 180_000 <= now
-    ? { ...cmd, status: "failed" as const, error: "Runner confirmation timed out" }
+  return (commands ?? []).map((cmd) => commandDeadline(cmd) <= now
+    ? { ...cmd, status: "failed" as const, error: KEY_LOGIN_TYPES.includes(cmd.type) ? "Key login confirmation timed out" : "Runner confirmation timed out" }
     : cmd);
 }
 
@@ -519,7 +534,7 @@ export function RunnerControlSection({
           if (cmd.type === "cli_check") return { type: "cli_check" };
           return null;
         };
-        const commandText = activeCmd?.error === "Runner confirmation timed out"
+        const commandText = activeCmd && KEY_LOGIN_TYPES.includes(activeCmd.type) ? keyLoginText(activeCmd) : activeCmd?.error === "Runner confirmation timed out"
           ? t("agents.runner.timeout")
           : activeCmd?.error || activeCmd?.progress || activeCmd?.type;
         const activeRetry = activeCmd ? retryInputFor(activeCmd) : null;
@@ -2003,6 +2018,8 @@ export function RemoteLoginModal({
         },
       }),
     onSuccess: (res) => {
+      qc.setQueryData(["personal-runner-cmd", res.command.id], res);
+      void qc.invalidateQueries({ queryKey: ["personal-runners"] });
       setApiKey("");
       setRetryCmdId(null);
       setCommandId(res.command.id);
@@ -2038,7 +2055,8 @@ export function RemoteLoginModal({
     },
   });
 
-  const command = cmdQuery.data?.command ?? null;
+  const command = useRunnerCommands(cmdQuery.data ? [cmdQuery.data.command] : [])[0] ?? null;
+  const isKey = command && KEY_LOGIN_TYPES.includes(command.type);
   const retryCmd = retryQuery.data?.command ?? null;
   const retrying = retryStart.isPending || retryCmd?.status === "pending" || retryCmd?.status === "running";
   const startFailed = Boolean(command?.status === "failed" && command.result?.connected && command.result?.startFailed);
@@ -2084,7 +2102,10 @@ export function RemoteLoginModal({
           loginCommandId: commandId!,
         },
       }),
-    onSuccess: onClose,
+    onSuccess: () => {
+      void qc.invalidateQueries({ queryKey: ["personal-runners"] });
+      onClose();
+    },
   });
 
   const isRunning = command && (command.status === "pending" || command.status === "running" || command.status === "waiting_callback");
@@ -2196,12 +2217,12 @@ export function RemoteLoginModal({
           ) : (
             <div className="space-y-4">
               <div className="flex items-center gap-2 text-sm text-dim">
-                {command?.status === "failed" ? (
+                {command?.status === "failed" || command?.status === "canceled" ? (
                   <AlertCircle size={16} className="shrink-0 text-bad" />
                 ) : (
                   <LoaderCircle size={16} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
                 )}
-                <span className="min-w-0 flex-1 truncate">{command?.error || command?.progress || t("common.loading")}</span>
+                <span className="min-w-0 flex-1 truncate">{isKey ? keyLoginText(command) : command?.error || command?.progress || t("common.loading")}</span>
               </div>
 
               {command?.authUrl && (
@@ -2283,7 +2304,12 @@ export function RemoteLoginModal({
                 <span>{t("agents.runner.cli.retryStart")}</span>
               </Button>
             </>
-          ) : command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" || retryCmd?.status === "succeeded" ? (
+          ) : isKey && command.status === "failed" ? (
+            <>
+              <Button variant="plain" onClick={onClose}>{t("common.close")}</Button>
+              <Button onClick={() => { cancelLogin.reset(); setCommandId(null); }}>{t("agents.runner.cli.retry")}</Button>
+            </>
+          ) : (isKey && command.status === "running") || command?.status === "succeeded" || command?.status === "failed" || command?.status === "canceled" || retryCmd?.status === "succeeded" ? (
             <Button onClick={onClose}>{t("common.close")}</Button>
           ) : (
             <Button variant="plain" disabled={cancelLogin.isPending} onClick={() => (isRunning ? cancelLogin.mutate() : onClose())}>

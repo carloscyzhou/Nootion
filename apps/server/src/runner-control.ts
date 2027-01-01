@@ -1,7 +1,8 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
-import { and, desc, eq, inArray, isNull, lte } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lte, or } from "drizzle-orm";
 import {
+  KEY_LOGIN_TYPES, KEY_PICKUP_MS, RUNNER_CONFIRM_MS, runnerCommandTimeout,
   AGENT_TOKEN_PREFIX,
   parseLoopbackCallbackUrl,
   redactSecrets,
@@ -25,7 +26,6 @@ import { agentIdentities, agents, personalRunners, runnerAccounts, runnerCommand
 import { HttpError, notFound } from "./http.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
-const RESTART_TIMEOUT_MS = 180_000;
 const BIND_TTL_MS = 15 * 60_000;
 const RUNNER_ONLINE_WINDOW_MS = 90_000;
 const MAX_LOGS_CHARS = 16_000;
@@ -388,19 +388,29 @@ export function createRunnerControl(app: FastifyInstance) {
     return row;
   }
 
-  function expireRestartCommands(runnerId: string, now: number) {
+  function expireCommands(runnerId: string, now: number) {
+    for (const status of ["pending", "running"] as const) {
+      db.update(runnerCommands)
+        .set({ status: "failed", payload: {}, error: "Key login confirmation timed out", updatedAt: new Date(now), finishedAt: new Date(now) })
+        .where(and(
+          eq(runnerCommands.runnerId, runnerId),
+          inArray(runnerCommands.type, KEY_LOGIN_TYPES),
+          eq(runnerCommands.status, status),
+          lte(runnerCommands.createdAt, new Date(now - (status === "pending" ? KEY_PICKUP_MS : RUNNER_CONFIRM_MS))),
+        )).run();
+    }
     db.update(runnerCommands)
       .set({ status: "failed", error: "Runner confirmation timed out", updatedAt: new Date(now), finishedAt: new Date(now) })
       .where(and(
         eq(runnerCommands.runnerId, runnerId),
         inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
         inArray(runnerCommands.status, ["pending", "running"]),
-        lte(runnerCommands.createdAt, new Date(now - RESTART_TIMEOUT_MS)),
+        lte(runnerCommands.createdAt, new Date(now - RUNNER_CONFIRM_MS)),
       )).run();
   }
 
   function pendingForRunner(runnerId: string, now = Date.now()): RunnerCommandInfo[] {
-    expireRestartCommands(runnerId, now);
+    expireCommands(runnerId, now);
     const rows = db
       .select()
       .from(runnerCommands)
@@ -447,7 +457,11 @@ export function createRunnerControl(app: FastifyInstance) {
         and(
           eq(runnerCommands.runnerId, runnerId),
           inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
-          eq(runnerCommands.status, "running"),
+          or(
+            eq(runnerCommands.status, "running"),
+            and(eq(runnerCommands.type, "runner_update"), eq(runnerCommands.status, "failed"),
+              eq(runnerCommands.error, "Runner confirmation timed out")),
+          ),
         ),
       )
       .all();
@@ -455,11 +469,14 @@ export function createRunnerControl(app: FastifyInstance) {
       const origin = row.result?.bootedAt ?? previousBoot;
       if (typeof origin !== "string" || !(Date.parse(boot) > Date.parse(origin))) continue;
       const expected = row.result?.nextHash;
+      // A delayed heartbeat can still prove that the exact staged build started.
+      if (row.status === "failed" && (!row.result?.bootedAt || typeof expected !== "string" || !expected)) continue;
       if (row.type === "runner_update" && typeof expected === "string" && expected && expected.slice(0, 12) !== version) continue;
       if (row.result?.staging === true) continue;
       db.update(runnerCommands)
         .set({
           status: "succeeded",
+          error: null,
           progress: row.type === "runner_update" ? "Runner is back after update" : "Runner is back after restart",
           finishedAt: nowDate,
           updatedAt: nowDate,
@@ -527,10 +544,10 @@ export function createRunnerControl(app: FastifyInstance) {
       .get();
     if (!row) throw notFound();
 
-    if (row.type === "runner_restart" || row.type === "runner_update") {
+    if (Number.isFinite(runnerCommandTimeout(row.type, row.status))) {
       if (TERMINAL_STATUSES.has(row.status)) return { command: toCommandInfo(row) };
-      if (now - row.createdAt.getTime() >= RESTART_TIMEOUT_MS) {
-        expireRestartCommands(runner.id, now);
+      if (now - row.createdAt.getTime() >= runnerCommandTimeout(row.type, row.status)) {
+        expireCommands(runner.id, now);
         return { command: getCommandForOwner(runner.ownerUserId, commandId) };
       }
     }
@@ -681,7 +698,7 @@ export function createRunnerControl(app: FastifyInstance) {
       .orderBy(desc(personalRunners.lastSeenAt), desc(personalRunners.createdAt))
       .all();
     const runnerIds = rows.map((r) => r.id);
-    for (const id of runnerIds) expireRestartCommands(id, now);
+    for (const id of runnerIds) expireCommands(id, now);
     const cmds = runnerIds.length
       ? db
           .select()
@@ -704,10 +721,10 @@ export function createRunnerControl(app: FastifyInstance) {
       .where(and(eq(runnerCommands.id, commandId), eq(runnerCommands.ownerUserId, userId)))
       .get();
     if (!row) throw notFound();
-    if ((row.type === "runner_update" || row.type === "runner_restart") && !TERMINAL_STATUSES.has(row.status)) {
+    if (Number.isFinite(runnerCommandTimeout(row.type, row.status)) && !TERMINAL_STATUSES.has(row.status)) {
       const now = Date.now();
-      if (now - row.createdAt.getTime() >= RESTART_TIMEOUT_MS) {
-        expireRestartCommands(row.runnerId, now);
+      if (now - row.createdAt.getTime() >= runnerCommandTimeout(row.type, row.status)) {
+        expireCommands(row.runnerId, now);
         return toCommandInfo(db.select().from(runnerCommands).where(eq(runnerCommands.id, row.id)).get()!);
       }
     }
@@ -738,7 +755,7 @@ export function createRunnerControl(app: FastifyInstance) {
     if (!runner) throw notFound();
 
     if (input.type === "runner_update" || input.type === "runner_restart") {
-      expireRestartCommands(runnerId, now);
+      expireCommands(runnerId, now);
       const active = db.select().from(runnerCommands).where(and(
         eq(runnerCommands.runnerId, runnerId),
         inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
@@ -758,11 +775,22 @@ export function createRunnerControl(app: FastifyInstance) {
             eq(runnerCommands.id, input.loginCommandId),
             eq(runnerCommands.ownerUserId, userId),
             eq(runnerCommands.runnerId, runner.id),
-            eq(runnerCommands.type, "account_login_start"),
+            input.type === "account_login_cancel"
+              ? inArray(runnerCommands.type, ["account_login_start", ...KEY_LOGIN_TYPES])
+              : eq(runnerCommands.type, "account_login_start"),
           ),
         )
         .get();
       if (!loginCmd) throw new HttpError(404, "login_session_not_found", "Active remote login session not found.");
+      if (KEY_LOGIN_TYPES.includes(loginCmd.type)) {
+        // A claimed key has already left the queue. Never send an OAuth cancel for it.
+        if (loginCmd.status === "pending") {
+          db.update(runnerCommands).set({
+            status: "canceled", payload: {}, updatedAt: new Date(now), finishedAt: new Date(now),
+          }).where(and(eq(runnerCommands.id, loginCmd.id), eq(runnerCommands.status, "pending"))).run();
+        }
+        return getCommandForOwner(userId, loginCmd.id);
+      }
       if (input.type === "account_login_callback") {
         // Double-check strict loopback validation against SSRF.
         if (!parseLoopbackCallbackUrl(input.callbackUrl)) {

@@ -4254,6 +4254,8 @@ export const zh: Catalogue = {
   "agents.runner.cli.resumeCallback": "回填回调",
   "agents.runner.cli.loginDone": "账号已登录并上线",
   "agents.runner.cli.loginAccount": "账号登录",
+  "agents.runner.cli.keyWaiting": "等待 Runner 接收登录请求",
+  "agents.runner.cli.keyBinding": "正在绑定 Key",
   "agents.runner.cli.loginKey": "绑定 Key",
   "agents.runner.cli.keyLabel": "API Key",
   "agents.runner.cli.keyPlaceholder": "粘贴该 CLI 的 API Key",

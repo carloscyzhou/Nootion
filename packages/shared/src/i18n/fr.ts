@@ -4345,6 +4345,8 @@ export const fr: Messages = {
   "agents.runner.cli.resumeCallback": "Terminer la connexion",
   "agents.runner.cli.loginDone": "Compte connecté et en ligne",
   "agents.runner.cli.loginAccount": "Connexion au compte",
+  "agents.runner.cli.keyWaiting": "En attente du Runner",
+  "agents.runner.cli.keyBinding": "Association de la clé API",
   "agents.runner.cli.loginKey": "Lier une clé",
   "agents.runner.cli.keyLabel": "Clé API",
   "agents.runner.cli.keyPlaceholder": "Collez la clé API de ce CLI",

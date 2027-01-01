@@ -4317,6 +4317,8 @@ export const en = {
   "agents.runner.cli.resumeCallback": "Complete login",
   "agents.runner.cli.loginDone": "Account signed in and online",
   "agents.runner.cli.loginAccount": "Account sign-in",
+  "agents.runner.cli.keyWaiting": "Waiting for Runner to accept login",
+  "agents.runner.cli.keyBinding": "Binding API key",
   "agents.runner.cli.loginKey": "Bind key",
   "agents.runner.cli.keyLabel": "API key",
   "agents.runner.cli.keyPlaceholder": "Paste this CLI's API key",

@@ -4,6 +4,15 @@ import { AGENT_CLI_KINDS, type AgentCliKind } from "./agents.js";
 /** Dedicated token prefix for a user's personal local runner daemon (never accepted by user/agent APIs). */
 export const RUNNER_CONTROL_TOKEN_PREFIX = "ntr_";
 
+export const KEY_LOGIN_TYPES: RunnerCommandType[] = ["account_login_key", "account_login_gateway"];
+export const KEY_PICKUP_MS = 45_000;
+export const RUNNER_CONFIRM_MS = 180_000;
+
+export function runnerCommandTimeout(type: RunnerCommandType, status: string) {
+  if (KEY_LOGIN_TYPES.includes(type)) return status === "pending" ? KEY_PICKUP_MS : RUNNER_CONFIRM_MS;
+  return type === "runner_update" || type === "runner_restart" ? RUNNER_CONFIRM_MS : Infinity;
+}
+
 /** Strict whitelist of remote control commands a personal runner daemon will execute. */
 export const RUNNER_COMMAND_TYPES = [
   "cli_check",

@@ -4346,6 +4346,8 @@ export const de: Catalogue = {
   "agents.runner.cli.resumeCallback": "Anmeldung abschließen",
   "agents.runner.cli.loginDone": "Konto angemeldet und online",
   "agents.runner.cli.loginAccount": "Konto-Anmeldung",
+  "agents.runner.cli.keyWaiting": "Warten auf Runner",
+  "agents.runner.cli.keyBinding": "API-Schlüssel wird verknüpft",
   "agents.runner.cli.loginKey": "Schlüssel binden",
   "agents.runner.cli.keyLabel": "API-Schlüssel",
   "agents.runner.cli.keyPlaceholder": "API-Schlüssel dieses CLI einfügen",
