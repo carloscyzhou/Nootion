@@ -545,9 +545,12 @@ export const watchToolStream = (
 ) => {
   let geminiTurn = 0;
   let said = { id: "", text: "" };
+  /** Each published sentence needs its own id: Grok assistant events have no message id, and a reused id would overwrite the previous thought. */
+  let saidSeq = 0;
   function publishProgress(aside: string) {
     const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
-    onActivity({ id: `said-${said.id}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
+    saidSeq += 1;
+    onActivity({ id: `said-${saidSeq}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
     said = { id: "", text: "" };
   }
   return lineReader((line) => {

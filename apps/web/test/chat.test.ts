@@ -44,7 +44,7 @@ import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, CopyMarkdownB
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
-import { ChatProcessLog, groupProcessSegments, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
+import { ChatProcessLog, burstsForSteps, groupProcessBursts, groupProcessSegments, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
 const answer = (id: string, seq: number, replyToId: string) => message(id, seq, { fromType: "agent", replyToId });
@@ -776,7 +776,13 @@ it("shows thinking then folded tool records one after another, with thoughts out
   const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
   const tools = [thought("said-1", "先看仓库"), tool("a"), tool("b"), thought("said-2", "再核对测试"), tool("c")];
   expect(groupProcessSegments(tools).map((seg) => seg.map(({ use }) => use.id))).toEqual([["said-1"], ["a", "b"], ["said-2"], ["c"]]);
-  const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
+  expect(groupProcessBursts(tools).map((burst) => burst.map((use) => use.id))).toEqual([["said-1", "a", "b"], ["said-2", "c"]]);
+  expect(burstsForSteps(groupProcessBursts(tools), 2).map((list) => list.map((burst) => burst.map((use) => use.id)))).toEqual([[["said-1", "a", "b"]], [["said-2", "c"]]]);
+  const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
+  expect(live).toContain("再核对测试");
+  expect(live).not.toContain("先看仓库");
+  expect(live).toContain('data-chat-process-item="run_command"');
+  const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
   expect(html).toContain("data-chat-thinking-outside");
   expect(html).toContain("data-chat-tool-group");
   expect(html).toContain("h-7");
@@ -794,6 +800,28 @@ it("shows thinking then folded tool records one after another, with thoughts out
   const outside = html.split("data-chat-tool-group")[0] ?? "";
   expect(outside).toContain("先看仓库");
   expect(outside).not.toContain('data-chat-process-item="run_command"');
+});
+
+it("keeps each step's interactions folded under that step", () => {
+  const at = "2026-12-30T00:00:00.000Z";
+  const tools: AgentToolUse[] = [
+    { id: "plan", at, name: "Plan", what: "", status: "running", steps: [{ title: "Step 1", status: "done" }, { title: "Step 2", status: "running" }] },
+    { id: "said-1", at, name: "Thinking", what: "先看仓库", output: "先看仓库", status: "success" },
+    { id: "a", at, name: "Read", what: "a.ts", status: "success" },
+    { id: "said-2", at, name: "Thinking", what: "再核对测试", output: "再核对测试", status: "success" },
+    { id: "b", at, name: "Read", what: "b.ts", status: "success" },
+  ];
+  const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
+  expect(live).toContain("再核对测试");
+  expect(live).not.toContain("先看仓库");
+  expect(live).toContain("data-step-list");
+  expect(live).toContain("data-step-interactions-toggle");
+  expect(live).not.toContain("data-step-interactions=");
+  const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
+  expect(opened).toContain("Step 1");
+  expect(opened).toContain("Step 2");
+  expect(opened).toContain("data-step-interactions-toggle");
+  expect(opened.indexOf("Step 1")).toBeLessThan(opened.indexOf("Step 2"));
 });
 
 it("keeps earlier public thoughts when a chat trace grows past the tool cap", () => {

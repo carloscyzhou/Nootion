@@ -78,52 +78,79 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
         </div>
       </div>
 
-      {task.steps.length > 0 && (
-        <StepList steps={task.steps.map((step, i) => ({ title: step.title, status: step.done ? "done" : i === currentIdx ? "running" : "pending" }))} />
-      )}
-
-      {/* Fixed-height scrollable tool usage log */}
-      <ToolLog key={task.id} task={task} />
+      {/* Steps keep their interactions folded underneath; the live line above only needs the latest burst. */}
+      <ToolLog key={task.id} task={task} currentIdx={currentIdx} />
     </div>
   );
 }
 
 /** The parts of the work: the one it is at stands out, those done step back, those to come are the quietest. */
-function StepList({ steps }: { steps: AgentPlanStep[] }) {
+function StepList({
+  steps,
+  interactions,
+  openSteps,
+  onToggleStep,
+}: {
+  steps: AgentPlanStep[];
+  /** Folded execution interactions that belong to each step. */
+  interactions?: ReactNode[];
+  openSteps?: Record<number, boolean>;
+  onToggleStep?: (index: number) => void;
+}) {
   return (
     <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas" data-step-list>
       {steps.map((step, i) => {
         const [done, isCurrent] = [step.status === "done", step.status === "running"];
+        const body = interactions?.[i];
+        const open = !!openSteps?.[i];
         return (
           <li
             key={`${i}-${step.title}`}
             data-step-item={done ? "done" : isCurrent ? "current" : "todo"}
-            className={`flex min-h-7 items-start gap-2 px-3 py-1 text-xs transition-colors ${isCurrent ? "bg-fill" : ""}`}
+            className={`text-xs transition-colors ${isCurrent ? "bg-fill" : ""}`}
           >
-            <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center">
-              {done ? (
-                <CheckCircle2 size={14} className="text-good" aria-label={t("agents.tools.stepDone")} />
-              ) : isCurrent ? (
-                <span className="relative flex size-3 items-center justify-center" aria-label={t("agents.tools.stepCurrent")}>
-                  <span className="absolute inline-flex size-3 animate-ping rounded-full bg-accent/40 motion-reduce:hidden" />
-                  <span className="relative inline-flex size-2 rounded-full bg-accent" />
-                </span>
-              ) : (
-                <Circle size={13} className="text-dim/40" aria-label={t("agents.tools.stepTodo")} />
+            <div className="flex min-h-7 items-start gap-2 px-3 py-1">
+              <span className="mt-0.5 flex size-3.5 shrink-0 items-center justify-center">
+                {done ? (
+                  <CheckCircle2 size={14} className="text-good" aria-label={t("agents.tools.stepDone")} />
+                ) : isCurrent ? (
+                  <span className="relative flex size-3 items-center justify-center" aria-label={t("agents.tools.stepCurrent")}>
+                    <span className="absolute inline-flex size-3 animate-ping rounded-full bg-accent/40 motion-reduce:hidden" />
+                    <span className="relative inline-flex size-2 rounded-full bg-accent" />
+                  </span>
+                ) : (
+                  <Circle size={13} className="text-dim/40" aria-label={t("agents.tools.stepTodo")} />
+                )}
+              </span>
+              <span className="w-4 shrink-0 text-xs text-dim tabular-nums">{i + 1}.</span>
+              <span
+                className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
+                  done ? "text-dim line-through decoration-dim/40" : isCurrent ? "font-medium text-ink" : "text-dim/70"
+                }`}
+              >
+                {step.title}
+              </span>
+              {isCurrent && (
+                <Badge variant="neutral" className="shrink-0 text-link">
+                  {t("agents.tools.stepCurrent")}
+                </Badge>
               )}
-            </span>
-            <span className="w-4 shrink-0 text-xs text-dim tabular-nums">{i + 1}.</span>
-            <span
-              className={`min-w-0 flex-1 [overflow-wrap:anywhere] ${
-                done ? "text-dim line-through decoration-dim/40" : isCurrent ? "font-medium text-ink" : "text-dim/70"
-              }`}
-            >
-              {step.title}
-            </span>
-            {isCurrent && (
-              <Badge variant="neutral" className="shrink-0 text-link">
-                {t("agents.tools.stepCurrent")}
-              </Badge>
+              {body && onToggleStep && (
+                <button
+                  type="button"
+                  onClick={() => onToggleStep(i)}
+                  aria-expanded={open}
+                  className="flex h-7 shrink-0 items-center text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                  data-step-interactions-toggle={i}
+                >
+                  <ChevronRight size={14} className={`transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+                </button>
+              )}
+            </div>
+            {body && open && (
+              <div className="space-y-2 px-3 pb-2" data-step-interactions={i}>
+                {body}
+              </div>
             )}
           </li>
         );
@@ -146,6 +173,35 @@ export function groupProcessSegments(tools: AgentToolUse[]): { use: AgentToolUse
     else segments.push([{ use, i }]);
   });
   return segments;
+}
+
+/**
+ * One burst is a public thought plus the tools that follow it, until the next thought.
+ * @param tools Visible process items, already without the plan and private thoughts.
+ * @returns Bursts in chronological order.
+ */
+export function groupProcessBursts(tools: AgentToolUse[]): AgentToolUse[][] {
+  const bursts: AgentToolUse[][] = [];
+  for (const use of tools) {
+    if (use.name === "Thinking" || bursts.length === 0) bursts.push([use]);
+    else bursts[bursts.length - 1]!.push(use);
+  }
+  return bursts;
+}
+
+/**
+ * Puts bursts onto steps in order. Extra bursts stay on the last step.
+ * @param bursts Process bursts from {@link groupProcessBursts}.
+ * @param stepCount How many execution steps there are.
+ * @returns One burst list per step.
+ */
+export function burstsForSteps(bursts: AgentToolUse[][], stepCount: number): AgentToolUse[][][] {
+  const buckets = Array.from({ length: Math.max(stepCount, 0) }, () => [] as AgentToolUse[][]);
+  if (!stepCount) return buckets;
+  bursts.forEach((burst, i) => {
+    buckets[Math.min(i, stepCount - 1)]!.push(burst);
+  });
+  return buckets;
 }
 
 /**
@@ -287,16 +343,17 @@ function ThinkingProseBody({
  * @param task The task whose tools are shown.
  * @param defaultOpen Starts expanded (useful in tests).
  */
-export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; defaultOpen?: boolean }) {
+export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: AgentTaskInfo; defaultOpen?: boolean; currentIdx?: number }) {
   const { spaceId } = useAgentSpace();
   const active = isAtWork(task);
   const [open, setOpen] = useState(defaultOpen || active);
+  const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen, task.id]);
   const query = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
     refetchInterval: active ? 5000 : false,
-    enabled: open,
+    enabled: open || active || (task.steps?.length ?? 0) > 0,
   });
 
   const rawTools = query.data?.tools ?? task.activity?.tools ?? [];
@@ -355,7 +412,7 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
     setUnseen(0);
   };
 
-  if (!active && !visible.length && !task.activity?.toolCalls && !task.steps.length && !open) return null;
+  if (!active && !visible.length && !task.activity?.toolCalls && !(task.steps?.length) && !open) return null;
 
   const filters = [
     ["all", t("agents.activity.all")],
@@ -363,7 +420,10 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
     ["tools", t("agents.tools.title")],
     ["steps", t("agents.tools.plans")],
   ] as const;
-  const segments = groupProcessSegments(tools);
+  const bursts = groupProcessBursts(tools);
+  const latestBurst = bursts.at(-1) ?? [];
+  const stepPlan = (task.steps ?? []).map((step, i) => ({ title: step.title, status: (step.done ? "done" : i === currentIdx ? "running" : "pending") as AgentPlanStep["status"] }));
+  const stepBursts = burstsForSteps(bursts, stepPlan.length);
   const renderTaskItem = (use: AgentToolUse, i: number) => {
     const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
     if (use.name === "Plan" || use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" taskId={task.id} />;
@@ -386,63 +446,89 @@ export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; de
     );
   };
 
+  const renderBurst = (burst: AgentToolUse[]) =>
+    groupProcessSegments(burst).map((seg) => {
+      const { use, i } = seg[0]!;
+      return (
+        <div key={use.id ?? i} className="min-w-0">
+          {use.agentName && <div className="h-5 truncate text-xs font-medium text-dim tabular-nums" title={use.agentName}>{use.agentName} {clock(use.at)}</div>}
+          {renderOpenSegment(seg, expanded, setExpanded, renderTaskItem, active, "task")}
+        </div>
+      );
+    });
+
+  const shownBursts = active ? (latestBurst.length ? [latestBurst] : []) : bursts;
+
   return (
     <div className="space-y-2" data-tool-log>
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex h-7 w-full items-center gap-2 text-left outline-none enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-      >
-        <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
-        <h3 className="min-w-0 truncate text-xs font-semibold text-dim">{t("agents.tools.process")}</h3>
-        <ChevronRight size={16} className={`ml-auto shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
-      </button>
-
-      {open && (
-        <div className="flex h-64 flex-col overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
-          <div className="flex h-9 min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2">
-            {filters.map(([value, label]) => {
-              const count = visible.filter((u) => category(u) === value).length;
-              if (!count && value !== "all" && value !== filter) return null;
-              return <button key={value} type="button" aria-pressed={filter === value} title={label}
-                className="h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-dim tabular-nums outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent aria-pressed:bg-fill aria-pressed:text-ink"
-                onClick={() => { setFilter(value); setExpanded({}); }}>{label}{count ? ` ${count}` : ""}</button>;
-            })}
-          </div>
-          {query.isError ? (
-            <button type="button" className="h-9 text-xs text-bad" onClick={() => void query.refetch()}>{query.error.message} · {t("agents.chat.retry")}</button>
-          ) : query.isPending && !visible.length ? (
-            <div className="h-9 animate-pulse p-2 text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
-          ) : tools.length === 0 ? (
-            <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
-          ) : (
-            <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-2" data-live-tools>
-              {segments.map((seg) => {
-                const { use, i } = seg[0]!;
-                return <div key={use.id ?? i} className="min-w-0">
-                  {use.agentName && <div className="h-5 truncate text-xs font-medium text-dim tabular-nums" title={use.agentName}>{use.agentName} {clock(use.at)}</div>}
-                  {renderOpenSegment(seg, expanded, setExpanded, renderTaskItem, active, "task")}
-                </div>;
-              })}
-            </div>
-          )}
-
-          {!pinned && tools.length > 0 && (
-            <div className="flex h-9 shrink-0 items-center justify-end border-t border-line bg-card px-3">
-              <button
-                type="button"
-                onClick={jumpToBottom}
-                data-tools-scroll-bottom
-                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
-              >
-                <ArrowDown size={13} aria-hidden />
-                <span>{t("agents.tools.scrollBottom")}</span>
-                {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
-              </button>
-            </div>
-          )}
+      {active && stepPlan.length > 0 && latestBurst.length > 0 && (
+        <div className="space-y-2" data-latest-interactions>
+          {renderBurst(latestBurst)}
         </div>
+      )}
+
+      {stepPlan.length > 0 && (
+        <StepList
+          steps={stepPlan}
+          interactions={stepBursts.map((list) => (list.length ? <div className="space-y-2">{list.map((burst) => renderBurst(burst))}</div> : null))}
+          openSteps={openSteps}
+          onToggleStep={(index) => setOpenSteps((prev) => ({ ...prev, [index]: !prev[index] }))}
+        />
+      )}
+
+      {stepPlan.length === 0 && (
+        <>
+          <button
+            type="button"
+            onClick={() => setOpen((v) => !v)}
+            aria-expanded={open}
+            className="flex h-7 w-full items-center gap-2 text-left outline-none enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+          >
+            <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
+            <h3 className="min-w-0 truncate text-xs font-semibold text-dim">{t("agents.tools.process")}</h3>
+            <ChevronRight size={16} className={`ml-auto shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+          </button>
+
+          {open && (
+            <div className="flex h-64 flex-col overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
+              <div className="flex h-9 min-w-0 shrink-0 items-center gap-1 overflow-x-auto border-b border-line px-2">
+                {filters.map(([value, label]) => {
+                  const count = visible.filter((u) => category(u) === value).length;
+                  if (!count && value !== "all" && value !== filter) return null;
+                  return <button key={value} type="button" aria-pressed={filter === value} title={label}
+                    className="h-7 shrink-0 whitespace-nowrap rounded-lg px-2 text-xs text-dim tabular-nums outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent aria-pressed:bg-fill aria-pressed:text-ink"
+                    onClick={() => { setFilter(value); setExpanded({}); }}>{label}{count ? ` ${count}` : ""}</button>;
+                })}
+              </div>
+              {query.isError ? (
+                <button type="button" className="h-9 text-xs text-bad" onClick={() => void query.refetch()}>{query.error.message} · {t("agents.chat.retry")}</button>
+              ) : query.isPending && !visible.length ? (
+                <div className="h-9 animate-pulse p-2 text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+              ) : tools.length === 0 ? (
+                <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
+              ) : (
+                <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-2" data-live-tools>
+                  {shownBursts.map((burst) => renderBurst(burst))}
+                </div>
+              )}
+
+              {!pinned && tools.length > 0 && (
+                <div className="flex h-9 shrink-0 items-center justify-end border-t border-line bg-card px-3">
+                  <button
+                    type="button"
+                    onClick={jumpToBottom}
+                    data-tools-scroll-bottom
+                    className="inline-flex h-7 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
+                  >
+                    <ArrowDown size={13} aria-hidden />
+                    <span>{t("agents.tools.scrollBottom")}</span>
+                    {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </>
       )}
     </div>
   );
@@ -643,6 +729,7 @@ export function ChatProcessLog({
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -780,7 +867,11 @@ export function ChatProcessLog({
           </div>
         );
   };
-  const segments = groupProcessSegments(tools);
+  const bursts = groupProcessBursts(tools);
+  const latestBurst = bursts.at(-1) ?? [];
+  const stepBursts = burstsForSteps(bursts, steps.length);
+  const renderBurst = (burst: AgentToolUse[]) =>
+    groupProcessSegments(burst).map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "chat"));
   const list = (
     <div
       ref={scrollRef}
@@ -791,7 +882,7 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {segments.map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "chat"))}
+      {(active ? (latestBurst.length ? [latestBurst] : []) : steps.length ? [] : bursts).map((burst) => renderBurst(burst))}
     </div>
   );
 
@@ -844,8 +935,15 @@ export function ChatProcessLog({
           {progress}
         </p>
       )}
-      {open && tools.length > 0 && list}
-      {steps.length > 0 && (active || open) && <StepList steps={steps} />}
+      {open && tools.length > 0 && (active || steps.length === 0) && list}
+      {steps.length > 0 && (active || open) && (
+        <StepList
+          steps={steps}
+          interactions={stepBursts.map((list) => (list.length ? <div className="space-y-2">{list.map((burst) => renderBurst(burst))}</div> : null))}
+          openSteps={openSteps}
+          onToggleStep={(index) => setOpenSteps((prev) => ({ ...prev, [index]: !prev[index] }))}
+        />
+      )}
     </div>
   );
 }

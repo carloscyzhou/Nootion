@@ -790,22 +790,14 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html).toContain(t("agents.tools.process"));
   expect(html).toContain(t("agents.tools.title") + " 3");
   expect(html).toContain("data-task-thinking-outside");
-  expect(html).toContain("Inspecting layout details");
   expect(html).toContain("Verifying tests");
-  // Consecutive tools fold into one thin group; thoughts stay between groups.
-  expect(html).toContain("data-tool-group");
-  expect(html).toContain("read_file, edit_file");
-  expect(html).not.toContain('data-tool-row="read_file"');
-  expect(html).not.toContain('data-tool-row="edit_file"');
+  expect(html).not.toContain("Inspecting layout details");
   expect(html).toContain('data-tool-row="run_command"');
   expect(html).toContain("h-7");
   expect(html).not.toContain('data-tool-row="Plan"');
-  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("data-tool-group"));
-  expect(html.indexOf("data-tool-group")).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
-  const outside = html.split("data-tool-group")[0] ?? "";
-  expect(outside).toContain("Inspecting layout details");
-  expect(outside).not.toContain('data-tool-row="run_command"');
+  const outside = html.split('data-tool-row="run_command"')[0] ?? "";
+  expect(outside).toContain("Verifying tests");
 
   const doneTask = task("task-1", "done", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
   const folded = renderToStaticMarkup(
@@ -819,8 +811,23 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   );
   expect(opened).toContain("Inspecting layout details");
   expect(opened).toContain("data-tool-group");
+  expect(opened).toContain("read_file, edit_file");
   expect(opened.indexOf("Inspecting layout details")).toBeLessThan(opened.indexOf("data-tool-group"));
   expect(opened.indexOf("data-tool-group")).toBeLessThan(opened.indexOf("Verifying tests"));
+
+  const stepped = task("task-1", "in_progress", {
+    steps: [{ title: "Inspect", done: true }, { title: "Verify", done: false }],
+    activity: { at, toolCalls: 3, filesChanged: 1, tools },
+  });
+  const steppedHtml = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1 }) })),
+  );
+  expect(steppedHtml).toContain("data-latest-interactions");
+  expect(steppedHtml).toContain("Verifying tests");
+  expect(steppedHtml).not.toContain("Inspecting layout details");
+  expect(steppedHtml).toContain("data-step-list");
+  expect(steppedHtml).toContain("data-step-interactions-toggle");
+  expect(steppedHtml).not.toContain("data-step-interactions=");
 
   const grokTools = [
     ...tools,
@@ -831,7 +838,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const grokHtml = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask }) })),
   );
-  expect(grokHtml).toContain("Inspecting layout details");
+  expect(grokHtml).toContain("Verifying tests");
   expect(grokHtml).not.toContain("long private Grok reasoning dump");
   expect(grokHtml).not.toContain("long private Codex reasoning stream");
 });

@@ -254,7 +254,7 @@ describe("what a command line does", () => {
     const out: ToolActivityUpdate[] = [];
     const read = watchToolStream("/w", (u) => u && out.push(u));
     read(Buffer.from(lines({ type: "item.completed", item: { type: "agent_message", phase: "commentary", id: "a", text: "Checking tests" } }) + "\n"));
-    expect(out[0]).toMatchObject({ id: "said-a", output: "Checking tests" });
+    expect(out[0]).toMatchObject({ id: "said-1", output: "Checking tests" });
     read(Buffer.from(lines({ type: "item.started", item: { type: "command_execution", id: "b", command: "/bin/zsh -lc 'pnpm test'" } }) + "\n"));
     read.flush();
     expect(out.map((u) => u.what)).toEqual(["Checking tests", "pnpm"]);

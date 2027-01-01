@@ -32,6 +32,22 @@ describe("Grok Build stream-json", () => {
     expect(tool.at(-1)).toMatchObject({ status: "success", output: "hi" });
   });
 
+  it("gives each Grok public sentence its own thought id", () => {
+    const seen: { id?: string; name: string; output?: string }[] = [];
+    const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+    const events = [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "先看文件" }] } },
+      { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/package.json" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/package.json" }, result: { success: { content: "{}" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "再核对" }] } },
+      { type: "tool_call", subtype: "started", call_id: "call-b", tool_call: { readToolCall: { args: { path: "/tmp/README.md" } } } },
+    ];
+    feed(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    const thoughts = seen.filter((a) => a.name === "Thinking");
+    expect(thoughts.map((t) => t.id)).toEqual(["said-1", "said-2"]);
+    expect(thoughts.map((t) => t.output)).toEqual(["先看文件", "再核对"]);
+  });
+
   it("reads Grok's camelCase usage", () => {
     expect(readUsage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 50 })).toMatchObject({ inputTokens: 100, outputTokens: 20 });
   });
