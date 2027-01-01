@@ -113,6 +113,18 @@ export interface EvaluateChatAutoCompactInput {
 }
 
 /**
+ * Latest-turn occupancy that can fit in the known window. A count above the window is cumulative usage, not occupancy.
+ * @param tokens Reported context tokens, if any.
+ * @param limit Trusted model window, if known.
+ * @returns The token count, or null when it is missing, negative, or larger than the window.
+ */
+export function measuredContextTokens(tokens: number | null | undefined, limit: number | null | undefined): number | null {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (typeof limit === "number" && Number.isFinite(limit) && limit > 0 && tokens > limit) return null;
+  return Math.round(tokens);
+}
+
+/**
  * Single source of truth for Nootion auto-compact watermark, UI warning, and Runner trigger condition:
  * - `off`: never triggers Nootion auto-compact or alerts (manual `/compact` and CLI native compaction unaffected).
  * - `custom`: compares real latest-turn context tokens against the user's configured threshold.
@@ -129,12 +141,13 @@ export function evaluateChatAutoCompact(input: EvaluateChatAutoCompactInput): Ag
   const safeChars = Math.max(0, Math.round(input.chars));
   const safeMessages = Math.max(0, Math.round(input.messageCount));
   const hasLimit = typeof input.contextLimit === "number" && Number.isFinite(input.contextLimit) && input.contextLimit > 0;
+  const measuredTokens = measuredContextTokens(input.contextTokens, input.contextLimit);
   // A non-zero token reading (or 0 right after compact when no unsummarized messages exist) is real token telemetry;
   // 0 with existing unsummarized messages means the CLI has not reported per-turn tokens.
+  // A count above the known window is cumulative usage and is treated as unmeasured.
   const hasMeasuredTokens =
-    typeof input.contextTokens === "number" &&
-    Number.isFinite(input.contextTokens) &&
-    (input.contextTokens > 0 || (input.contextTokens === 0 && safeMessages === 0));
+    measuredTokens !== null &&
+    (measuredTokens > 0 || (measuredTokens === 0 && safeMessages === 0));
   const eligible = cfg.autoCompactMode !== "off" && safeMessages > CHAT_KEPT_WHOLE;
 
   if (cfg.autoCompactMode === "off") {
@@ -165,12 +178,12 @@ export function evaluateChatAutoCompact(input: EvaluateChatAutoCompactInput): Ag
     unit = "tokens";
     threshold = cfg.autoCompactThreshold!;
     basis = "custom_tokens";
-    current = hasMeasuredTokens ? Math.round(input.contextTokens!) : null;
-  } else if (hasMeasuredTokens && (hasLimit || input.contextTokens! > 0)) {
+    current = hasMeasuredTokens ? measuredTokens : null;
+  } else if (hasMeasuredTokens && (hasLimit || measuredTokens! > 0)) {
     unit = "tokens";
     basis = "tokens";
     threshold = hasLimit ? Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(input.contextLimit! * CHAT_AUTO_COMPACT_TOKEN_RATIO)) : CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS;
-    current = Math.round(input.contextTokens!);
+    current = measuredTokens;
   } else if (hasLimit) {
     unit = "chars";
     basis = "model_chars";

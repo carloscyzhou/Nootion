@@ -306,6 +306,8 @@ export class AgentRunner {
   private readonly replayed = new Set<string>();
   private readonly recoveredSpaces = new Set<string>();
   private readonly taken = new Set<string>();
+  /** Chat mentions seen while another agent owned the turn. After a handoff the same id is answered. */
+  private readonly skippedMentions = new Set<string>();
   /** Inbox messages kept until their conversation turn is settled, so a dropped queue item can be answered later. */
   private readonly held = new Map<string, { spaceId: string; message: AgentMessageInfo }>();
   private readonly toAnswer: { spaceId: string; message: AgentMessageInfo }[] = [];
@@ -1230,10 +1232,18 @@ export class AgentRunner {
       const recover = this.recoveredSpaces.has(spaceId) ? "" : "&recoverChats=1";
       const { messages, recoveredIds } = await this.api<{ messages: AgentMessageInfo[]; recoveredIds?: string[] }>("GET", `/spaces/${encodeURIComponent(spaceId)}/agents/messages/inbox?limit=50${recover}`);
       for (const message of messages) {
-        if (this.taken.has(message.id)) continue;
-        this.taken.add(message.id);
-        if (recoveredIds?.includes(message.id)) this.replayed.add(message.id);
         const me = this.me.find((s) => s.spaceId === spaceId)?.agent;
+        // A mention skipped while another agent owned the turn can come back after a handoff. A turn we already tried stays skipped.
+        const handedHere =
+          this.skippedMentions.has(message.id) &&
+          !!me &&
+          message.threadId.startsWith("chat:") &&
+          message.toAgentId === me.id &&
+          !this.held.has(message.id);
+        if (this.taken.has(message.id) && !handedHere) continue;
+        this.taken.add(message.id);
+        if (handedHere) this.skippedMentions.delete(message.id);
+        if (recoveredIds?.includes(message.id)) this.replayed.add(message.id);
         const named = !!me && (message.toAgentId === me.id || message.mentions.includes(me.id));
         if (named) this.log("info", `Message from ${message.senderName} (${message.kind}): ${short(message.body)}`);
         if (this.config.onMessage) {
@@ -1256,7 +1266,10 @@ export class AgentRunner {
           ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
           continue;
         }
-        if (!named || !(await this.expectsAnswer(message, me))) continue;
+        if (!named || !(await this.expectsAnswer(message, me))) {
+          if (me && message.threadId.startsWith("chat:") && message.toAgentId && message.toAgentId !== me.id) this.skippedMentions.add(message.id);
+          continue;
+        }
         this.held.set(message.id, { spaceId, message });
         if (message.interrupt && message.threadId.startsWith("chat:")) this.interruptChat(spaceId, message);
         else {
@@ -1790,7 +1803,11 @@ export class AgentRunner {
       const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
         if (!opts?.updateContext) return {};
         const limit = resolveTrustedLimit(ctxLimit, ranModel || fallbackModel);
-        if (ctxTokens !== undefined) return { contextTokens: ctxTokens, contextLimit: limit };
+        if (ctxTokens !== undefined) {
+          // Cumulative usage can exceed the window. Clear the stored count so the ring does not show a percent above 100.
+          if (limit !== null && ctxTokens > limit) return { contextTokens: null, contextLimit: limit };
+          return { contextTokens: ctxTokens, contextLimit: limit };
+        }
         if (limit !== null && limit !== (ctx.chat.contextLimit ?? null)) return { contextLimit: limit };
         return {};
       };

@@ -13,6 +13,7 @@ import {
   CONTEXT_PACK_DEFAULTS,
   lastTools,
   leanJson,
+  measuredContextTokens,
   modelCatalog,
   modelToRun,
   MAX_SAME_REASON_BLOCK_CYCLES,
@@ -3917,7 +3918,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const usedInput = withFallbackModel(input, chatAgent, { chat });
       const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
       if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, chatAgent.id, usedInput);
-      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextTokens !== undefined) {
+        const limit = input.contextLimit ?? chat.contextLimit;
+        chatPatch.contextTokens = input.contextTokens === null ? null : measuredContextTokens(input.contextTokens, limit);
+      }
       if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
       if (Object.keys(chatPatch).length > 0) {
         db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
@@ -3990,7 +3994,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (chat && memberOf(chat.spaceId)) {
       const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
       if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, usedBy, usedInput);
-      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextTokens !== undefined) {
+        const limit = input.contextLimit ?? chat.contextLimit;
+        chatPatch.contextTokens = input.contextTokens === null ? null : measuredContextTokens(input.contextTokens, limit);
+      }
       if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
       if (Object.keys(chatPatch).length > 0) {
         db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();

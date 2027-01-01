@@ -408,6 +408,51 @@ describe("what a command line does", () => {
     expect(once[0]?.output).toBe("哈哈");
   });
 
+  it("keeps a later Grok sentence after a checklist, and does not repeat the plan", () => {
+    const opening = "我先看你发的截图。";
+    const later = "截图里你的提问被中断了。";
+    const checklist = "- [ ] 查看截图与当前仓库状态\n- [ ] 确认五项失败测试及原因\n- [ ] 查清交接为何耗时、问题出在哪\n- [ ] 用中文说明结论";
+    const whole = `${opening}\n${checklist}`;
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    for (const event of [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: opening }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: whole }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" }, result: { success: { content: "a" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: later }] }, timestamp_ms: 3 },
+      { type: "tool_call", subtype: "started", call_id: "tb", tool_call: { readToolCall: { args: { path: "/w/b.ts" } } } },
+    ]) read(Buffer.from(`${JSON.stringify(event)}\n`));
+    read.flush();
+    const thoughts = out.filter((u) => u.name === "Thinking").map((u) => u.output);
+    expect(thoughts).toEqual([opening, later]);
+    const plans = out.filter((u) => u.steps);
+    expect(plans.at(-1)?.steps?.map((s) => s.title)).toEqual([
+      "查看截图与当前仓库状态",
+      "确认五项失败测试及原因",
+      "查清交接为何耗时、问题出在哪",
+      "用中文说明结论",
+    ]);
+  });
+
+  it("does not treat Grok result usage as context occupancy after tool calls", () => {
+    const grok = lines(
+      { type: "thinking", subtype: "delta", text: "plan" },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "开始" }] }, timestamp_ms: 1 },
+      { type: "tool_call", subtype: "started", call_id: "call-1", tool_call: { shellToolCall: { args: { command: "echo ok" } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "检查完成。" }] } },
+      { type: "result", subtype: "success", result: "开始检查完成。", usage: { inputTokens: 2_367_217, outputTokens: 40 } },
+    );
+    const parsed = parseCliUsageAndOutput(asOneAnswer(grok), () => 500_000);
+    expect(parsed.text).toBe("检查完成。");
+    expect(parsed.inputTokens).toBe(2_367_217);
+    expect(parsed.contextTokens).toBeUndefined();
+    const progress: RunProgress[] = [];
+    const watcher = watchRun((p) => progress.push(p));
+    watcher(Buffer.from(`${grok}\n`));
+    expect(progress.some((p) => (p.contextTokens ?? 0) > 500_000)).toBe(false);
+  });
+
   it("keeps thinking deltas and Codex reasoning out while parsing Codex --json tool events", () => {
     const out: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && out.push(u));

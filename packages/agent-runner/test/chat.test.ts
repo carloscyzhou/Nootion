@@ -118,6 +118,11 @@ describe("what was said in a conversation", () => {
     ).toMatchObject({ mode: "off", enabled: false, nearThreshold: false, shouldCompact: false });
     expect(toCompress(msgs10, { autoCompactMode: "off", contextTokens: 250_000, contextLimit: 258_400 })).toBeNull();
 
+    // Cumulative usage above the window is not occupancy and must not force a compact.
+    expect(
+      evaluateChatAutoCompact({ mode: "custom", customThreshold: 100_000, customUnit: "tokens", chars: 26_000, messageCount: 10, contextTokens: 2_367_217, contextLimit: 500_000 }),
+    ).toMatchObject({ current: null, shouldCompact: false, nearThreshold: false });
+
     // 8. Emoji / surrogate-pair char counting matches SQLite LENGTH(body) (Unicode code points, not UTF-16 code units)
     const emoji300 = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "😀".repeat(300) }));
     expect(chatTextLength("😀".repeat(300))).toBe(300);

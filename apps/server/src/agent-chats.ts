@@ -14,6 +14,7 @@ import {
   LOW,
   dispatch,
   evaluateChatAutoCompact,
+  measuredContextTokens,
   extractReferencedChats,
   isBuiltInCli,
   isKnownKind,
@@ -499,6 +500,7 @@ export function createAgentChats(app: FastifyInstance) {
         fromAgentId: agentMessages.fromAgentId,
         toAgentId: agentMessages.toAgentId,
         mentions: agentMessages.mentions,
+        readBy: agentMessages.readBy,
         kind: agentMessages.kind,
         replyToId: agentMessages.replyToId,
         interrupt: agentMessages.interrupt,
@@ -521,7 +523,10 @@ export function createAgentChats(app: FastifyInstance) {
       return (ident?.runningTaskIds ?? []).includes(`${CHAT_WORK}${chat.id}`);
     });
     if (!force && stillRunning) return;
-    for (const m of stranded) db.update(agentMessages).set({ toAgentId: chat.agentId }).where(eq(agentMessages.id, m.id)).run();
+    for (const m of stranded) {
+      // The next agent may already have read this as a mention. Clear that so the inbox delivers it again.
+      db.update(agentMessages).set({ toAgentId: chat.agentId, readBy: m.readBy.filter((id) => id !== chat.agentId) }).where(eq(agentMessages.id, m.id)).run();
+    }
     app.liveEvents?.notifyAgentsChanged(chat.spaceId);
   }
 
@@ -641,13 +646,14 @@ export function createAgentChats(app: FastifyInstance) {
     const stats = unsummarizedStatsOf(row.id, row.summarizedSeq);
     const compactCfg = normalizeChatAutoCompactConfig(row);
     const effectiveLimit = row.contextLimit ?? resolveModelContextLimit(row.agentId, row.model);
+    const occupancy = measuredContextTokens(row.contextTokens, effectiveLimit);
     const autoCompact = evaluateChatAutoCompact({
       mode: compactCfg.autoCompactMode,
       customThreshold: compactCfg.autoCompactThreshold,
       customUnit: compactCfg.autoCompactUnit,
       chars: stats.chars,
       messageCount: stats.messageCount,
-      contextTokens: row.contextTokens ?? null,
+      contextTokens: occupancy,
       contextLimit: effectiveLimit,
     });
     return {
@@ -659,7 +665,7 @@ export function createAgentChats(app: FastifyInstance) {
       waiting: isWaiting,
       runningTasksCount,
       tokensUsed,
-      contextTokens: row.contextTokens ?? null,
+      contextTokens: occupancy,
       contextLimit: effectiveLimit,
       autoCompact,
       liveStatus: latestTool ? (latestTool.what || latestTool.name) : null,
@@ -729,6 +735,7 @@ export function createAgentChats(app: FastifyInstance) {
     const stats = unsummarizedStatsOf(chat.id, chat.summarizedSeq);
     const compactCfg = normalizeChatAutoCompactConfig(chat);
     const effectiveLimit = chat.contextLimit ?? resolveModelContextLimit(chat.agentId, chat.model);
+    const occupancy = measuredContextTokens(chat.contextTokens, effectiveLimit);
     return {
       id: chat.id,
       spaceId: chat.spaceId,
@@ -742,7 +749,7 @@ export function createAgentChats(app: FastifyInstance) {
       summary: clean(chat.summary),
       summarizedSeq: chat.summarizedSeq,
       ...compactCfg,
-      contextTokens: chat.contextTokens ?? null,
+      contextTokens: occupancy,
       contextLimit: effectiveLimit,
       autoCompact: evaluateChatAutoCompact({
         mode: compactCfg.autoCompactMode,
@@ -750,7 +757,7 @@ export function createAgentChats(app: FastifyInstance) {
         customUnit: compactCfg.autoCompactUnit,
         chars: stats.chars,
         messageCount: stats.messageCount,
-        contextTokens: chat.contextTokens ?? null,
+        contextTokens: occupancy,
         contextLimit: effectiveLimit,
       }),
       archived,
@@ -1936,7 +1943,10 @@ export function createAgentChats(app: FastifyInstance) {
 
       db.transaction(() => {
         transferReviews(chat, next.id);
-        db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
+        for (const m of open) {
+          // The next agent may already have read this mention. Clear that so its inbox delivers the turn again.
+          db.update(agentMessages).set({ toAgentId: next.id, readBy: m.readBy.filter((id) => id !== next.id) }).where(eq(agentMessages.id, m.id)).run();
+        }
         db.update(agentChats)
           .set({
             agentId: next.id,
@@ -2503,10 +2513,7 @@ export function createAgentChats(app: FastifyInstance) {
         const live = liveActivity.get(chat.id);
         const liveMatches = Boolean(live && (!live.replyToId || open.some((m) => m.id === live.replyToId)));
         const liveProgressMs = liveMatches && live?.progressAt ? Date.parse(live.progressAt) : 0;
-        const liveBeatMs = liveMatches && live?.heartbeatAt ? Date.parse(live.heartbeatAt) : 0;
         const lastProgressMs = Math.max(active.createdAt.getTime(), Number.isFinite(liveProgressMs) ? liveProgressMs : 0);
-        /** Hidden thinking still heartbeats, so a live CLI is not treated as stalled. */
-        if (Number.isFinite(liveBeatMs) && nowMs - liveBeatMs < CHAT_STALLED_MS) continue;
         if (nowMs - lastProgressMs < CHAT_STALLED_MS) {
           const prev = unresponsiveState.get(chat.id);
           if (prev && prev.replyToId === active.id && Date.parse(prev.info.lastProgressAt) < lastProgressMs) {

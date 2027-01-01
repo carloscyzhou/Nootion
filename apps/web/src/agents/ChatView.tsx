@@ -787,7 +787,9 @@ interface ChatContextProps {
 
 function contextUsage({ contextLimit, contextTokens }: ChatContextProps) {
   const limit = contextLimit && contextLimit > 0 ? contextLimit : 0;
-  const used = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
+  const reported = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
+  // A count above the window is cumulative usage, not occupancy. Show the pending mark instead of a percent over 100.
+  const used = reported != null && limit && reported > limit ? null : reported;
   const pending = Boolean(limit) && used == null;
   const pct = limit && used != null ? Math.round(100 * used / limit) : null;
   const usage = t("agents.chat.context.tokens", { current: used == null ? "–" : used.toLocaleString(), max: limit ? limit.toLocaleString() : "–" });

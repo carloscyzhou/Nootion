@@ -90,7 +90,10 @@ describe("what a run is and uses", () => {
     expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", ran: { model: "claude-opus-5-6", effort: "high", saves: false } });
     const tools = async (q = "") => (await admin.get(url(`/tasks/${task.id}/tools${q}`))).json().tools;
     await expect.poll(() => tools(), { timeout: 5000 }).toMatchObject([{ output: long.slice(-1400), truncated: true }]);
-    expect(await tools("?id=t1")).toMatchObject([{ id: "t1", output: long }]);
+    const listed = (await tools()) as AgentToolUse[];
+    const stored = listed.find((item) => item.id === "t1" || item.id?.startsWith("t1-"));
+    expect(stored).toBeTruthy();
+    expect(await tools(`?id=${stored!.id}`)).toMatchObject([{ id: stored!.id, output: long }]);
     end();
     // Each counted once.
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
@@ -203,7 +206,7 @@ describe("how far a task is", () => {
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
     const tools = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
     expect(tools).toHaveLength(3);
-    expect(tools.find((x) => x.id === "2")).toMatchObject({ name: "Bash", ok: false, ms: 9, output: "TOKEN=[REDACTED] failed" });
+    expect(tools.find((x) => x.id === "2" || x.id?.startsWith("2-"))).toMatchObject({ name: "Bash", ok: false, ms: 9, output: "TOKEN=[REDACTED] failed" });
     const events = await eventsOf(`&taskId=${task.id}`);
     expect(events.map((e) => e.eventType).reverse()).toEqual(["task_created", "task_claimed", "task_progress", "task_activity", "task_activity", "task_submitted"]);
     // The log is only added to: each entry has what is new since the one before, and the rest comes at the end.
@@ -290,9 +293,9 @@ describe("how far a task is", () => {
     expect(tools).toHaveLength(2);
     expect(finalChild.activity?.toolCalls).toBe(2);
 
-    const first = tools.find((t) => t.id === "call_01")!;
+    const first = tools.find((t) => t.id === "call_01" || t.id?.startsWith("call_01-"))!;
     expect(first).toMatchObject({
-      id: "call_01",
+      id: first.id,
       name: "Bash",
       what: "Run auth check",
       status: "success",
@@ -314,7 +317,7 @@ describe("how far a task is", () => {
     expect(first.output).not.toContain("supersecret");
     expect(first.output!.length).toBeLessThanOrEqual(2000);
 
-    const second = tools.find((t) => t.id === "call_02")!;
+    const second = tools.find((t) => t.id === "call_02" || t.id?.startsWith("call_02-"))!;
     expect(second.status).toBe("interrupted");
     expect(second.statusReason).toBe("process_ended");
     expect(second.outputState).toBe("uncollected");

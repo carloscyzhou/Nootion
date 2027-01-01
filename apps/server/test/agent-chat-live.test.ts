@@ -710,6 +710,44 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
   expect((await call(worker.token, url(`/chats/${chat.id}/context`))).context.pendingIds).toEqual([first.id, second.id]);
 });
 
+it("redelivers a handed-off chat message the next agent already read as a mention", async () => {
+  const projectId = (await admin.post(url("/projects"), { name: "Handoff" })).json().project.id as string;
+  const { token, agent, baseUrl } = await begin(null);
+  const chat = (await admin.post(url("/chats"), { agentId: agent.id, projectId })).json().chat as AgentChatInfo;
+  const worker = (await admin.post(url("/tokens"), { name: "backup-read", kind: "gemini-cli" })).json();
+  const call = async (key: string, path: string, payload?: object) => {
+    const res = await app.inject({ method: payload ? "POST" : "GET", url: path,
+      headers: { authorization: `Bearer ${key}` }, ...(payload ? { payload } : {}) });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+  await call(worker.token, "/api/agents/heartbeat", { status: "idle" });
+  const backup = new AgentRunner({
+    baseUrl, agentToken: worker.token, kind: "gemini-cli", repoDir, dataDir: repoDir, autoReview: false,
+    disableQuotaProbe: true, fallbackPollIntervalMs: 200, log: () => {},
+    answerer: async ({ prompt }) => ({ text: prompt?.includes("Name the conversation") ? "交接" : "接手后已回答", tokensUsed: 1, costCentsUsed: 0 }),
+  });
+  try {
+    await backup.start();
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "哪五项失败的测试？" })).json().message as AgentMessageInfo;
+    expect(asked.mentions).toContain(worker.agent.id);
+    await vi.waitFor(async () => {
+      const state = (await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] };
+      expect(state.messages.find((m) => m.id === asked.id)?.readBy).toContain(worker.agent.id);
+    }, { timeout: 8000 });
+    expect(((await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] }).messages.some((m) => m.body === "接手后已回答")).toBe(false);
+    await call(token, "/api/agents/heartbeat", { status: "idle", quota: { state: "exhausted" } });
+    await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: worker.agent.id, backupModel: "gemini-2.5-pro", backupEffort: "high" });
+    expect((await call(token, url(`/chats/${chat.id}/quota-handoff`), { messageId: asked.id })).moved).toBe(true);
+    await vi.waitFor(async () => {
+      const state = (await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] };
+      expect(state.messages.some((m) => m.body === "接手后已回答")).toBe(true);
+    }, { timeout: 8000 });
+  } finally {
+    await backup.stop();
+  }
+});
+
 it("recalls the active message without dropping an already queued follow-up", async () => {
   let started = false;
   const { chat, say, read } = await begin(async ({ prompt, signal }) => {
@@ -1037,6 +1075,11 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   const m7 = await say("msg6-" + "b".repeat(7400));
 
   const gpt6Read = (await read()).chat;
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 2_367_217, contextLimit: 500_000 });
+  expect((await read()).chat.contextTokens).toBeNull();
+  expect((await read()).chat.autoCompact?.shouldCompact).toBe(false);
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 48_000, contextLimit: 258_400 });
+
   expect(gpt6Read).toMatchObject({
     contextTokens: 48_000,
     contextLimit: 258_400,

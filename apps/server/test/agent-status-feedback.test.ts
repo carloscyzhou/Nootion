@@ -147,7 +147,7 @@ describe("task cancellation feedback and execution stop", () => {
     // Wait for the asynchronous progress batch before testing interruption of a recorded tool.
     await soon(async () => {
       const tools = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
-      expect(tools.find((t) => t.id === "tool-long")?.status).toBe("running");
+      expect(tools.find((t) => t.id === "tool-long" || t.id?.startsWith("tool-long-"))?.status).toBe("running");
     });
 
     // Human cancels the running task.
@@ -167,7 +167,7 @@ describe("task cancellation feedback and execution stop", () => {
 
     // Running tools were finalized as interrupted (not left spinning).
     const tools = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
-    expect(tools.find((t) => t.id === "tool-long")).toMatchObject({ status: "interrupted", statusReason: "task_cancelled" });
+    expect(tools.find((t) => t.id === "tool-long" || t.id?.startsWith("tool-long-"))).toMatchObject({ status: "interrupted", statusReason: "task_cancelled" });
 
     // Task thread includes cancellation system notice.
     const thread = (await admin.get(url(`/messages/thread?taskId=${task.id}`))).json().messages as AgentMessageInfo[];

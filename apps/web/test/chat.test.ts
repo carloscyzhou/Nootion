@@ -1191,7 +1191,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(ring).toContain('aria-expanded="false"');
     expect(ring).not.toContain('type="range"');
     expect(ring).not.toContain("data-context-compact-button");
-    expect(render(ChatContextRing, true, 101000, 100000)).toContain("101%");
+    expect(render(ChatContextRing, true, 101000, 100000)).toContain("–");
+    expect(render(ChatContextRing, true, 101000, 100000)).not.toContain("101%");
     expect(render(ChatContextRing, true, 100, null)).toBe("");
     expect(render(ChatContextRing, true, 0, 100000)).toContain("0%");
     const pending = render(ChatContextRing, true, null, 100000);
