@@ -52,7 +52,7 @@ import { ProbeDetails } from "./ProbeDetails";
 import { useMobileHeader } from "./mobileHeader";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
-import { Timeline } from "./Timeline";
+import { TaskCollabPane } from "./TaskCollabPane";
 import { ProgressSection } from "./ToolLog";
 import { UsageTable, usageText, withRest } from "./Usage";
 
@@ -369,7 +369,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             label={task.title}
             options={[
               { value: "details", label: t("agents.view.details") },
-              { value: "activity", label: t("agents.activity") },
+              { value: "activity", label: t("agents.collab.exchanges") },
             ]}
             value={mobileTab}
             onChange={setMobileTab}
@@ -380,9 +380,9 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       {/* Desktop split panes (@4xl+): independently scrollable details and activity */}
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
-        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.activity")}>
-          <h2 className="mb-3 shrink-0 px-4 text-sm font-semibold tracking-tight text-ink">{t("agents.activity")}</h2>
-          <Timeline key={task.id} taskId={task.id} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
+        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.collab.exchanges")}>
+          <h2 className="mb-3 shrink-0 px-4 text-sm font-semibold tracking-tight text-ink">{t("agents.collab.exchanges")}</h2>
+          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
         </section>
       </div>
 
@@ -401,10 +401,10 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             {detailsBody}
           </div>
         ) : (
-          <section className="flex min-h-0 flex-1 flex-col overflow-hidden pt-3.5" aria-label={t("agents.activity")}>
-            <Timeline
+          <section className="flex min-h-0 flex-1 flex-col overflow-hidden pt-3.5" aria-label={t("agents.collab.exchanges")}>
+            <TaskCollabPane
               key={task.id}
-              taskId={task.id}
+              task={task}
               sendBack={sendBack}
               onSentBack={() => setSendBack(0)}
               onScrollTop={(top, metrics) => mobileHeader.reportScroll(top, metrics)}

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
-import type { AgentChatInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
+import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
 import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
 import { chatTaskList, mergeChatMessages, reconcileChatWindow } from "../src/agents/ChatView";
-import { buildTaskChain } from "../src/agents/CollaborationView";
+import { buildTaskChain, executorPeople, initiatorPeople, reviewerPeople } from "../src/agents/CollaborationView";
+import { stepsAfter } from "../src/agents/TaskCollabPane";
+import { stepsFromPlan, toolsInWindow } from "../src/agents/ToolLog";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
 import { chatScrollPosition, nextMobileHeaderState } from "../src/agents/mobileHeader";
 
@@ -288,5 +290,47 @@ describe("Stage 2 UI helpers", () => {
   it("derives thumbnail URLs only for internal attachment URLs", () => {
     expect(attachmentThumbnailUrl("/api/attachments/abc-123")).toBe("/api/attachments/abc-123/thumbnail");
     expect(attachmentThumbnailUrl("https://example.com/pic.png")).toBeNull();
+  });
+
+  it("names initiators, executors, and final reviewers without treating every asker as a reviewer", () => {
+    const agent = { id: "ag-1", name: "zxt-gb", kind: "grok", revokedAt: null } as AgentInfo;
+    const worker = { id: "ag-2", name: "zxt-key", kind: "grok", revokedAt: null } as AgentInfo;
+    const task = makeTask({
+      createdByType: "agent",
+      createdById: "ag-1",
+      createdByName: "zxt-gb",
+      initiatorName: "zxt-gb",
+      initiatorChats: [
+        { id: "c-1", title: "账号合并", agentId: "ag-chat" },
+        { id: "c-2", title: "侧栏返修", agentId: "ag-chat-2" },
+      ],
+      reviewChats: [{ id: "c-1", title: "账号合并", agentId: "ag-chat" }],
+      rounds: [
+        { round: 1, kind: "initial", startedAt: "2026-12-31T00:00:00.000Z", submittedAt: null, finishedAt: null, agentId: "ag-2", agentName: "zxt-key", branch: null, commits: [], filesChanged: [], testResult: null, resultSummary: null, reviewDecision: null, reviewComment: null, tokensUsed: 0, cliSessionId: null, fallbackReason: null },
+      ],
+      assigneeAgentId: "ag-3",
+      assigneeAgentIds: ["ag-3"],
+      assigneeName: "zxt-codex",
+      usageBy: [{ agentId: "ag-3", name: "zxt-codex", model: "", inputTokens: 0, outputTokens: 0, totalTokens: 0 }],
+      reviewerAgentId: "ag-1",
+      reviewerName: "zxt-gb",
+    });
+    expect(initiatorPeople(task, [agent, worker], () => null).map((person) => person.name)).toEqual(["账号合并", "侧栏返修", "zxt-gb"]);
+    expect(executorPeople(task, [agent, worker]).map((person) => person.name)).toEqual(["zxt-key", "zxt-codex"]);
+    expect(reviewerPeople(task, [agent, worker]).map((person) => person.name)).toEqual(["账号合并", "zxt-gb"]);
+    const solo = makeTask({ createdByType: "agent", createdById: "ag-1", createdByName: "zxt-gb", initiatorName: "zxt-gb", reviewerAgentId: "ag-1", reviewerName: "zxt-gb" });
+    expect(initiatorPeople(solo, [agent], () => null).map((person) => person.name)).toEqual(["zxt-gb"]);
+    expect(reviewerPeople(solo, [agent]).map((person) => person.name)).toEqual(["zxt-gb"]);
+  });
+
+  it("places thoughts and tools between collaboration messages, and reads the checklist that followed", () => {
+    const tools = [
+      { id: "said-1", at: "2026-12-31T01:00:00.000Z", name: "Thinking", what: "先看", status: "success" as const },
+      { id: "plan-1", at: "2026-12-31T01:01:00.000Z", name: "Plan", what: "1/2", output: "[x] 定位\n[ ] 修复", status: "success" as const },
+      { id: "said-2", at: "2026-12-31T02:00:00.000Z", name: "Thinking", what: "再改", status: "success" as const },
+    ];
+    expect(toolsInWindow(tools, "2026-12-31T00:30:00.000Z", "2026-12-31T01:30:00.000Z").map((use) => use.id)).toEqual(["said-1", "plan-1"]);
+    expect(stepsFromPlan("[x] 定位\n[ ] 修复").map((step) => step.title)).toEqual(["定位", "修复"]);
+    expect(stepsAfter(tools.slice(0, 2), false, []).map((step) => step.status)).toEqual(["done", "running"]);
   });
 });

@@ -1187,11 +1187,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
           const title = db.select({ title: agentChats.title }).from(agentChats).where(eq(agentChats.id, row.sourceChatId)).get()?.title;
           if (title) return title;
         }
-        if (row.createdByType === "agent") {
-          const kind = db.select({ kind: agents.kind }).from(agents).where(eq(agents.id, row.createdById)).get()?.kind;
-          if (kind && !isBuiltInCli(kind)) return agentNames.get(row.createdById) ?? null;
-        }
-        return row.initiatorUserId ? (userNames.get(row.initiatorUserId) ?? null) : null;
+        if (row.createdByType === "agent") return agentNames.get(row.createdById) ?? null;
+        return row.initiatorUserId ? (userNames.get(row.initiatorUserId) ?? null) : (userNames.get(row.createdById) ?? null);
       })(),
       dispatcherAgentId: row.dispatcherAgentId ?? null,
       dispatcherName: row.dispatcherAgentId ? (agentNames.get(row.dispatcherAgentId) ?? null) : null,
@@ -1202,6 +1199,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       revisions: row.revisions ?? [],
       sourceChatId: row.sourceChatId ?? null,
       sourceChatTitle: row.sourceChatId ? (db.select({ title: agentChats.title }).from(agentChats).where(eq(agentChats.id, row.sourceChatId)).get()?.title ?? null) : null,
+      initiatorChats: taskChatsOf(row.id, row.sourceChatId),
+      reviewChats: reviewChatsOf(row.id),
       shareResults: row.shareResults ?? true,
     };
   }
@@ -5625,6 +5624,64 @@ export function createAgentCollaboration(app: FastifyInstance) {
   const acceptsOwn = (task: TaskRow, agentId: string): boolean =>
     task.createdByType === "agent" && task.createdById === agentId && !parentOf(agentId) &&
     (!task.reviewerAgentId || task.reviewerAgentId === agentId);
+
+  /**
+   * Conversations linked to a task, in the order they first asked.
+   * @param taskId Task whose linked conversations are read.
+   * @param sourceChatId Conversation that created the task, kept even when the link row is missing.
+   */
+  const taskChatsOf = (taskId: string, sourceChatId: string | null) => {
+    const linked = db
+      .select({ id: agentChats.id, title: agentChats.title, agentId: agentChats.agentId })
+      .from(agentTaskChats)
+      .innerJoin(agentChats, eq(agentChats.id, agentTaskChats.chatId))
+      .leftJoin(agentMessages, eq(agentMessages.id, agentTaskChats.messageId))
+      .where(eq(agentTaskChats.taskId, taskId))
+      .orderBy(asc(agentMessages.seq))
+      .all();
+    if (sourceChatId && !linked.some((chat) => chat.id === sourceChatId)) {
+      const source = db.select({ title: agentChats.title, agentId: agentChats.agentId }).from(agentChats).where(eq(agentChats.id, sourceChatId)).get();
+      if (source?.title) linked.unshift({ id: sourceChatId, title: source.title, agentId: source.agentId });
+    }
+    return linked;
+  };
+
+  /**
+   * Conversations that review a task: those still waiting, and those that already wrote a review.
+   * A conversation that only added requirements is left out.
+   * @param taskId Task whose reviewers are read.
+   */
+  const reviewChatsOf = (taskId: string) => {
+    const waiting = reviewChats(taskId).map((chat) => ({
+      id: chat.id,
+      title: db.select({ title: agentChats.title }).from(agentChats).where(eq(agentChats.id, chat.id)).get()?.title ?? "",
+      agentId: chat.agentId,
+    }));
+    const reviewedAgents = new Set(
+      db
+        .select({ fromAgentId: agentMessages.fromAgentId })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.taskId, taskId), eq(agentMessages.kind, "review_result")))
+        .all()
+        .map((row) => row.fromAgentId)
+        .filter((id): id is string => !!id),
+    );
+    const seen = new Set(waiting.map((chat) => chat.id));
+    if (reviewedAgents.size) {
+      const linked = db
+        .select({ id: agentChats.id, title: agentChats.title, agentId: agentChats.agentId })
+        .from(agentTaskChats)
+        .innerJoin(agentChats, eq(agentChats.id, agentTaskChats.chatId))
+        .where(eq(agentTaskChats.taskId, taskId))
+        .all();
+      for (const chat of linked) {
+        if (seen.has(chat.id) || !chat.agentId || !reviewedAgents.has(chat.agentId)) continue;
+        seen.add(chat.id);
+        waiting.push({ id: chat.id, title: chat.title, agentId: chat.agentId });
+      }
+    }
+    return waiting;
+  };
 
   /** The conversations that review a task, one after the other, as they asked for it: whoever answers in them now. */
   const reviewChats = (taskId: string) =>

@@ -802,7 +802,7 @@ it("shows thinking then folded tool records one after another, with thoughts out
   expect(outside).not.toContain('data-chat-process-item="run_command"');
 });
 
-it("keeps each step's interactions folded under that step", () => {
+it("keeps the step checklist free of an expand arrow", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tools: AgentToolUse[] = [
     { id: "plan", at, name: "Plan", what: "", status: "running", steps: [{ title: "Step 1", status: "done" }, { title: "Step 2", status: "running" }] },
@@ -815,12 +815,13 @@ it("keeps each step's interactions folded under that step", () => {
   expect(live).toContain("再核对测试");
   expect(live).not.toContain("先看仓库");
   expect(live).toContain("data-step-list");
-  expect(live).toContain("data-step-interactions-toggle");
+  expect(live).not.toContain("data-step-interactions-toggle");
   expect(live).not.toContain("data-step-interactions=");
   const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
   expect(opened).toContain("Step 1");
   expect(opened).toContain("Step 2");
-  expect(opened).toContain("data-step-interactions-toggle");
+  expect(opened).toContain("先看仓库");
+  expect(opened).not.toContain("data-step-interactions-toggle");
   expect(opened.indexOf("Step 1")).toBeLessThan(opened.indexOf("Step 2"));
 });
 

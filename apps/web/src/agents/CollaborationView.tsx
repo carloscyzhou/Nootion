@@ -1,17 +1,14 @@
 import { useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { ArrowRight, ChevronDown, ChevronRight, GitBranch, Link2, MessageSquare, RotateCcw } from "lucide-react";
-import { isBuiltInCli, t, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
+import { ArrowRight, ChevronRight, GitBranch, Link2, RotateCcw } from "lucide-react";
+import { t, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
-import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
 import { isAtWork } from "./Board";
-import { holdersOf, progressText, spacePath, useAgentSpace } from "./data";
-import { AgentMark, agentState, Ago, cardClass, CopyMarkdownButton, headingClass, LastSign, StatusText } from "./parts";
+import { holdersOf, progressText, useAgentSpace } from "./data";
+import { AgentMark, Ago, cardClass, headingClass, LastSign, StatusText } from "./parts";
 import { ProgressSection } from "./ToolLog";
-import { RichText } from "./RichText";
 
 export interface RollupResult {
   percent: number | null;
@@ -126,21 +123,97 @@ export function buildTaskChain(task: AgentTaskInfo, allTasks: AgentTaskInfo[]): 
   return items.map((item) => ({ taskId: item.id, title: item.title, status: item.status }));
 }
 
-const LONG_EXCHANGE_CHARS = 280;
-const LONG_EXCHANGE_LINES = 5;
-
-function isLongExchange(body: string): boolean {
-  if (body.length > LONG_EXCHANGE_CHARS) return true;
-  let lines = 1;
-  for (let i = 0; i < body.length; i++) {
-    if (body.charCodeAt(i) === 10 && ++lines > LONG_EXCHANGE_LINES) return true;
-  }
-  return false;
+/** One person or conversation shown on a task. */
+export interface CollabPerson {
+  key: string;
+  kind: "chat" | "agent" | "human";
+  name: string;
+  agent?: AgentInfo;
 }
 
-/** Multi-agent collaboration overview inside a task: participants, task chain, rework rounds, subtask split tree, and exchanges. */
+/**
+ * Who started the task or later added requirements: those conversations, plus the creating agent when that agent is not already one of them.
+ * @param task Task card.
+ * @param agents Agents visible in the space.
+ * @param userName Looks up a person by id.
+ */
+export function initiatorPeople(
+  task: AgentTaskInfo,
+  agents: AgentInfo[],
+  userName: (id: string) => string | null | undefined,
+): CollabPerson[] {
+  const chats = task.initiatorChats?.length
+    ? task.initiatorChats
+    : task.sourceChatId && task.sourceChatTitle
+      ? [{ id: task.sourceChatId, title: task.sourceChatTitle, agentId: null }]
+      : [];
+  const people: CollabPerson[] = chats.map((chat) => ({ key: `chat:${chat.id}`, kind: "chat" as const, name: chat.title }));
+  const represented = new Set(chats.map((chat) => chat.agentId).filter((id): id is string => !!id));
+  if (task.createdByType === "agent" && task.createdById && !represented.has(task.createdById)) {
+    const agent = agents.find((item) => item.id === task.createdById);
+    const name = agent?.name ?? task.createdByName ?? task.initiatorName;
+    if (name) people.push({ key: `agent:${task.createdById}`, kind: "agent", name, agent });
+  }
+  if (people.length) return people;
+  const name = task.initiatorName ?? task.createdByName ?? (task.initiatorUserId ? userName(task.initiatorUserId) : null) ?? task.ownerName;
+  return name ? [{ key: `human:${name}`, kind: "human", name }] : [];
+}
+
+/**
+ * Everyone who has executed the task, including agents that handed it on.
+ * @param task Task card.
+ * @param agents Agents visible in the space.
+ */
+export function executorPeople(task: AgentTaskInfo, agents: AgentInfo[]): CollabPerson[] {
+  const ids: string[] = [];
+  const add = (id?: string | null) => {
+    if (id && !ids.includes(id)) ids.push(id);
+  };
+  for (const round of task.rounds ?? []) add(round.agentId);
+  for (const usage of task.usageBy ?? []) add(usage.agentId);
+  add(task.handoff?.fromAgentId);
+  add(task.handoff?.toAgentId);
+  for (const id of task.assigneeAgentIds ?? []) add(id);
+  add(task.assigneeAgentId);
+  add(task.pendingHandoffToAgentId);
+  return ids.flatMap((id) => {
+    const agent = agents.find((item) => item.id === id);
+    const name =
+      agent?.name ??
+      task.rounds?.find((round) => round.agentId === id)?.agentName ??
+      task.usageBy.find((usage) => usage.agentId === id)?.name ??
+      (task.assigneeAgentId === id ? task.assigneeName : null);
+    return name ? [{ key: `agent:${id}`, kind: "agent" as const, name, agent }] : [];
+  });
+}
+
+/**
+ * Who finally reviews: reviewing conversations, plus the named agent when that agent is not already one of them.
+ * Conversations that only added requirements stay off this list.
+ * @param task Task card.
+ * @param agents Agents visible in the space.
+ */
+export function reviewerPeople(task: AgentTaskInfo, agents: AgentInfo[]): CollabPerson[] {
+  if (task.skipReview) return [];
+  const chats = task.reviewChats?.length
+    ? task.reviewChats
+    : task.reviewChatId && task.reviewChatTitle
+      ? [{ id: task.reviewChatId, title: task.reviewChatTitle, agentId: null }]
+      : [];
+  const people: CollabPerson[] = chats.map((chat) => ({ key: `chat:${chat.id}`, kind: "chat" as const, name: chat.title }));
+  const represented = new Set(chats.map((chat) => chat.agentId).filter((id): id is string => !!id));
+  if (task.reviewerAgentId && !represented.has(task.reviewerAgentId)) {
+    const agent = agents.find((item) => item.id === task.reviewerAgentId);
+    const name = agent?.name ?? task.reviewerName;
+    if (name) people.push({ key: `agent:${task.reviewerAgentId}`, kind: "agent", name, agent });
+  }
+  if (people.length) return people;
+  return task.reviewerName ? [{ key: `name:${task.reviewerName}`, kind: "human", name: task.reviewerName }] : [];
+}
+
+/** Multi-agent collaboration overview inside a task: participants, task chain, rework rounds, and the subtask split tree. */
 export function CollaborationView({ task }: { task: AgentTaskInfo }) {
-  const { spaceId, tasks, allAgents, openTask, openAgent } = useAgentSpace();
+  const { tasks, allAgents, openTask, openAgent } = useAgentSpace();
   const users = useUserDirectory();
   const userById = useMemo(() => new Map((users.data ?? []).map((u) => [u.id, u])), [users.data]);
 
@@ -151,46 +224,12 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
   const holderIds = holdersOf(task);
   const assignees = allAgents.filter((a) => holderIds.includes(a.id));
   const spawned = allAgents.filter((a) => !a.revokedAt && holderIds.includes(a.parentAgentId ?? ""));
-  const dispatcherAgent = task.dispatcherAgentId
-    ? allAgents.find((a) => a.id === task.dispatcherAgentId)
-    : task.createdByType === "agent"
-      ? allAgents.find((a) => a.id === task.createdById)
-      : undefined;
-  const reviewerAgent = task.reviewerAgentId ? allAgents.find((a) => a.id === task.reviewerAgentId) : undefined;
   const handoffAgent = task.pendingHandoffToAgentId ? allAgents.find((a) => a.id === task.pendingHandoffToAgentId) : undefined;
-
-  const initiatorUserId = task.initiatorUserId ?? null;
-  const initiatorUser = initiatorUserId ? userById.get(initiatorUserId) : undefined;
-  const initiatorName = task.sourceChatTitle ?? task.initiatorName ?? initiatorUser?.name ?? null;
-  const dispatcherHuman =
-    !dispatcherAgent && task.createdByType === "human" ? userById.get(task.createdById) : undefined;
-  const dispatcherName =
-    dispatcherAgent?.name ?? task.dispatcherName ?? (task.createdByType === "human" ? (task.createdByName ?? dispatcherHuman?.name ?? null) : task.createdByName ?? null);
-
-  const exchangesQuery = useQuery({
-    queryKey: ["agents", spaceId, "collab-thread", task.id, subtasks.length],
-    queryFn: () => api<{ messages: AgentMessageInfo[] }>(spacePath(spaceId, `/messages/thread?taskId=${encodeURIComponent(task.id)}&withTasks=1&limit=100`)),
-    refetchInterval: isAtWork(task) ? 10000 : false,
-  });
-
-  const exchanges = useMemo(() => {
-    const msgs = exchangesQuery.data?.messages ?? [];
-    return msgs
-      .filter(
-        (m) =>
-          m.kind === "answer" ||
-          m.kind === "question" ||
-          m.kind === "mention" ||
-          m.body.startsWith("🤝") ||
-          m.fromType === "agent" ||
-          !!m.toAgentId ||
-          m.mentions.length > 0,
-      );
-  }, [exchangesQuery.data]);
+  const initiators = initiatorPeople(task, allAgents, (id) => userById.get(id)?.name);
+  const executors = executorPeople(task, allAgents);
+  const reviewers = reviewerPeople(task, allAgents);
 
   const rollup = useMemo(() => rollupProgress(task, subtasks), [task, subtasks]);
-  const [expandedExchanges, setExpandedExchanges] = useState<Record<string, boolean>>({});
-  const toggleExchange = (id: string) => setExpandedExchanges((prev) => ({ ...prev, [id]: !prev[id] }));
 
   const rounds = task.rounds ?? [];
   const hasRounds = (task.currentRound ?? 1) > 1 || (task.reworkCount ?? 0) > 0 || rounds.length > 1;
@@ -212,50 +251,9 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
       <div className="space-y-3 p-4 @3xl:p-5" data-collab-participants>
         <h3 className="text-xs font-semibold text-dim">{t("agents.collab.participants")}</h3>
         <dl className="grid grid-cols-1 gap-2.5 @xl:grid-cols-2">
-          {/* Initiator (human) */}
-          <ParticipantCell
-            label={t(task.sourceChatTitle ? "agents.collab.role.initiatorChat" : "agents.collab.role.initiator")}
-            kind="human"
-            name={initiatorName}
-            avatarUrl={task.sourceChatTitle ? undefined : initiatorUser?.avatarUrl}
-            dataRole="initiator"
-          />
-
-          {/* Dispatcher (agent or human) */}
-          <ParticipantCell
-            label={t("agents.collab.role.dispatcher")}
-            kind={dispatcherAgent || task.dispatcherAgentId || task.createdByType === "agent" ? "agent" : "human"}
-            agent={dispatcherAgent}
-            name={dispatcherName}
-            avatarUrl={dispatcherHuman?.avatarUrl}
-            onClick={dispatcherAgent ? () => openAgent(dispatcherAgent.identityId, task.project?.id ?? null) : undefined}
-            dataRole="dispatcher"
-          />
-
-          {/* Assignee (agent) */}
-          <ParticipantCell
-            label={t("agents.collab.role.assignee")}
-            kind="agent"
-            agent={assignees[0]}
-            name={assignees.length ? assignees.map((a) => a.name).join(", ") : task.assigneeName}
-            subtitle={assignees[0] ? agentState(assignees[0]) : undefined}
-            onClick={assignees[0] ? () => openAgent(assignees[0].identityId, task.project?.id ?? null) : undefined}
-            dataRole="assignee"
-          />
-
-          {/* Reviewer (agent or human; never rendered as a subtask node) */}
-          {(task.reviewChatTitle || task.sourceChatTitle || (reviewerAgent && !isBuiltInCli(reviewerAgent.kind)) || task.reviewerName) && (
-            <ParticipantCell
-              label={t(task.reviewChatTitle || task.sourceChatTitle ? "agents.collab.role.reviewerChat" : "agents.collab.role.reviewer")}
-              kind={task.reviewChatTitle || task.sourceChatTitle ? "human" : reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? "agent" : "human"}
-              agent={reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? reviewerAgent : undefined}
-              name={task.reviewChatTitle ?? task.sourceChatTitle ?? (reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? reviewerAgent.name : task.reviewerName)}
-              avatarUrl={undefined}
-              subtitle={reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? agentState(reviewerAgent) : undefined}
-              onClick={reviewerAgent && !isBuiltInCli(reviewerAgent.kind) ? () => openAgent(reviewerAgent.identityId, task.project?.id ?? null) : undefined}
-              dataRole="reviewer"
-            />
-          )}
+          <ParticipantGroup label={t("agents.collab.role.initiator")} people={initiators} dataRole="initiator" />
+          <ParticipantGroup label={t("agents.collab.role.assignee")} people={executors} dataRole="assignee" />
+          {!task.skipReview && <ParticipantGroup label={t("agents.collab.role.reviewer")} people={reviewers} dataRole="reviewer" />}
 
           {/* Handoff history / pending handoff */}
           {(task.handoff || handoffAgent || task.pendingHandoffToName) && (
@@ -418,149 +416,39 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
         </>
       )}
 
-      {/* Chronological cross-agent messages, questions & handoffs (long messages collapsed by default) */}
-      {(exchanges.length > 0 || exchangesQuery.isError || exchangesQuery.isPending || subtasks.length > 0) && (
-        <div className="space-y-2.5 p-4 @3xl:p-5" data-collab-exchanges>
-          <div className="flex items-center gap-2">
-            <MessageSquare size={14} className="shrink-0 text-dim" aria-hidden />
-            <h3 className="text-xs font-semibold text-dim">{t("agents.collab.exchanges")}</h3>
-            {exchanges.length > 0 && <Badge className="tabular-nums">{exchanges.length}</Badge>}
-          </div>
-          {exchangesQuery.isError ? (
-            <button type="button" className="h-9 text-xs text-bad" onClick={() => void exchangesQuery.refetch()}>{exchangesQuery.error.message} · {t("agents.chat.retry")}</button>
-          ) : exchangesQuery.isPending ? (
-            <div className="h-9 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
-          ) : exchanges.length === 0 ? (
-            <p className="text-xs text-dim">{t("agents.collab.exchangesEmpty")}</p>
-          ) : (
-            <ol className="ag-scroll max-h-96 space-y-2.5 overflow-y-auto overscroll-contain rounded-xl border border-line bg-canvas p-3">
-              {exchanges.map((m) => {
-                const fromAgent = m.fromAgentId ? allAgents.find((a) => a.id === m.fromAgentId) : undefined;
-                const fromTask = m.taskId && m.taskId !== task.id ? tasks.find((x) => x.id === m.taskId) : undefined;
-                const recipient =
-                  m.recipientName ??
-                  m.mentions
-                    .map((id) => allAgents.find((a) => a.id === id)?.name)
-                    .filter(Boolean)
-                    .join(", ");
-                const isHuman = m.fromType === "human";
-                const long = isLongExchange(m.body);
-                const open = !!expandedExchanges[m.id];
-                return (
-                  <li key={m.id} className="flex items-start gap-2.5" data-collab-exchange={m.id}>
-                    <span className="mt-0.5 shrink-0">
-                      {m.fromType === "agent" ? (
-                        <AgentMark kind={fromAgent?.kind ?? "other"} size={20} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} title={m.senderName} />
-                      ) : (
-                        <Avatar name={m.senderName} url={userById.get(m.fromUserId ?? "")?.avatarUrl} size={20} />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
-                        <span className="truncate font-medium text-ink" title={m.senderName}>{m.senderName}</span>
-                        {recipient && <span className="truncate text-dim" title={recipient}>→ {recipient}</span>}
-                        {m.kind === "question" && (
-                          <Badge variant={m.answeredAt ? "neutral" : "warn"}>
-                            {t(m.answeredAt ? "agents.message.answered" : "agents.message.question")}
-                          </Badge>
-                        )}
-                        <Ago at={m.createdAt} className="ml-auto shrink-0 text-dim tabular-nums" />
-                      </div>
-                      <div
-                        className={`rounded-xl px-3 py-2 [overflow-wrap:anywhere] ${isHuman ? "bg-card ring-1 ring-line" : "bg-fill"}`}
-                        data-collab-exchange-body={m.id}
-                      >
-                        <div className={long && !open ? "line-clamp-4 overflow-hidden" : ""}>
-                          <RichText text={m.body} files={m.files} className="text-sm text-ink" />
-                        </div>
-                        {long && (
-                          <button
-                            type="button"
-                            onClick={() => toggleExchange(m.id)}
-                            className="mt-1.5 inline-flex h-7 items-center gap-1 rounded text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
-                            data-collab-exchange-toggle={m.id}
-                          >
-                            {open ? <ChevronDown size={12} aria-hidden /> : <ChevronRight size={12} aria-hidden />}
-                            <span>{t(open ? "agents.collab.collapseMessage" : "agents.collab.expandMessage")}</span>
-                          </button>
-                        )}
-                      </div>
-                      <div className="flex min-h-7 flex-wrap items-center gap-2">
-                        {!isHuman && m.body.trim() && <CopyMarkdownButton text={m.body} />}
-                        {fromTask && (
-                          <button
-                            type="button"
-                            onClick={() => openTask(fromTask.id)}
-                            className="inline-flex max-w-full items-center gap-1 rounded text-xs text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
-                          >
-                            <span className="truncate">{fromTask.title}</span>
-                            <ChevronRight size={12} className="shrink-0" />
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </li>
-                );
-              })}
-            </ol>
-          )}
-        </div>
-      )}
     </section>
   );
 }
 
-function ParticipantCell({
-  label,
-  kind,
-  agent,
-  name,
-  avatarUrl,
-  subtitle,
-  onClick,
-  dataRole,
-}: {
-  label: string;
-  kind: "human" | "agent";
-  agent?: AgentInfo;
-  name?: string | null;
-  avatarUrl?: string | null;
-  subtitle?: string;
-  onClick?: () => void;
-  dataRole: string;
-}) {
-  const display = name?.trim() || null;
-  const content = (
-    <div className="flex h-12 min-w-0 items-center gap-2.5 rounded-xl bg-canvas px-3 ring-1 ring-line" data-participant-role={dataRole} data-participant-kind={kind}>
-      {display ? (
-        kind === "agent" ? (
-          <AgentMark kind={agent?.kind ?? "other"} size={22} agent={agent && !agent.revokedAt ? agent : undefined} title={display} />
+/**
+ * One participant role, with every conversation or agent that holds it.
+ * @param label Role name.
+ * @param people Conversations, agents, or people in this role.
+ * @param dataRole Stable role key for tests.
+ */
+function ParticipantGroup({ label, people, dataRole }: { label: string; people: CollabPerson[]; dataRole: string }) {
+  return (
+    <div className="min-w-0 rounded-xl bg-canvas px-3 py-2 ring-1 ring-line" data-participant-role={dataRole}>
+      <dt className="h-4 truncate text-xs text-dim">{label}</dt>
+      <dd className="mt-1 space-y-1">
+        {people.length ? (
+          people.map((person) => (
+            <div key={person.key} className="flex h-7 min-w-0 items-center gap-2" data-participant-kind={person.kind}>
+              {person.kind === "agent" ? (
+                <AgentMark kind={person.agent?.kind ?? "other"} size={18} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
+              ) : (
+                <Avatar name={person.name} url={null} size={18} />
+              )}
+              <span className="min-w-0 truncate text-sm font-medium text-ink" title={person.name}>
+                {person.name}
+              </span>
+            </div>
+          ))
         ) : (
-          <Avatar name={display} url={avatarUrl} size={22} />
-        )
-      ) : (
-        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-fill text-xs text-dim" aria-hidden>
-          –
-        </span>
-      )}
-      <div className="min-w-0 flex-1">
-        <dt className="h-4 truncate text-xs text-dim">{label}</dt>
-        <dd className="flex min-w-0 items-center gap-1.5">
-          <span className={`truncate text-sm font-medium ${display ? "text-ink" : "text-dim"}`} title={display ?? undefined}>
-            {display ?? t("agents.collab.unknown")}
-          </span>
-          {subtitle && <span className="shrink-0 truncate text-xs text-dim">{subtitle}</span>}
-        </dd>
-      </div>
-      {onClick && <ChevronRight size={14} className="shrink-0 text-dim" aria-hidden />}
+          <div className="flex h-7 items-center text-sm text-dim">{t("agents.collab.unknown")}</div>
+        )}
+      </dd>
     </div>
-  );
-  return onClick ? (
-    <button type="button" onClick={onClick} className="block w-full min-w-0 rounded-xl text-left outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent">
-      {content}
-    </button>
-  ) : (
-    content
   );
 }
 

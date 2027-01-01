@@ -1312,6 +1312,10 @@ export interface AgentTaskInfo {
   sourceChatId?: string | null;
   /** Title of the conversation that created the task, when there is one. */
   sourceChatTitle?: string | null;
+  /** Conversations that created the task or later added requirements. */
+  initiatorChats?: { id: string; title: string; agentId?: string | null }[];
+  /** Conversations that still have to review, or that reviewed. Not every initiator is here. */
+  reviewChats?: { id: string; title: string; agentId?: string | null }[];
   /** Whether shared space members can view results/summary. */
   shareResults?: boolean;
   /** Whether the current viewer has read-only access (other space member). */

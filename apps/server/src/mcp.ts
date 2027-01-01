@@ -1539,7 +1539,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Read a task card",
       description:
-        "One task card, whole: description, acceptance criteria, steps, progress, usage by agent and model, rounds, revisions, participants (initiator, dispatcher, assignees, reviewer), relations, handoff, result. Other people's cards are read-only: CLI session, worktree, and private usage are stripped. To start working on a task, context_pack brings more.",
+        "One task card, whole: description, acceptance criteria, steps, progress, usage by agent and model, rounds, revisions, participants (initiators, assignees, final reviewers), relations, handoff, result. Other people's cards are read-only: CLI session, worktree, and private usage are stripped. To start working on a task, context_pack brings more.",
       inputSchema: { task_id: id("task"), space_id: spaceParam },
       annotations: read,
     },

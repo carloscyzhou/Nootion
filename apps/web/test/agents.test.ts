@@ -826,7 +826,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(steppedHtml).toContain("Verifying tests");
   expect(steppedHtml).not.toContain("Inspecting layout details");
   expect(steppedHtml).toContain("data-step-list");
-  expect(steppedHtml).toContain("data-step-interactions-toggle");
+  expect(steppedHtml).not.toContain("data-step-interactions-toggle");
   expect(steppedHtml).not.toContain("data-step-interactions=");
 
   const grokTools = [

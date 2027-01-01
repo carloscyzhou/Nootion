@@ -78,31 +78,18 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
         </div>
       </div>
 
-      {/* Steps keep their interactions folded underneath; the live line above only needs the latest burst. */}
+      {/* The live line shows the latest burst. The checklist itself has no expand arrow. */}
       <ToolLog key={task.id} task={task} currentIdx={currentIdx} />
     </div>
   );
 }
 
 /** The parts of the work: the one it is at stands out, those done step back, those to come are the quietest. */
-function StepList({
-  steps,
-  interactions,
-  openSteps,
-  onToggleStep,
-}: {
-  steps: AgentPlanStep[];
-  /** Folded execution interactions that belong to each step. */
-  interactions?: ReactNode[];
-  openSteps?: Record<number, boolean>;
-  onToggleStep?: (index: number) => void;
-}) {
+export function StepList({ steps }: { steps: AgentPlanStep[] }) {
   return (
     <ol className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas" data-step-list>
       {steps.map((step, i) => {
         const [done, isCurrent] = [step.status === "done", step.status === "running"];
-        const body = interactions?.[i];
-        const open = !!openSteps?.[i];
         return (
           <li
             key={`${i}-${step.title}`}
@@ -135,28 +122,44 @@ function StepList({
                   {t("agents.tools.stepCurrent")}
                 </Badge>
               )}
-              {body && onToggleStep && (
-                <button
-                  type="button"
-                  onClick={() => onToggleStep(i)}
-                  aria-expanded={open}
-                  className="flex h-7 shrink-0 items-center text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-                  data-step-interactions-toggle={i}
-                >
-                  <ChevronRight size={14} className={`transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
-                </button>
-              )}
             </div>
-            {body && open && (
-              <div className="space-y-2 px-3 pb-2" data-step-interactions={i}>
-                {body}
-              </div>
-            )}
           </li>
         );
       })}
     </ol>
   );
+}
+
+/**
+ * Reads a saved checklist out of a Plan record.
+ * @param output Plan text, one `[x]` or `[ ]` line per step.
+ * @returns Steps in order, or an empty list when the text is not a checklist.
+ */
+export function stepsFromPlan(output: string | null | undefined): AgentPlanStep[] {
+  if (!output) return [];
+  const steps: AgentPlanStep[] = [];
+  for (const line of output.split("\n")) {
+    const match = /^\[(x| )\] (.+)$/.exec(line.trim());
+    if (!match) continue;
+    steps.push({ title: match[2]!, status: match[1] === "x" ? "done" : "pending" });
+  }
+  return steps;
+}
+
+/**
+ * Tools and thoughts that happened after one collaboration message and before the next.
+ * @param tools Task process records, oldest first.
+ * @param start Inclusive ISO time of the message.
+ * @param end Exclusive ISO time of the next message, if there is one.
+ */
+export function toolsInWindow(tools: AgentToolUse[], start: string, end?: string | null): AgentToolUse[] {
+  const from = Date.parse(start);
+  const to = end ? Date.parse(end) : Number.POSITIVE_INFINITY;
+  if (!Number.isFinite(from)) return [];
+  return tools.filter((use) => {
+    const at = Date.parse(use.startedAt ?? use.at);
+    return Number.isFinite(at) && at >= from && at < to;
+  });
 }
 
 /**
@@ -347,7 +350,6 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
   const { spaceId } = useAgentSpace();
   const active = isAtWork(task);
   const [open, setOpen] = useState(defaultOpen || active);
-  const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen, task.id]);
   const query = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
@@ -423,7 +425,6 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
   const bursts = groupProcessBursts(tools);
   const latestBurst = bursts.at(-1) ?? [];
   const stepPlan = (task.steps ?? []).map((step, i) => ({ title: step.title, status: (step.done ? "done" : i === currentIdx ? "running" : "pending") as AgentPlanStep["status"] }));
-  const stepBursts = burstsForSteps(bursts, stepPlan.length);
   const renderTaskItem = (use: AgentToolUse, i: number) => {
     const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
     if (use.name === "Plan" || use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" taskId={task.id} />;
@@ -467,14 +468,7 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
         </div>
       )}
 
-      {stepPlan.length > 0 && (
-        <StepList
-          steps={stepPlan}
-          interactions={stepBursts.map((list) => (list.length ? <div className="space-y-2">{list.map((burst) => renderBurst(burst))}</div> : null))}
-          openSteps={openSteps}
-          onToggleStep={(index) => setOpenSteps((prev) => ({ ...prev, [index]: !prev[index] }))}
-        />
-      )}
+      {stepPlan.length > 0 && <StepList steps={stepPlan} />}
 
       {stepPlan.length === 0 && (
         <>
@@ -530,6 +524,78 @@ export function ToolLog({ task, defaultOpen = false, currentIdx = -1 }: { task: 
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/**
+ * Thoughts, tool calls, and steps that followed one collaboration message.
+ * @param task Task whose tool details are loaded on demand.
+ * @param tools Process records in this window.
+ * @param steps Checklist reached in this window.
+ * @param active Whether the task is still running.
+ */
+export function TaskToolSlice({
+  task,
+  tools,
+  steps,
+  active,
+}: {
+  task: AgentTaskInfo;
+  tools: AgentToolUse[];
+  steps: AgentPlanStep[];
+  active: boolean;
+}) {
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const visible = tools.filter((use) => use.id !== PLAN_TOOL_ID && use.name !== "Plan" && !isInternalThought(use));
+  const hasRunning = active && visible.some((use) => toolOutcome(use, active) === "running");
+  useEffect(() => {
+    if (!hasRunning) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunning]);
+
+  const renderItem = (use: AgentToolUse, i: number) => {
+    const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
+    if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" taskId={task.id} />;
+    const outcome = toolOutcome(use, active);
+    const startedNum = Date.parse(use.startedAt ?? use.at);
+    const elapsedMs = outcome === "running" && Number.isFinite(startedNum) ? Math.max(0, nowMs - startedNum) : null;
+    return (
+      <ToolRow
+        key={key}
+        use={use}
+        taskId={task.id}
+        outcome={outcome}
+        open={!!expanded[key]}
+        duration={formatToolDuration(outcome === "running" ? elapsedMs : (use.durationMs ?? use.ms))}
+        longRunning={elapsedMs !== null && elapsedMs >= LONG_RUNNING_MS}
+        onToggle={() => setExpanded((prev) => ({ ...prev, [key]: !prev[key] }))}
+      />
+    );
+  };
+
+  if (!visible.length && !steps.length) return null;
+  return (
+    <div className="space-y-2" data-collab-process>
+      {groupProcessBursts(visible).map((burst) =>
+        groupProcessSegments(burst).map((seg) => {
+          const { use, i } = seg[0]!;
+          return (
+            <div key={use.id ?? i} className="min-w-0">
+              {use.agentName && (
+                <div className="h-5 truncate text-xs font-medium text-dim tabular-nums" title={use.agentName}>
+                  {use.agentName} {clock(use.at)}
+                </div>
+              )}
+              {renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "task")}
+            </div>
+          );
+        }),
+      )}
+      {steps.length > 0 && <StepList steps={steps} />}
     </div>
   );
 }
@@ -729,7 +795,6 @@ export function ChatProcessLog({
   useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen]);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [openSteps, setOpenSteps] = useState<Record<number, boolean>>({});
   const rootRef = useRef<HTMLDivElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -869,7 +934,6 @@ export function ChatProcessLog({
   };
   const bursts = groupProcessBursts(tools);
   const latestBurst = bursts.at(-1) ?? [];
-  const stepBursts = burstsForSteps(bursts, steps.length);
   const renderBurst = (burst: AgentToolUse[]) =>
     groupProcessSegments(burst).map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "chat"));
   const list = (
@@ -882,7 +946,7 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {(active ? (latestBurst.length ? [latestBurst] : []) : steps.length ? [] : bursts).map((burst) => renderBurst(burst))}
+      {(active ? (latestBurst.length ? [latestBurst] : []) : bursts).map((burst) => renderBurst(burst))}
     </div>
   );
 
@@ -935,15 +999,8 @@ export function ChatProcessLog({
           {progress}
         </p>
       )}
-      {open && tools.length > 0 && (active || steps.length === 0) && list}
-      {steps.length > 0 && (active || open) && (
-        <StepList
-          steps={steps}
-          interactions={stepBursts.map((list) => (list.length ? <div className="space-y-2">{list.map((burst) => renderBurst(burst))}</div> : null))}
-          openSteps={openSteps}
-          onToggleStep={(index) => setOpenSteps((prev) => ({ ...prev, [index]: !prev[index] }))}
-        />
-      )}
+      {open && tools.length > 0 && list}
+      {steps.length > 0 && (active || open) && <StepList steps={steps} />}
     </div>
   );
 }

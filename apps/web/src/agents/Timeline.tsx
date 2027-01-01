@@ -444,7 +444,7 @@ export function Timeline({
             {current?.project && current.status === "todo" && !current.assigneeAgentId && !current.assigneeAgentIds.length && !current.invited.length && (
               <ProjectPeople task={current} />
             )}
-            <Composer
+            <TaskComposer
               key={taskId ?? projectId ?? ""}
               taskId={taskId}
               projectId={projectId ?? allAgents.find((a) => a.id === agentIds?.[0])?.projectId ?? null}
@@ -967,7 +967,8 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
   );
 }
 
-function Composer({
+/** Message box for a task or a project feed, including sending a task back for changes. */
+export function TaskComposer({
   taskId,
   projectId,
   replyTo,
