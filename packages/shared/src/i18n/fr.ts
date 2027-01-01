@@ -4310,6 +4310,8 @@ export const fr: Messages = {
   "agents.runner.restart": "Redémarrer le runner",
   "agents.runner.rename": "Renommer le runner",
   "agents.runner.renameTitle": "Renommer le runner",
+  "agents.runner.restarting": "Redémarrage du Runner",
+  "agents.runner.timeout": "Aucune confirmation. Vérifiez la connexion et réessayez.",
   "agents.runner.updating": "Mise à jour du Runner",
   "agents.runner.update": "Forcer la mise à jour",
   "agents.runner.updateTitle": "Forcer la mise à jour du runner",

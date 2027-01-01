@@ -66,6 +66,22 @@ function makeCmd(type: RunnerCommandInfo["type"], payload: Record<string, unknow
   };
 }
 
+it.each([200, 503])("only restarts after acknowledgement (%i) and leaves completion to the next boot", async (status) => {
+  const onRestart = vi.fn();
+  const reports: RunnerCommandUpdateInput[] = [];
+  const ctrl = new PersonalRunnerControl({
+    home, dataDir: path.join(home, ".nootion"), config: makeConfig(), onRestart,
+    fetchFn: (async (_url, init) => {
+      reports.push(JSON.parse(String(init?.body)));
+      return Response.json({ command: { status: "running" } }, { status });
+    }) as typeof fetch,
+  });
+  await ctrl.dispatchCommand(makeCmd("runner_restart", {}));
+  expect(reports[0]?.result?.bootedAt).toBeTruthy();
+  expect(reports.map((r) => r.status)).toEqual(status === 200 ? ["running"] : ["running", "failed"]);
+  expect(onRestart).toHaveBeenCalledTimes(status === 200 ? 1 : 0);
+});
+
 describe("CLI version detection & whitelisted install/upgrade", () => {
   it("parses and compares semantic versions from official CLI output formats", () => {
     expect(parseSemver("1.6.7")).toBe("1.6.7");

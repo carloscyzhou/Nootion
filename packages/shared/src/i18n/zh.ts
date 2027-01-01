@@ -4219,6 +4219,8 @@ export const zh: Catalogue = {
   "agents.runner.restart": "重启 Runner",
   "agents.runner.rename": "修改 Runner 名称",
   "agents.runner.renameTitle": "修改 Runner 名称",
+  "agents.runner.restarting": "正在重启 Runner",
+  "agents.runner.timeout": "未收到 Runner 确认，请检查连接后重试",
   "agents.runner.updating": "正在更新 Runner",
   "agents.runner.update": "强制更新",
   "agents.runner.updateTitle": "强制更新 Runner",

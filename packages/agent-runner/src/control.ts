@@ -367,6 +367,17 @@ export class PersonalRunnerControl {
     await this.request(`/api/runner/commands/${commandId}/update`, update).catch(() => {});
   }
 
+  private async reportMaintenance(id: string, progress: string, result: Record<string, unknown> = {}) {
+    const response = await this.request<{ command: RunnerCommandInfo }>(
+      `/api/runner/commands/${id}/update`,
+      { status: "running", progress, result: { bootedAt: this.bootedAt, ...result } },
+      AbortSignal.timeout(10_000),
+    );
+    if (!response.ok || response.data?.command?.status !== "running") {
+      throw new Error("Runner maintenance was not acknowledged");
+    }
+  }
+
   async refreshCliTools(checkLatest: boolean): Promise<RunnerCliToolInfo[]> {
     const tools = await detectCliTools({
       home: this.opts.home,
@@ -750,15 +761,14 @@ export class PersonalRunnerControl {
     }
 
     if (cmd.type === "runner_restart") {
-      await this.updateCommand(cmd.id, { status: "running", progress: "Restarting personal runner..." });
-      await this.updateCommand(cmd.id, { status: "succeeded", progress: "Restarting personal runner..." });
+      await this.reportMaintenance(cmd.id, "Restarting personal runner...");
       if (this.opts.onRestart) await this.opts.onRestart();
       else restartRunnerProcess();
       return;
     }
 
     if (cmd.type === "runner_update") {
-      await this.updateCommand(cmd.id, { status: "running", progress: "Downloading the latest runner..." });
+      await this.reportMaintenance(cmd.id, "Downloading the latest runner...", { staging: true });
       const runnerPath = installedRunnerPath(this.opts.home);
       const startedHash = sha256File(runnerPath) ?? "";
       try {
@@ -766,12 +776,11 @@ export class PersonalRunnerControl {
           baseUrl: this.baseUrl,
           runnerPath,
           startedHash,
+          strict: true,
           fetchFn: this.fetchFn,
         });
-        await this.updateCommand(cmd.id, {
-          status: "succeeded",
-          progress: res.updated ? "Runner updated; restarting..." : "Runner is already up to date; restarting...",
-          result: { updated: res.updated, downloaded: res.downloaded, nextHash: res.nextHash ?? startedHash },
+        await this.reportMaintenance(cmd.id, "Restarting personal runner...", {
+          updated: res.updated, downloaded: res.downloaded, nextHash: res.nextHash ?? startedHash,
         });
       } catch (err) {
         await this.updateCommand(cmd.id, { status: "failed", error: (err as Error).message.slice(0, 300) });

@@ -4282,6 +4282,8 @@ export const en = {
   "agents.runner.restart": "Restart runner",
   "agents.runner.rename": "Rename runner",
   "agents.runner.renameTitle": "Rename runner",
+  "agents.runner.restarting": "Restarting Runner",
+  "agents.runner.timeout": "No Runner confirmation. Check the connection and retry.",
   "agents.runner.updating": "Updating Runner",
   "agents.runner.update": "Force update",
   "agents.runner.updateTitle": "Force update runner",

@@ -4311,6 +4311,8 @@ export const de: Catalogue = {
   "agents.runner.restart": "Runner neu starten",
   "agents.runner.rename": "Runner umbenennen",
   "agents.runner.renameTitle": "Runner umbenennen",
+  "agents.runner.restarting": "Runner startet neu",
+  "agents.runner.timeout": "Keine Bestätigung. Verbindung prüfen und erneut versuchen.",
   "agents.runner.updating": "Runner wird aktualisiert",
   "agents.runner.update": "Update erzwingen",
   "agents.runner.updateTitle": "Runner-Update erzwingen",

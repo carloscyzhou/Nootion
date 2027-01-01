@@ -4306,6 +4306,8 @@ export const it: Catalogue = {
   "agents.runner.restart": "Riavvia runner",
   "agents.runner.rename": "Rinomina runner",
   "agents.runner.renameTitle": "Rinomina runner",
+  "agents.runner.restarting": "Riavvio del Runner",
+  "agents.runner.timeout": "Nessuna conferma. Verifica la connessione e riprova.",
   "agents.runner.updating": "Aggiornamento del Runner",
   "agents.runner.update": "Forza aggiornamento",
   "agents.runner.updateTitle": "Forza aggiornamento runner",

@@ -7,6 +7,7 @@ import {
   ChevronRight,
   CircleAlert,
   Download,
+  Ellipsis,
   ExternalLink,
   FolderOpen,
   GripVertical,
@@ -48,6 +49,7 @@ import {
   type RunnerCommandInfo,
   type RunnerWorkspaceConfig,
 } from "@nootion/shared";
+import { Popover } from "../database/Popover";
 import { SkeletonBar } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
@@ -237,14 +239,16 @@ export function runnerNeedsUpdate(serverVersion: string, localVersion: string | 
 export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[]): RunnerCommandInfo | null {
   return (
     commands.find((command) => command.status === "waiting_callback" || command.status === "running" || command.status === "pending") ??
-    commands.find((command) => command.status === "failed") ??
+    commands.find((command, index) => command.status === "failed" &&
+      ((command.type !== "runner_update" && command.type !== "runner_restart") || !commands.slice(0, index).some((newer) => newer.type === command.type && newer.status === "succeeded"))) ??
     null
   );
 }
 
-const RUNNER_HEADER = "flex h-24 min-w-0 flex-wrap items-center gap-x-2 px-3 py-2 @2xl:h-16 @2xl:flex-nowrap @2xl:px-5";
-const RUNNER_TOOLBAR = "flex h-11 min-w-0 items-center gap-2 bg-fill px-4 @3xl:px-5";
-const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-2 py-2 @2xl:h-14 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
+const RUNNER_HEADER = "flex h-20 min-w-0 items-center gap-3 px-4 @2xl:px-5";
+const RUNNER_TOOLBAR = "flex h-12 min-w-0 items-center gap-2 px-4 @2xl:px-5";
+const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-3 py-2 @2xl:h-16 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
+const MENU_ITEM = "flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-sm whitespace-nowrap hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50";
 const LIMITS = "grid grid-cols-1 @md:grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 
 export function usePersonalRunners() {
@@ -321,6 +325,7 @@ export function RunnerControlSection({
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
   const [upgrading, setUpgrading] = useState<{ runner: PersonalRunnerInfo; tool: RunnerCliToolInfo } | null>(null);
+  const [menu, setMenu] = useState<{ id: string; anchor: HTMLElement } | null>(null);
   const [loginTarget, setLoginTarget] = useState<{ runner: PersonalRunnerInfo; kind: AgentCliKind; existingCommandId?: string } | null>(null);
   const [workdirRunner, setWorkdirRunner] = useState<PersonalRunnerInfo | null>(null);
   const [scanRunner, setScanRunner] = useState<PersonalRunnerInfo | null>(null);
@@ -415,7 +420,7 @@ export function RunnerControlSection({
   });
 
   if (runnersQuery.isLoading) return <RunnerControlSkeleton />;
-  if (runnersQuery.isError) {
+  if (runnersQuery.isError && !runnersQuery.data) {
     return (
       <div className={cardClass} data-runner-error>
         <Empty
@@ -452,14 +457,23 @@ export function RunnerControlSection({
   }
 
   return (
-    <div className="space-y-6" data-personal-runners>
+    <div className="relative flex min-w-0 flex-col gap-6" data-personal-runners>
+      {runnersQuery.isError && (
+        <div role="alert" className="absolute inset-x-0 top-0 z-10 flex h-12 min-w-0 items-center gap-2 rounded-xl bg-card px-4 ring-1 ring-line">
+          <span className="min-w-0 flex-1 truncate text-sm text-bad" title={runnersQuery.error.message}>{runnersQuery.error.message}</span>
+          <Button variant="plain" size="sm" onClick={() => void runnersQuery.refetch()}>{t("connectors.retry")}</Button>
+        </div>
+      )}
       {runners.map((runner) => {
         const online = runner.status === "online";
         const tools = normalizedTools(runner);
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
         const activeCmd = visibleRunnerCommand(runnerCmds);
         const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
-        const busy = dispatch.isPending;
+        const maintenance = runnerCmds.find((cmd) =>
+          (cmd.type === "runner_update" || cmd.type === "runner_restart") && (cmd.status === "pending" || cmd.status === "running"));
+        const maintenanceTimeout = !maintenance && activeCmd?.status === "failed" && activeCmd.error === "Runner confirmation timed out";
+        const busy = dispatch.isPending || Boolean(maintenance);
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
@@ -484,109 +498,101 @@ export function RunnerControlSection({
           if (cmd.type === "cli_check") return { type: "cli_check" };
           return null;
         };
-        const commandText = activeCmd?.error || (activeCmd?.type === "runner_update" && (!activeCmd.progress || activeCmd.progress === activeCmd.type)
-          ? t("agents.runner.updating")
-          : activeCmd?.progress || activeCmd?.type);
+        const commandText = activeCmd?.error === "Runner confirmation timed out"
+          ? t("agents.runner.timeout")
+          : activeCmd?.error || activeCmd?.progress || activeCmd?.type;
         const activeRetry = activeCmd ? retryInputFor(activeCmd) : null;
 
         return (
           <div key={runner.id} className={`${cardClass} @container divide-y divide-line overflow-hidden`} data-runner-card={runner.id}>
             {/* Runner Layer: Identity + Lifecycle Actions */}
             <div className={RUNNER_HEADER}>
-              <Laptop size={18} className="shrink-0 text-dim" aria-hidden />
+              <Laptop size={16} className="shrink-0 text-dim" aria-hidden />
               <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="truncate text-sm font-semibold text-ink" title={runner.name}>
-                    {runner.name}
-                  </span>
+                <div className="flex h-6 min-w-0 items-center gap-2">
+                  <span className="truncate text-base font-semibold text-ink" title={runner.name}>{runner.name}</span>
                   <Badge variant={online ? "good" : "neutral"}>{t(online ? "agents.runner.online" : "agents.runner.offline")}</Badge>
+                  {runner.lastSeenAt && <span className="shrink-0 text-xs text-dim tabular-nums @max-2xl:hidden"><Ago at={runner.lastSeenAt} /></span>}
                 </div>
-                <div className="mt-0.5 flex min-w-0 items-center gap-2 text-xs text-dim tabular-nums">
-                  {[runner.platform, runner.arch].filter(Boolean).join("/") && (
-                    <span className="truncate @max-2xl:hidden">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
-                  )}
-                  {servedRunnerVersion && (
-                    <span className="truncate" title={servedRunnerVersion} data-runner-server-version={runner.id}>
-                      {t("agents.runner.versionServer", { version: servedRunnerVersion })}
+                <div className="mt-1 flex h-5 min-w-0 items-center gap-2 text-xs whitespace-nowrap text-dim tabular-nums" role="status">
+                  {maintenanceTimeout ? (
+                    <span className="truncate text-bad" data-runner-command="failed" title={commandText}>{commandText}</span>
+                  ) : maintenance ? (
+                    <span className="flex min-w-0 items-center gap-2" data-runner-command={maintenance.status}>
+                      <LoaderCircle size={16} className="shrink-0 animate-spin motion-reduce:animate-none" />
+                      {t(maintenance.type === "runner_update" ? "agents.runner.updating" : "agents.runner.restarting")}
                     </span>
-                  )}
-                  {runner.runnerVersion && (
-                    <span className="truncate" title={runner.runnerVersion} data-runner-local-version={runner.id}>
-                      {t("agents.runner.versionLocal", { version: runner.runnerVersion })}
-                    </span>
-                  )}
-                  {runner.lastSeenAt && <Ago at={runner.lastSeenAt} />}
-                  {updateAvailable && (
-                    <span className="shrink-0 text-accent" data-runner-update-hint={runner.id}>
-                      {t("agents.runner.updateAvailable")}
-                    </span>
+                  ) : (
+                    <>
+                      <span className="truncate @max-2xl:hidden">{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
+                      {runner.runnerVersion && (
+                        <span className="truncate" title={runner.runnerVersion} data-runner-local-version={runner.id}>
+                          {t("agents.runner.versionLocal", { version: runner.runnerVersion })}
+                        </span>
+                      )}
+                      {updateAvailable && <span className="shrink-0 text-link" data-runner-update-hint={runner.id}>{t("agents.runner.updateAvailable")}</span>}
+                    </>
                   )}
                 </div>
               </div>
-              <div className="flex shrink-0 items-center gap-1 @max-2xl:basis-full @max-2xl:justify-between">
-                <IconButton
-                  label={t("agents.runner.rename")}
-                  disabled={rename.isPending}
-                  onClick={() => {
-                    setRenameDraft(runner.name);
-                    setRenaming(runner);
-                  }}
-                  className="size-8"
-                  data-runner-rename={runner.id}
-                >
-                  <SquarePen size={16} />
-                </IconButton>
+              <div className="flex shrink-0 items-center gap-1">
                 <IconButton
                   label={updateAvailable ? t("agents.runner.updateAvailable") : t("agents.runner.update")}
                   disabled={!online || busy}
                   onClick={() => setUpdating(runner)}
-                  className={`size-8 ${updateAvailable ? "text-accent" : ""}`}
                   data-runner-update={runner.id}
                   data-runner-update-available={updateAvailable ? runner.id : undefined}
                 >
                   <ArrowUpCircle size={16} />
                 </IconButton>
-                <IconButton
-                  label={t("agents.runner.checkCli")}
-                  disabled={!online || busy}
-                  onClick={() => dispatch.mutate({ runnerId: runner.id, input: { type: "cli_check" } })}
-                  className="size-8"
-                  data-runner-check-cli={runner.id}
-                >
-                  <RefreshCw size={16} />
+                <IconButton label={t("filter.more")} aria-expanded={menu?.id === runner.id}
+                  onClick={(event) => setMenu(menu?.id === runner.id ? null : { id: runner.id, anchor: event.currentTarget })}>
+                  <Ellipsis size={16} />
                 </IconButton>
-                <IconButton
-                  label={t("agents.runner.restart")}
-                  disabled={!online || busy}
-                  onClick={() => dispatch.mutate({ runnerId: runner.id, input: { type: "runner_restart" } })}
-                  className="size-8"
-                  data-runner-restart={runner.id}
-                >
-                  <RotateCw size={16} />
-                </IconButton>
-                <IconButton
-                  label={t("agents.runner.unbind")}
-                  disabled={unbind.isPending}
-                  onClick={() => setUnbinding(runner)}
-                  className="size-8"
-                  data-runner-unbind={runner.id}
-                >
-                  <Unlink size={16} />
-                </IconButton>
+                {menu?.id === runner.id && (
+                  <Popover anchor={menu.anchor} onClose={() => setMenu(null)} width={248}>
+                    <div className="min-w-0 p-2 text-ink">
+                      <div className="mb-1 space-y-1 border-b border-line px-3 py-2 text-xs text-dim tabular-nums">
+                        <div className="flex h-4 items-center justify-between">
+                          <span>{[runner.platform, runner.arch].filter(Boolean).join("/")}</span>
+                          {runner.lastSeenAt && <Ago at={runner.lastSeenAt} />}
+                        </div>
+                        {runner.runnerVersion && <p className="h-4 truncate" title={runner.runnerVersion}>{t("agents.runner.versionLocal", { version: runner.runnerVersion })}</p>}
+                        {servedRunnerVersion && <p className="h-4 truncate" title={servedRunnerVersion} data-runner-server-version={runner.id}>{t("agents.runner.versionServer", { version: servedRunnerVersion })}</p>}
+                      </div>
+                      <button type="button" className={MENU_ITEM} disabled={rename.isPending} data-runner-rename={runner.id}
+                        onClick={() => { setMenu(null); setRenameDraft(runner.name); setRenaming(runner); }}>
+                        <SquarePen size={16} />{t("agents.runner.rename")}
+                      </button>
+                      <button type="button" className={MENU_ITEM} disabled={!online || busy} data-runner-check-cli={runner.id}
+                        onClick={() => { setMenu(null); dispatch.mutate({ runnerId: runner.id, input: { type: "cli_check" } }); }}>
+                        <RefreshCw size={16} />{t("agents.runner.checkCli")}
+                      </button>
+                      <button type="button" className={MENU_ITEM} disabled={!online || busy} data-runner-restart={runner.id}
+                        onClick={() => { setMenu(null); dispatch.mutate({ runnerId: runner.id, input: { type: "runner_restart" } }); }}>
+                        <RotateCw size={16} />{t("agents.runner.restart")}
+                      </button>
+                      <button type="button" className={MENU_ITEM} disabled={unbind.isPending || busy} data-runner-unbind={runner.id}
+                        onClick={() => { setMenu(null); setUnbinding(runner); }}>
+                        <Unlink size={16} />{t("agents.runner.unbind")}
+                      </button>
+                    </div>
+                  </Popover>
+                )}
               </div>
             </div>
 
             {/* Runner Workspace & Local Login Detection Bar */}
             <div className={RUNNER_TOOLBAR} data-runner-toolbar={runner.id}>
               <FolderOpen size={15} className="shrink-0 text-dim" aria-hidden />
-              <span className="min-w-0 flex-1 truncate font-mono text-xs text-dim" title={workdirSummary}>
+              <span className="min-w-0 flex-1 truncate text-xs text-dim" title={workdirSummary}>
                 {workdirSummary}
               </span>
-              <div className="flex shrink-0 items-center gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <Button
                   size="sm"
-                  variant="plain"
-                  disabled={!online}
+                  variant="ghost"
+                  disabled={!online || busy}
                   onClick={() => setWorkdirRunner(runner)}
                   data-runner-workdir-btn={runner.id}
                 >
@@ -594,8 +600,8 @@ export function RunnerControlSection({
                 </Button>
                 <Button
                   size="sm"
-                  variant="plain"
-                  disabled={!online}
+                  variant="ghost"
+                  disabled={!online || busy}
                   onClick={() => setScanRunner(runner)}
                   data-runner-detect-host-btn={runner.id}
                 >
@@ -606,8 +612,8 @@ export function RunnerControlSection({
             </div>
 
             {/* Active / Recent Command Banner (logs strictly collapsed by default) */}
-            {activeCmd && (
-              <div className="bg-fill px-4 py-2.5 @3xl:px-5" data-runner-command={activeCmd.status}>
+            {activeCmd && activeCmd !== maintenance && !maintenanceTimeout && (
+              <div className="px-4 py-2.5 @3xl:px-5" data-runner-command={activeCmd.status}>
                 <div className="flex min-h-7 min-w-0 items-center gap-2">
                   {activeCmd.status === "pending" || activeCmd.status === "running" || activeCmd.status === "waiting_callback" ? (
                     <LoaderCircle size={15} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
@@ -728,7 +734,7 @@ export function RunnerControlSection({
                       >
                         <ChevronRight size={16} className={`transition-transform motion-reduce:transition-none ${cliOpen ? "rotate-90" : ""}`} />
                       </button>
-                      <AgentMark kind={tool.kind} size={24} />
+                      <span className="flex w-6 shrink-0 items-center justify-center"><AgentMark kind={tool.kind} size={20} /></span>
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 items-center gap-2">
                           <span className="truncate text-sm font-semibold text-ink" title={kindName(tool.kind)}>
@@ -747,14 +753,14 @@ export function RunnerControlSection({
                         </div>
                         <p
                           className={`truncate text-xs tabular-nums ${
-                            tool.updateAvailable ? "text-warn" : !tool.installed && !tool.installSupported ? "text-bad" : "text-dim"
+                            tool.updateAvailable ? "text-warn" : "text-dim"
                           }`}
                           title={versionText}
                         >
                           {versionText}
                         </p>
                       </div>
-                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-10 @2xl:empty:hidden">
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
                           plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
                           kind={tool.kind}
@@ -809,11 +815,7 @@ export function RunnerControlSection({
                             <Download size={14} />
                             <span className="@max-2xl:hidden">{lastCliFail ? t("agents.runner.cli.retry") : t("agents.runner.cli.install")}</span>
                           </Button>
-                        ) : (
-                          <Badge variant="neutral" title={tool.installReason ?? undefined} data-cli-unsupported={tool.kind}>
-                            {t("agents.runner.cli.unsupported")}
-                          </Badge>
-                        )}
+                        ) : null}
                       </div>
                     </div>
 
@@ -854,7 +856,7 @@ export function RunnerControlSection({
                       <div className="min-w-0 flex-1">
                         <span className="truncate text-sm font-semibold text-ink">{kindName(kind)}</span>
                       </div>
-                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-10 @2xl:empty:hidden">
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
                           plan={aggregateCliPlan(cliAccounts.map((row) => row.shown?.plan ?? row.account?.plan ?? null))}
                           kind={kind}

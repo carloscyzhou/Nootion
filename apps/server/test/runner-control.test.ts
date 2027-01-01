@@ -690,6 +690,43 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect((await teammate.get("/api/runner-control/runners")).json().runners).toEqual([]);
   });
 
+  it("expires offline maintenance without replay or resurrection by a late report", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner();
+    const userId = await owner.id();
+    const service = app.runnerControl;
+    const runner = service.authenticateRunner(runnerToken);
+    const now = Date.now();
+    const input = { type: "runner_restart" } as const;
+    const cmd = service.enqueueCommand(userId, runnerId, input, now);
+    expect(service.enqueueCommand(userId, runnerId, input, now + 1).id).toBe(cmd.id);
+    expect(service.listForOwner(userId, now + 181_000).commands[0]?.status).toBe("failed");
+    expect((await service.pollCommands(runner, 0)).commands).toEqual([]);
+    expect(service.updateCommandFromRunner(runner, cmd.id, { status: "running" }).command.status).toBe("failed");
+    const retry = service.enqueueCommand(userId, runnerId, input, now + 182_000);
+    service.updateCommandFromRunner(runner, retry.id, { status: "running" }, now + 183_000);
+    expect(service.listForOwner(userId, now + 364_000).commands[0]?.status).toBe("failed");
+  });
+
+  it("requires both a new boot and the staged version after an update", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner();
+    const service = app.runnerControl;
+    const runner = service.authenticateRunner(runnerToken);
+    const userId = await owner.id();
+    const cmd = service.enqueueCommand(userId, runnerId, { type: "runner_update", confirmed: true });
+    const bootedAt = new Date(1000).toISOString();
+    const runnerVersion = "123456789abc";
+    service.updateCommandFromRunner(runner, cmd.id, { status: "running", result: { bootedAt, nextHash: runnerVersion } });
+    const status = () => service.getCommandForOwner(userId, cmd.id).status;
+    service.heartbeat(runner, { bootedAt, runnerVersion });
+    expect(status()).toBe("running");
+    const next = new Date(2000).toISOString();
+    service.heartbeat(runner, { bootedAt: next, runnerVersion: "old" });
+    expect(status()).toBe("running");
+    service.heartbeat(runner, { bootedAt: next, runnerVersion });
+    expect(status()).toBe("succeeded");
+    expect(service.updateCommandFromRunner(runner, cmd.id, { status: "running" }).command.status).toBe("succeeded");
+  });
+
   it("closes a restart command once the runner comes back with a new boot time", async () => {
     const { runnerId, runnerToken } = await bindOwnerRunner("mac-restart");
     const first = await app.inject({

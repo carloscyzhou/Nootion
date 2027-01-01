@@ -51,6 +51,7 @@ export async function checkAndStageRunnerUpdate(opts: {
   baseUrl: string;
   runnerPath: string;
   startedHash: string;
+  strict?: boolean;
   fetchFn?: typeof fetch;
 }): Promise<RunnerUpdateCheckResult> {
   const diskHash = sha256File(opts.runnerPath);
@@ -69,13 +70,22 @@ export async function checkAndStageRunnerUpdate(opts: {
     signal: AbortSignal.timeout(15_000),
   });
   if (res.status === 304) return { updated: false, downloaded: false };
-  if (!res.ok) return { updated: false, downloaded: false };
+  if (!res.ok) {
+    if (opts.strict) throw new Error("Runner download failed");
+    return { updated: false, downloaded: false };
+  }
 
   const body = await res.text();
-  if (!body || body.length < 1024) return { updated: false, downloaded: false };
+  if (!body || body.length < 1024) {
+    if (opts.strict) throw new Error("Incomplete Runner download");
+    return { updated: false, downloaded: false };
+  }
   const nextHash = sha256Text(body);
   const expected = res.headers.get("x-runner-sha256")?.trim().toLowerCase();
-  if (expected && expected !== nextHash) return { updated: false, downloaded: false };
+  if (expected && expected !== nextHash) {
+    if (opts.strict) throw new Error("Runner checksum mismatch");
+    return { updated: false, downloaded: false };
+  }
   if (nextHash === opts.startedHash && nextHash === diskHash) return { updated: false, downloaded: false };
 
   fs.mkdirSync(path.dirname(opts.runnerPath), { recursive: true });

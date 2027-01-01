@@ -979,6 +979,9 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(runnerNeedsUpdate("", "bbb")).toBe(false);
     const done = { id: "c1", runnerId: "r1", type: "runner_update", status: "succeeded", progress: "done" } as never;
     const running = { id: "c2", runnerId: "r1", type: "runner_restart", status: "running", progress: "" } as never;
+    const timeout = { id: "c0", runnerId: "r1", type: "runner_update", status: "failed" } as never;
+    expect(visibleRunnerCommand([timeout])?.id).toBe("c0");
+    expect(visibleRunnerCommand([done, timeout])).toBeNull();
     expect(visibleRunnerCommand([done])).toBeNull();
     expect(visibleRunnerCommand([done, running])?.id).toBe("c2");
   });
