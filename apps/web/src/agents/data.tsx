@@ -316,17 +316,13 @@ export const inProject = (
 
 /**
  * When a task last gave a sign of itself: a word of its agent, a tool update, or a CLI heartbeat.
- * @param updatedAt Task row update time.
- * @param activity Latest task activity, including heartbeat-only pings.
  */
-export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) => {
-  const beat = activity?.heartbeatAt && activity.heartbeatAt > updatedAt ? activity.heartbeatAt : updatedAt;
-  return activity && activity.at > beat ? activity.at : beat;
-};
+export const lastSign = ({ activity }: Pick<AgentTaskInfo, "activity">) =>
+  activity?.heartbeatAt ?? activity?.progressAt ?? (activity?.unresponsive ? null : activity?.at) ?? null;
 export const isStalled = (
-  task: Pick<AgentTaskInfo, "updatedAt" | "activity"> & Partial<Pick<AgentTaskInfo, "status">>,
+  task: Pick<AgentTaskInfo, "updatedAt" | "activity"> & Partial<Pick<AgentTaskInfo, "status" | "claimedAt">>,
   now = Date.now(),
-) => (!task.status || task.status === "claimed" || task.status === "in_progress") && now - new Date(lastSign(task)).getTime() > TASK_STALLED_MS;
+) => (!task.status || task.status === "claimed" || task.status === "in_progress") && now - new Date(lastSign(task) ?? task.claimedAt ?? task.updatedAt).getTime() >= TASK_STALLED_MS;
 
 /** Whether a reviewer agent is actively running automated review on this `in_review` task right now. */
 export const isReviewing = (task: Pick<AgentTaskInfo, "id" | "status" | "reviewerAgentId">, agents: readonly AgentInfo[]) =>
