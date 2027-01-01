@@ -175,7 +175,7 @@ export const MCP_TOOL_GROUPS = {
     "read_file",
     "mcp_batch",
   ],
-  review: ["task_review", "task_tools", "task_files", "task_file", "context_pack", "message_thread", "message_send", "read_file", "file_upload", "mcp_batch"],
+  review: ["task_review", "task_rework", "task_relations", "task_tools", "task_files", "task_file", "context_pack", "message_thread", "message_send", "read_file", "file_upload", "mcp_batch"],
   memory: ["memory_search", "memory_list", "project_memory", "memory_write", "memory_supersede", "memory_delete"],
   chats: ["chat_list", "chat_read"],
   pages: [
@@ -249,6 +249,10 @@ export const MCP_TOOL_GROUPS = {
     "task_unblock",
     "task_pause",
     "task_resume",
+    "task_steer",
+    "task_rework",
+    "task_continue",
+    "task_relations",
     "task_tools",
     "task_files",
     "task_file",
@@ -607,6 +611,7 @@ export const DISPATCH_RULES = [
   "Tasks go one after the other as a rule; side by side only when that gains much and the plans have room. With little left of a plan (25% or less) its tasks queue.",
   "Leave model and effort to the agent's own settings, or name a cheaper one for simple work. A dearer one only when the person asked for it, and then on that task alone, never as the agent's setting.",
   "When the person adds to a task or changes it, bring its description and acceptance_criteria up to date at once, from their whole text (context_pack; lists cut it short). A criterion that no longer holds stays, struck through, with what replaced it.",
+  "Before task_create, look up the existing card with task_list or task_get. A paused task is resumed with task_resume, never copied. A done task whose original requirements were not met is reopened with task_rework. New follow-up work on a finished task is task_continue. A change while it is still open is task_steer. Do not open a second card for the same work.",
 ].join(" ");
 
 /** Token & speed discipline injected into headless runner runs. */

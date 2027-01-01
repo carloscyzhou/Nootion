@@ -658,7 +658,7 @@ export function createAgentChats(app: FastifyInstance) {
   function queryChatMessagesPage(
     spaceId: string,
     chatId: string,
-    opts?: { limit?: number; beforeSeq?: number; afterSeq?: number; excludeNoise?: boolean },
+    opts?: { limit?: number; beforeSeq?: number; afterSeq?: number; excludeNoise?: boolean; messageIds?: string[] },
   ) {
     const limit = clampChatLimit(opts?.limit);
     const baseConds = [
@@ -668,7 +668,16 @@ export function createAgentChats(app: FastifyInstance) {
     ];
     let rows: (typeof agentMessages.$inferSelect)[];
     let hasMore = false;
-    if (opts?.beforeSeq !== undefined) {
+    if (opts?.messageIds?.length) {
+      /** Picked ids stay inside this conversation's thread, so a foreign id cannot leak another chat. */
+      rows = db
+        .select()
+        .from(agentMessages)
+        .where(and(...baseConds, inArray(agentMessages.id, opts.messageIds)))
+        .orderBy(asc(agentMessages.seq))
+        .all();
+      hasMore = false;
+    } else if (opts?.beforeSeq !== undefined) {
       const fetched = db
         .select()
         .from(agentMessages)
@@ -1138,12 +1147,17 @@ export function createAgentChats(app: FastifyInstance) {
         )
         .get(spaceId, threadOf(chat.id)) as { n: number } | undefined;
       const total = totalRow?.n ?? 0;
-      const page = queryChatMessagesPage(spaceId, chat.id, {
-        limit: input.limit,
-        beforeSeq: input.beforeSeq,
-        afterSeq: input.afterSeq,
-        excludeNoise: input.excludeNoise,
-      });
+      const emptyPage = { rows: [] as (typeof agentMessages.$inferSelect)[], hasMore: false, oldestSeq: null, latestSeq: null, nextBeforeSeq: null, nextAfterSeq: null };
+      const page =
+        input.ref === "summary" || (input.ref === "messages" && !input.messageIds?.length)
+          ? emptyPage
+          : queryChatMessagesPage(spaceId, chat.id, {
+              limit: input.ref === "recent" ? (input.turns ?? CHAT_MENTION_DEFAULT_TURNS) : input.limit,
+              beforeSeq: input.ref ? undefined : input.beforeSeq,
+              afterSeq: input.ref ? undefined : input.afterSeq,
+              excludeNoise: input.excludeNoise,
+              ...(input.ref === "messages" ? { messageIds: input.messageIds } : {}),
+            });
       const pageRows = page.rows;
       const messages = pageRows.map((m): AgentMessageInfo => {
         const senderName =
@@ -1203,6 +1217,7 @@ export function createAgentChats(app: FastifyInstance) {
         latestSeq: page.latestSeq,
         nextBeforeSeq: page.nextBeforeSeq,
         nextAfterSeq: page.nextAfterSeq,
+        ...(input.ref ? { ref: input.ref } : {}),
       };
     },
 

@@ -240,6 +240,7 @@ describe("MCP project chats (list/search/paginated read) & project memory/progre
       const hm = (await alice.post(url(spaceS, `/chats/${aliceActive.id}/messages`), { body: `Round ${i} question about tokens with secret ghp_000011112222333344445555666677778888` })).json().message as { id: string };
       await aliceAgent.api("POST", url(spaceS, "/messages"), { replyToId: hm.id, body: `Round ${i} answer from alice-mcp-runner on token system` });
     }
+    await aliceAgent.api("POST", url(spaceS, `/chats/${aliceActive.id}/summary`), { summary: "Design tokens stay semantic.", seq: 8 });
 
     const aliceArchived = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projP, title: "Archived Migration Plan" })).json().chat as AgentChatInfo;
     await alice.post(url(spaceS, `/chats/${aliceArchived.id}/messages`), { body: "Database schema migration checklist" });
@@ -348,6 +349,22 @@ describe("MCP project chats (list/search/paginated read) & project memory/progre
       // Forward pagination via after_seq
       const forward = (await callTool(bobMcp, "chat_read", { chat_id: aliceActive.id, limit: 3, after_seq: read3.latestSeq })).json();
       expect(forward.messages.map((m: { seq: number }) => m.seq)).toEqual(read2.messages.map((m: { seq: number }) => m.seq));
+
+      const summaryOnly = (await callTool(bobMcp, "chat_read", { chat_id: aliceActive.id, ref: "summary" })).json();
+      expect(summaryOnly.ref).toBe("summary");
+      expect(summaryOnly.messages).toEqual([]);
+      expect(summaryOnly.chat.summary).toBeTruthy();
+      const recent = (await callTool(bobMcp, "chat_read", { chat_id: aliceActive.id, ref: "recent", turns: 2 })).json();
+      expect(recent.ref).toBe("recent");
+      expect(recent.messages).toHaveLength(2);
+      const pickedId = read1.messages[0].id as string;
+      const picked = (await callTool(bobMcp, "chat_read", { chat_id: aliceActive.id, ref: "messages", message_ids: [pickedId] })).json();
+      expect(picked.messages.map((m: { id: string }) => m.id)).toEqual([pickedId]);
+      expect(JSON.stringify(picked)).not.toContain("ghp_00001111");
+      const bobMsg = (await bob.post(url(spaceS, `/chats/${bobProjectChat.id}/messages`), { body: "FOREIGN_CHAT_MESSAGE" })).json().message as { id: string };
+      const leaked = (await callTool(bobMcp, "chat_read", { chat_id: aliceActive.id, ref: "messages", message_ids: [bobMsg.id] })).json();
+      expect(leaked.messages).toEqual([]);
+      expect(JSON.stringify(leaked)).not.toContain("FOREIGN_CHAT_MESSAGE");
 
       // Bob can read Alice's archived Project P chat
       const readArchived = await callTool(bobMcp, "chat_read", { chat_id: aliceArchived.id });

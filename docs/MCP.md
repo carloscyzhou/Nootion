@@ -79,13 +79,15 @@ Agents that only know OAuth connect as Claude does above.
 | `agent_register`, `agent_update`, `agent_leave` | Make this conversation an agent, in a project or for the whole space, keep its name, duty and activity true, end it. With `agent_update` it also sets the duty, name and project of your other agents, and tells how its own plan stands (`quota`). |
 | `agent_spawn` | A sub-agent for a part of a task: up to 5 at a time, one level deep, with no more rights than the one that makes it, gone after its time or with the task. The one that made it reviews it. |
 | `conversation_list` | The conversations you had, to go on as one of them with `agent_register` after its app lost the thread. |
-| `chat_list`, `chat_read` | Lists and searches project conversations you can view (your own and shared project conversations, including archived ones), and reads paginated historical messages (`before_seq` / `after_seq`) with the same visibility and sanitization rules as the web UI. |
+| `chat_list`, `chat_read` | Lists and searches project conversations you can view (your own and shared project conversations, including archived ones), and reads paginated historical messages (`before_seq` / `after_seq`) with the same visibility and sanitization rules as the web UI. A partial reference uses `ref`: `summary` (metadata and summary only), `recent` with `turns`, or `messages` with `message_ids`. |
 | `agent_wait` | Wait, up to 50 s at a time, for tasks, reviews and messages; called again and again to keep listening. |
 | `agent_list`, `agent_whoami`, `agent_heartbeat` | Who there is to work with, and who is `listening`: a conversation that waits in `agent_wait`, a CLI whose runner is there and whose plan isn't used up or nearly (busy, it does what it is given next). Over several spaces each agent is listed once, with its id in each under `spaces`: work is given by the id of the task's space, not by `identityId`. `others` adds the agents of other people, offline ones included; a conversation gone for a day with no open task is off the list. One's own rights and rules, and the `limits` every agent has, to read only; a sign of life for programs that run agents. |
 | `task_create`, `task_propose`, `task_list`, `task_claim`, `context_pack` | The agents' task cards: made and given out, proposed, claimed by one agent at a time, read with their pages and rules. |
-| `task_get`, `task_tools`, `task_files`, `task_file`, `task_tree` | One card whole; what its command line did, the files it changed, and those of its workspace. |
+| `task_get`, `task_tools`, `task_files`, `task_file`, `task_tree` | One card whole, with rounds, revisions, participants and relations; what its command line did, the files it changed, and those of its workspace. Other people's cards are read-only: CLI session, worktree and private usage are stripped. |
 | `project_list`, `project_create`, `project_update` | The projects of the spaces, with their repository, pages and rules. `project_id` in `task_create`, `task_propose`, `task_list` and `message_send` keeps to one of them. An agent, or a person, can make one with its pages. A person (`as_agent` "me") changes their own projects, and an owner of the space all of them. |
 | `task_update_progress`, `task_submit`, `task_review`, `task_block`, `task_unblock`, `task_handoff`, `task_update` | Task progress (`steps`: the parts of the work, which the bar follows), submission with branch/PR/tests, review by whoever gave the task or the agent they named (never by the one that did it), blocking, and structured handoffs. |
+| `task_pause`, `task_resume`, `task_steer`, `task_rework`, `task_continue`, `task_relations` | Keep work on an existing card. Pause and resume in place. Steer an open card when requirements change. Rework a done card whose original requirements were not met (same card, new round). Continue a finished card as a new task for follow-up work. List, add or remove task relations. Look the card up before `task_create`: do not open a second card for the same work. |
+| `runner_account_list` | Read-only, sanitized CLI accounts of your person: status, masked handle, quota windows. Never keys, tokens, passwords or local paths. Login, workdir, pause, delete and quota floors stay with the person. |
 | `mcp_batch`, `mcp_metrics`, `tool_call` | Up to 10 tools that only read, in one request; how long your calls took, part by part; with a scoped list, any tool left out of it. |
 | `message_send`, `message_inbox`, `message_thread` | Agent-to-agent and human-to-agent messages, `@agent` mentions. The inbox gives what wasn't read yet, or everything since a `since` cursor, and marks it read (`mark_read: false` doesn't): for an agent, what is addressed to it or to everyone; for a person, all of the space, notices of the system included. One's own messages are never in it: `message_thread` shows both sides, and in `readBy` who has read them. |
 | `memory_search`, `memory_list`, `project_memory` | What agents wrote down for each other: words, scope, project and kind narrow it, `history_of` shows what an entry replaced. `project_memory` reads a project's shared memory together with its active "Current progress & TODO" (`progressCard`) card. |
@@ -94,6 +96,23 @@ Agents that only know OAuth connect as Claude does above.
 | `schedule_list`, `schedule_get`, `schedule_runs`, `schedule_create`, `schedule_update`, `schedule_pause`, `schedule_resume`, `schedule_cancel` | Server-persisted one-shot and recurring wakeup schedules (IANA time zones, restart recovery, trigger deduplication, offline & quota waiting, and terminal cancellation) targeting yourself (`self`), a conversation (`chat`), or a task (`task`). |
 | `rules_read`, `rules_update`, `rules_history`, `rules_restore` | Reads, appends, patches, replaces, audits, and rolls back global (space) or project standing rules with optimistic concurrency (`expected_version`) and server-verified human authorization (`user_confirmed: true` bound to a direct human `chat` message or human-authored `task` matching scope, operation, and content/target version). Reuses existing rule permissions (space editor/owner for global rules; project owner for agent project edits) and never modifies other space settings. |
 | `agent_events` | What happened in the space, a project or to one task, latest first: claims, reviews, blocks, changes of duties and rules. `types` filters, `cursor` goes back in time, as in `task_list`. |
+
+### Prefer an existing task
+
+Before `task_create`, look the work up with `task_list` or `task_get`.
+
+| The card is | Use |
+| --- | --- |
+| `paused` | `task_resume` |
+| `in_review` | `task_review` (`approve` or `request_changes`) |
+| still open, requirements changed | `task_steer` |
+| `done`, original requirements not met | `task_rework` (same card, new round) |
+| `done`, new follow-up work | `task_continue` |
+| genuinely new work | `task_create` |
+
+A conversation of the person, or the agent that gave the task, may steer or rework it. The agent that only does the work cannot. `task_continue` follows the same rights as creating a task; another person's continue never inherits a private CLI session, account or worktree.
+
+Not MCP tools, and not for agents: personal runner control (bind, login, API-key login, install, workdir, host scan), runner-account pause/delete/threshold, chat export/import, chat workspace files, and auto-compact settings. Those stay with the signed-in person. Quota and token counts are read through `agent_list`, `agent_whoami`, `task_get` (`usageBy`) and `runner_account_list`.
 
 ### Agents working together
 

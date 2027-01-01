@@ -400,6 +400,10 @@ describe("OAuth", () => {
     for (const expected of [
       "task_pause",
       "task_resume",
+      "task_steer",
+      "task_rework",
+      "task_continue",
+      "task_relations",
       "task_tools",
       "task_files",
       "task_file",
@@ -460,6 +464,7 @@ describe("OAuth", () => {
 
     const accountsRes = (await call(client, "runner_account_list", { space_id: personal })).json();
     expect(Array.isArray(accountsRes.accounts)).toBe(true);
+    expect(JSON.stringify(accountsRes)).not.toMatch(/ntr_|nta_|nt_|api[_-]?key|password|secret/i);
 
     // One card whole, what a proposal may say, and usage told apart.
     const proposed = (
@@ -470,6 +475,116 @@ describe("OAuth", () => {
     const used = { tokens_delta: 30, input_tokens_delta: 20, output_tokens_delta: 10, usage_model: "m-1" };
     expect((await call(client, "task_update_progress", { as_agent, task_id: mine.id, progress_note: "Half", ...used })).error).toBe(false);
     expect(JSON.stringify((await call(client, "task_get", { task_id: mine.id })).json().task)).toMatch(/"model":"m-1"/);
+  });
+
+  it("reworks, continues and resumes existing tasks instead of opening duplicates, and keeps review and session permissions", async () => {
+    const client = await connect(await token([personal], false));
+    const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Director", space_id: personal })).json();
+    const created = (
+      await call(client, "task_create", {
+        as_agent,
+        title: "Ship export",
+        acceptance_criteria: "- CSV works",
+        skip_review: true,
+        start_now: true,
+        space_id: personal,
+      })
+    ).json().task;
+    const open = (
+      await call(client, "task_create", {
+        as_agent,
+        title: "Still open",
+        acceptance_criteria: "- later",
+        skip_review: true,
+        start_now: true,
+        space_id: personal,
+      })
+    ).json().task;
+    const reworkOnOpen = await call(client, "task_rework", { as_agent, task_id: open.id, reason: "too soon", space_id: personal });
+    expect(reworkOnOpen.error).toBe(true);
+
+    expect((await call(client, "task_submit", { as_agent, task_id: created.id, result_summary: "CSV done", test_result: "1 passed", space_id: personal })).error).toBe(false);
+    expect((await call(client, "task_get", { task_id: created.id })).json().task.status).toBe("done");
+
+    const reworked = await call(client, "task_rework", { as_agent, task_id: created.id, reason: "CSV missing BOM", space_id: personal });
+    expect(reworked.error).toBe(false);
+    expect(reworked.json().task).toMatchObject({ status: "todo", reworkCount: 1, currentRound: 2 });
+
+    const again = (
+      await call(client, "task_create", {
+        as_agent,
+        title: "Ship export again",
+        acceptance_criteria: "- CSV works",
+        skip_review: true,
+        start_now: true,
+        space_id: personal,
+      })
+    ).json().task;
+    await call(client, "task_submit", { as_agent, task_id: again.id, result_summary: "done", space_id: personal });
+    const continued = (
+      await call(client, "task_continue", {
+        as_agent,
+        source_task_id: again.id,
+        title: "Add XLSX",
+        acceptance_criteria: "- XLSX works",
+        relation_type: "continuation",
+        space_id: personal,
+      })
+    ).json().task;
+    expect(continued.id).not.toBe(again.id);
+    const rels = (await call(client, "task_relations", { task_id: continued.id, space_id: personal })).json().relations;
+    expect(rels.some((r: { relationType: string }) => r.relationType === "continuation")).toBe(true);
+    const card = (await call(client, "task_get", { task_id: continued.id })).json();
+    expect(card.task.relations.some((r: { relationType: string }) => r.relationType === "continuation")).toBe(true);
+
+    const paused = (await call(client, "task_pause", { as_agent, task_id: continued.id, space_id: personal })).json().task;
+    expect(paused.status).toBe("paused");
+    expect((await call(client, "task_resume", { as_agent, task_id: continued.id, space_id: personal })).json().task.status).toBe("todo");
+
+    const worker = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "Worker", kind: "claude-code" })).json() as { token: string; agent: { id: string } };
+    const workerMcp = await connect(worker.token);
+    const stolen = await call(workerMcp, "task_rework", { task_id: again.id, reason: "not yours", space_id: personal });
+    expect(stolen.error).toBe(true);
+    expect(stolen.text).toMatch(/not_yours|Only the agent that gave/);
+
+    const teamClient = await connect(await token([team], false));
+    const { agent_id: teamAgent } = (await call(teamClient, "agent_register", { name: "TeamDir", space_id: team })).json();
+    const teamDone = (
+      await call(teamClient, "task_create", {
+        as_agent: teamAgent,
+        title: "Team export",
+        acceptance_criteria: "- CSV works",
+        skip_review: true,
+        start_now: true,
+        space_id: team,
+      })
+    ).json().task;
+    expect((await call(teamClient, "task_submit", { as_agent: teamAgent, task_id: teamDone.id, result_summary: "team done", space_id: team })).error).toBe(false);
+
+    const other = await inviteUser(app, boris, { email: "other@example.com", name: "Other", password: "password1234" });
+    const otherId = (await other.get("/api/auth/me")).json().user.id as string;
+    await boris.put(`/api/workspaces/${team}/members`, { userId: otherId, role: "editor" });
+    const otherToken = (await other.post("/api/tokens", { name: "Other", workspaceIds: [team], readOnly: false, expiresInDays: null })).json().token as string;
+    const otherMcp = await connect(otherToken);
+    const { agent_id: otherAgent } = (await call(otherMcp, "agent_register", { name: "OtherDir", space_id: team })).json();
+    const foreign = await call(otherMcp, "task_rework", { as_agent: otherAgent, task_id: teamDone.id, reason: "cross", space_id: team });
+    expect(foreign.error).toBe(true);
+    const foreignContinue = (
+      await call(otherMcp, "task_continue", {
+        as_agent: otherAgent,
+        source_task_id: teamDone.id,
+        title: "Other follow-up",
+        acceptance_criteria: "- noted",
+        continuation_mode: "reuse_session",
+        space_id: team,
+      })
+    ).json().task;
+    expect(foreignContinue.cliSessionId ?? null).toBeNull();
+    expect(foreignContinue.worktree ?? null).toBeNull();
+    const seen = (await call(otherMcp, "task_get", { task_id: teamDone.id, space_id: team })).json().task;
+    expect(seen.cliSessionId ?? null).toBeNull();
+    expect(seen.worktree ?? null).toBeNull();
+    expect(JSON.stringify(seen)).not.toMatch(/ntr_|nta_|api[_-]?key|password/i);
   });
 });
 
