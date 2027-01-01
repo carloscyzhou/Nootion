@@ -231,11 +231,14 @@ function codexUsage(home: string, now: Date, env: Record<string, string | undefi
         const inSeconds = Number(within(w, "resets_in_seconds"));
         const resetsAt = until > 0 ? new Date(until * 1000) : inSeconds > 0 ? new Date(at.getTime() + inSeconds * 1000) : null;
         const minutes = Math.round(Number(within(w, "window_minutes")));
-        // A window that began anew since is no longer what was written.
-        return resetsAt && resetsAt <= now ? [] : [{ used, resetsAt, minutes: minutes > 0 ? minutes : null }];
+        // Codex names the short window first and the week second; older logs sometimes leave the length out.
+        const fallback = name === "primary" ? 300 : 10_080;
+        return [{ used, resetsAt, minutes: minutes > 0 ? minutes : fallback }];
       });
+      // A window that began anew is kept for display, but it no longer decides whether the plan is used up.
+      const live = windows.filter((w) => !w.resetsAt || w.resetsAt > now);
       // Of several that are used up, the one that is there again last.
-      const worst = [...windows].sort((a, b) => Math.min(b.used, 100) - Math.min(a.used, 100) || (b.resetsAt?.getTime() ?? 0) - (a.resetsAt?.getTime() ?? 0))[0];
+      const worst = [...live].sort((a, b) => Math.min(b.used, 100) - Math.min(a.used, 100) || (b.resetsAt?.getTime() ?? 0) - (a.resetsAt?.getTime() ?? 0))[0];
       latest = {
         at,
         state: !worst || worst.used < 90 ? "ok" : worst.used >= 100 ? "exhausted" : "low",
@@ -284,7 +287,8 @@ function claudeUsage(home: string, now: Date, env: Record<string, string | undef
       }
     }
     if (rateEvents.length) {
-      const windows = claudeRateLimitWindows(rateEvents).filter((w) => !w.resetsAt || new Date(w.resetsAt) > now);
+      // Keep a window after it begins anew, so the page can say it has reset until a new reading arrives.
+      const windows = claudeRateLimitWindows(rateEvents);
       const at = rateAt ?? new Date(fs.statSync(file, { throwIfNoEntry: false })?.mtimeMs ?? now.getTime());
       if (windows.length && (!latestWindows || at > latestWindows.at)) latestWindows = { at, windows };
     }

@@ -244,15 +244,19 @@ describe("the account of a command line", () => {
     // Each of its limits, for people to see.
     expect(planTold("codex", home)?.windows).toMatchObject([
       { name: "", minutes: 300, usedPercent: 93.4, resetsAt: expect.any(String) },
-      { minutes: null, usedPercent: 20 },
+      { minutes: 10_080, usedPercent: 20 },
     ]);
     put(file, codex(100, at(60)));
     const out = planUsage("codex", home, now)!;
     expect(out.state).toBe("exhausted");
     expect(Math.abs(out.resetsAt!.getTime() - at(60).getTime())).toBeLessThan(1000);
-    // Its window began anew since.
+    // Its window began anew since: the old reading stays visible, and no longer counts as used up.
     put(file, codex(100, at(-1), at(-30)));
     expect(planUsage("codex", home, now)).toMatchObject({ state: "ok" });
+    expect(planTold("codex", home)?.windows).toMatchObject([
+      { minutes: 300, usedPercent: 100, resetsAt: expect.any(String) },
+      { minutes: 10_080, usedPercent: 20 },
+    ]);
 
     const said = (text: string, error = true) =>
       `${JSON.stringify({ type: "assistant", timestamp: now.toISOString(), ...(error ? { isApiErrorMessage: true, error: "rate_limit" } : {}), message: { content: [{ type: "text", text }] } })}\n`;

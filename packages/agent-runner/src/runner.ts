@@ -330,7 +330,7 @@ export class AgentRunner {
   private planKnownSince = 0;
   private lowSince = 0;
   private lastSwitch = 0;
-  /** When what Nootion knows of the plan was told; after a switch of accounts, null until it was told that nothing is known. */
+  /** The plan last told to Nootion (`at` and windows); after a switch of accounts, null until it was told that nothing is known. */
   private planSentAt: string | null = "";
   /** Last CLI account summary sent to Nootion (`fingerprint:label`), so heartbeats send it once and on changes. */
   private accountSentKey = "";
@@ -942,7 +942,8 @@ export class AgentRunner {
     const told = this.config.plan?.() ?? null;
     // Told before the account was switched, it is the other one's.
     const plan = told && new Date(told.at).getTime() > this.lastSwitch ? told : null;
-    const news = plan ? plan.at !== this.planSentAt : this.planSentAt === null;
+    const planKey = plan ? `${plan.at}:${JSON.stringify(plan.windows)}` : "";
+    const news = plan ? planKey !== this.planSentAt : this.planSentAt === null;
     const account = this.config.accountSummary?.() ?? null;
     const accountKey = account ? `${account.fingerprint}:${account.label}` : "";
     const accountChanged = accountKey !== this.accountSentKey;
@@ -964,7 +965,7 @@ export class AgentRunner {
       ...(hasContext && usedFor.contextTokens !== undefined ? { contextTokens: usedFor.contextTokens } : {}),
       ...(hasContext && usedFor.contextLimit !== undefined ? { contextLimit: usedFor.contextLimit } : {}),
     });
-    if (news) this.planSentAt = plan?.at ?? "";
+    if (news) this.planSentAt = plan ? `${plan.at}:${JSON.stringify(plan.windows)}` : "";
     if (accountChanged) this.accountSentKey = accountKey;
     // Before anything else of it is used: a task that isn't named any more isn't this agent's.
     const still = res.agent.runningTaskIds;
