@@ -1304,7 +1304,7 @@ export class AgentRunner {
     }
     // Handed over or reviewed: the work itself is the answer.
     if (!["message", "mention", "question"].includes(message.kind) || message.body.startsWith("🤝")) return false;
-    if (message.fromType === "human") return message.fromUserId === me.ownerUserId;
+    if (message.fromType === "human") return message.fromUserId === me.ownerUserId && (!message.threadId.startsWith("chat:") || !message.toAgentId || message.toAgentId === me.id);
     if (message.fromType !== "agent" || message.kind === "message") return false;
     const { agents } = await this.api<{ agents: AgentInfo[] }>("GET", `/spaces/${encodeURIComponent(message.spaceId)}/agents`);
     return agents.some((a) => a.id === message.fromAgentId && a.ownerUserId === me.ownerUserId);
@@ -1482,9 +1482,9 @@ export class AgentRunner {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line && !/^Warning:/i.test(line) && !/^Ripgrep is not available/i.test(line))
-        .slice(0, 3)
+        .slice(0, 12)
         .join(" ")
-        .slice(0, 480);
+        .slice(0, 1500);
       const logFile = this.logFile();
       const failureText = formatFailureCard({
         kind: this.config.kind,

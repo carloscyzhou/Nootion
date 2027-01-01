@@ -518,6 +518,25 @@ const defaultVersionRunner: VersionRunner = (binary, args, env) =>
   });
 
 /**
+ * Reads a CLI version and keeps the command's own error text when the check fails.
+ *
+ * @param binary CLI executable.
+ * @param args Version arguments.
+ * @param env Spawn environment.
+ */
+async function probeCliVersion(binary: string, args: string[], env: NodeJS.ProcessEnv): Promise<{ version: string | null; error: string | null }> {
+  return new Promise((resolve) => {
+    execFile(binary, args, { env, timeout: 8_000, maxBuffer: 512 * 1024, shell: process.platform === "win32" }, (err, stdout, stderr) => {
+      const out = `${stdout ?? ""}\n${stderr ?? ""}`.trim();
+      const version = parseSemver(out);
+      if (version) return resolve({ version, error: null });
+      const detail = (err?.message || out || "CLI version check failed").trim().slice(0, 1500);
+      resolve({ version: null, error: detail });
+    });
+  });
+}
+
+/**
  * Probes installation status, current version, available updates, and preflight install/upgrade readiness
  * for all whitelisted CLIs. Strictly strips local filesystem paths before returning.
  */
@@ -553,7 +572,12 @@ export async function detectCliTools(opts?: {
       const spec = WHITELISTED_CLI_SPECS[kind];
       const binary = find(kind, home);
       const installed = Boolean(binary);
-      const currentVersion = binary ? await runVersion(binary, [...spec.versionArgs], env) : null;
+      const probed = binary
+        ? opts?.runVersion
+          ? { version: await runVersion(binary, [...spec.versionArgs], env), error: null as string | null }
+          : await probeCliVersion(binary, [...spec.versionArgs], env)
+        : { version: null as string | null, error: null as string | null };
+      const currentVersion = probed.version;
       const resolveOpts: CliResolveOptions = {
         home,
         binaryPath: binary,
@@ -583,7 +607,7 @@ export async function detectCliTools(opts?: {
           ? remote?.error ?? "Upgrade source returned HTTP 404."
           : upgradePre.reason ?? null;
       const errorCode = source404 ? "http_404" : installPre.errorCode ?? remote?.errorCode ?? null;
-      const error = source404 ? remote?.error ?? null : remote?.errorCode === "network" ? remote.error ?? null : null;
+      const error = source404 ? remote?.error ?? null : remote?.errorCode === "network" ? remote.error ?? null : probed.error;
 
       return {
         kind,

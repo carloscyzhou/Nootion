@@ -4112,7 +4112,7 @@ export const de: Catalogue = {
   "agents.chat.context.tokensPending": "Wartet auf CLI-Token-Meldung",
   "agents.chat.context.cliNativeNote": "Steuert nur Nootion; CLI-eigene & manuelle Komprimierung bleiben aktiv",
   "agents.chat.context.apply": "Anwenden",
-  "agents.chat.context.thresholdLabel": "Auto-Komprimierungsschwelle (K)",
+  "agents.chat.context.thresholdLabel": "Auto-Komprimierungsschwelle",
   "agents.chat.gone": "Der Agent ist weg: wähle einen anderen",
   "agents.chat.list": "Alle Gespräche",
   "agents.memory": "Gedächtnis",

@@ -447,8 +447,10 @@ case "$models" in *model/list*) echo '{"id":2,"result":{"data":[{"id":"first"},{
 `);
   expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "actual", effort: "low" });
   put("isolated/config.toml", 'model = "chosen"');
-  expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "chosen" });
+  expect((await tuningOf("codex", home))?.defaults).toBeUndefined();
   expect(defaultsOf("codex", home)).toEqual({ model: "chosen" });
+  put("isolated/config.toml", 'model = "actual"');
+  expect((await tuningOf("codex", home))?.defaults).toEqual({ model: "actual" });
 });
 
 it("lists gateway models from the current Base URL instead of the Codex catalog", async () => {
@@ -476,6 +478,7 @@ echo '{"models":[{"slug":"gpt-6.3-astra"}]}'
     });
     expect(tuning?.models.map((m) => m.id)).toEqual(["Qwen3.8-27B-8bit"]);
     expect(tuning?.models.map((m) => m.id)).not.toContain("gpt-6.3-astra");
+    expect(tuning?.defaults?.model).not.toBe("gpt-6.3-astra");
   } finally {
     vi.unstubAllGlobals();
   }

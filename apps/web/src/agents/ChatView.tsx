@@ -135,6 +135,81 @@ export function composeMessageBody(quotes: ChatQuote[], body: string): string {
   return parts.join("\n\n");
 }
 
+/**
+ * Restores composer quote cards from a sent body that starts with Markdown quotes.
+ * Queue previews and recall use this so `> -` markup is not shown as the message text.
+ *
+ * @param raw Stored message body.
+ * @returns Quote cards and the remaining user text.
+ */
+export function parseComposedQuotes(raw: string): { quotes: ChatQuote[]; body: string } {
+  const quotes: ChatQuote[] = [];
+  let rest = raw.replace(/^\uFEFF/, "");
+  while (/^>/.test(rest)) {
+    const lines = rest.split("\n");
+    const quoted: string[] = [];
+    let i = 0;
+    while (i < lines.length && lines[i]!.startsWith(">")) {
+      quoted.push(lines[i]!.replace(/^>\s?/, ""));
+      i += 1;
+    }
+    if (!quoted.length) break;
+    let sender = "";
+    let text = quoted.join("\n");
+    const named = /^([^:\n]{1,80}):\s([\s\S]*)$/.exec(quoted[0] ?? "");
+    if (named) {
+      sender = named[1] ?? "";
+      text = [named[2] ?? "", ...quoted.slice(1)].join("\n");
+    }
+    let note = "";
+    if (i < lines.length && lines[i] !== "" && !lines[i]!.startsWith(">")) {
+      const noteLines: string[] = [];
+      while (i < lines.length && lines[i] !== "") {
+        noteLines.push(lines[i]!);
+        i += 1;
+      }
+      note = noteLines.join("\n").trim();
+    }
+    quotes.push({
+      id: `q-${quotes.length}-${text.slice(0, 12)}`,
+      sender,
+      text: text.trim(),
+      ...(note ? { note } : {}),
+    });
+    while (i < lines.length && lines[i] === "") i += 1;
+    rest = lines.slice(i).join("\n");
+  }
+  return { quotes, body: rest };
+}
+
+/**
+ * One-line preview for a queued message: quote text and annotation, without Markdown `>` markers.
+ *
+ * @param body Stored message body.
+ * @param max Maximum preview length.
+ */
+export function queuePreviewText(body: string, max = 80): string {
+  const parsed = parseComposedQuotes(body);
+  const text = parsed.quotes.length
+    ? [...parsed.quotes.flatMap((q) => [q.sender, q.text, q.note]), parsed.body].filter(Boolean).join(" ")
+    : body;
+  const one = text.replace(/\s+/g, " ").trim();
+  return one.length > max ? `${one.slice(0, max - 1).trimEnd()}…` : one;
+}
+
+/**
+ * True when the model is empty or still in this agent's current list.
+ *
+ * @param model Model id chosen for the conversation.
+ * @param agent Agent whose runner listed the models.
+ */
+export function modelOfferedBy(model: string, agent: Pick<AgentInfo, "tuning"> | undefined): boolean {
+  if (!model) return true;
+  const models = agent?.tuning?.models ?? [];
+  if (!models.length) return true;
+  return models.some((m) => m.id === model || m.aliases?.includes(model));
+}
+
 /** Resolves the selected agent for an existing or new conversation without dropping to blank on refresh/revoke. */
 export function resolveChatAgent(
   agentId: string | null | undefined,
@@ -700,7 +775,8 @@ export function ChatContextPopoverBody({
   }, [cfg.autoCompactMode, unit, limit]);
 
   const saveLimit = (nextUnit = unit) => {
-    const value = draft ? Math.round(Number(draft) * 1000) : limit;
+    const typed = draft ? Number(draft) : null;
+    const value = typed == null || !Number.isFinite(typed) ? limit : Math.round(nextUnit === "tokens" ? typed * 1000 : typed);
     const threshold = Math.min(CHAT_AUTO_COMPACT_MAX_THRESHOLD, Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, value));
     setDraft(null);
     if (nextUnit === unit && (draft === null || threshold === limit)) return;
@@ -793,10 +869,10 @@ export function ChatContextPopoverBody({
               <label className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg bg-fill px-2 focus-within:ring-2 focus-within:ring-accent">
                 <input
                   type="number"
-                  min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
-                  max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
+                  min={unit === "tokens" ? CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000 : CHAT_AUTO_COMPACT_MIN_THRESHOLD}
+                  max={unit === "tokens" ? CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000 : CHAT_AUTO_COMPACT_MAX_THRESHOLD}
                   step="any"
-                  value={draft ?? String(limit / 1000)}
+                  value={draft ?? String(unit === "tokens" ? limit / 1000 : limit)}
                   onFocus={() => onPin?.()}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -809,7 +885,7 @@ export function ChatContextPopoverBody({
                   data-autocompact-threshold-input=""
                   className="min-w-0 flex-1 bg-transparent text-right font-medium text-ink tabular-nums outline-none"
                 />
-                <span className="shrink-0 text-dim select-none">K</span>
+                <span className="shrink-0 text-dim select-none">{unit === "tokens" ? "K" : t("agents.chat.context.unitChars")}</span>
               </label>
               <div role="group" className="flex h-8 shrink-0 items-center rounded-lg bg-fill p-0.5">
                 {(
@@ -1447,6 +1523,7 @@ function Conversation({
   const activeChat = read.data?.chat ?? chat;
   const set = activeChat ?? begun;
   const agent = resolveChatAgent(set.agentId, allAgents, team, !activeChat, agentIds);
+  const chatModel = modelOfferedBy(set.model, agent) ? set.model : agent?.model && modelOfferedBy(agent.model, agent) ? agent.model : "";
   const tuneInFlight = useRef(0);
   const tuneAct = useMutation({
     mutationFn: ({ chatId, part }: { chatId: string; part: Partial<ChatTune> }) =>
@@ -1670,7 +1747,7 @@ function Conversation({
     : null;
   const previewContextLimit =
     activeChat?.contextLimit ??
-    (agent ? modelContextLimit(set.model || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null);
+    (agent ? modelContextLimit(chatModel || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null);
   const previewAutoCompact =
     activeChat?.autoCompact ??
     evaluateChatAutoCompact({
@@ -1726,7 +1803,7 @@ function Conversation({
               backupAgentId: begun.backupAgentId,
               backupModel: begun.backupModel,
               backupEffort: begun.backupEffort,
-              model: begun.model,
+              model: modelOfferedBy(begun.model, agent) ? begun.model : chatModel,
               effort: begun.effort,
               ...normalizeChatAutoCompactConfig(begun),
             },
@@ -1807,7 +1884,9 @@ function Conversation({
 
   const refillOptimistic = (opt: OptimisticMessage) => {
     setOptimistic((prev) => prev.filter((x) => x.tempId !== opt.tempId));
-    refillDraft(draftName, opt.body, opt.files);
+    const restored = parseComposedQuotes(opt.body);
+    if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
+    refillDraft(draftName, restored.body, opt.files);
     requestAnimationFrame(() => box.current?.focus());
   };
   const recall = async (m: AgentMessageInfo, active = false) => {
@@ -1822,7 +1901,9 @@ function Conversation({
       return { ...now, messages, liveActivity, chat: { ...now.chat, waiting: unanswered(messages).length > 0 } };
     };
     qc.setQueryData<Read>(key, remove);
-    refillDraft(draftName, m.body, m.files);
+    const restored = parseComposedQuotes(m.body);
+    if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
+    refillDraft(draftName, restored.body, m.files);
     requestAnimationFrame(() => box.current?.focus());
     try {
       await queueAct.mutateAsync({ path: `/chats/${chat.id}/${active ? "recall" : "queue"}`, body: active ? { messageId: m.id } : { action: "remove", messageId: m.id } });
@@ -2455,7 +2536,7 @@ function Conversation({
                       <AgentCascadePicker
                         agents={team}
                         selectedAgent={agent}
-                        model={set.model}
+                        model={chatModel}
                         effort={set.effort}
                         onSelect={({ agentId, model, effort }) => {
                           if (!agentId) return;
@@ -2939,8 +3020,8 @@ export function PendingQueueBar({
         {items.map((m, idx) => (
           <li key={m.id} className="flex h-8 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
             <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
-            <span className="min-w-0 flex-1 truncate text-ink" title={m.body}>
-              {briefText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
+            <span className="min-w-0 flex-1 truncate text-ink" title={queuePreviewText(m.body, 200) || m.body}>
+              {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
               <IconButton
@@ -3515,14 +3596,9 @@ export const Said = memo(function Said({
             <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
           )}
           {onAgain && (
-            <>
-              <IconButton label={t("agents.chat.edit")} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit-open="">
-                <Pencil size={16} />
-              </IconButton>
-              <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
-                <RotateCcw size={16} />
-              </IconButton>
-            </>
+            <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
+              <RotateCcw size={16} />
+            </IconButton>
           )}
         </div>
       )}

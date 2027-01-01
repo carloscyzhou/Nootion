@@ -38,7 +38,7 @@ import { keyLoginText, groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerCon
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
-import { defaultOf, effortWith } from "../src/agents/ModelPicker";
+import { defaultOf, effortWith, settingsDefaultModel } from "../src/agents/ModelPicker";
 import { hasSavedCliOrder, moveCliKind, placeCliKind, readCliOrder, reorderDisplayedCliKinds, shiftDisplayedCliKind, sortAgentsForPicker } from "../src/agents/cliOrder";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
@@ -88,7 +88,8 @@ describe("the plans of the agents", () => {
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");
     expect(whyNoPlan({ kind: "antigravity", plan: null })).toContain("Google account");
     expect(whyNoPlan({ kind: "opencode", plan: null })).toContain("Nothing told yet");
-    expect(whyNoPlan({ kind: "codex", name: "key · ****2004", plan: { at: now.toISOString(), windows: [limit] } })).toContain("API key");
+    expect(whyNoPlan({ kind: "codex", name: "key · ****2004", plan: { at: now.toISOString(), windows: [limit] } })).toBe("No data yet");
+    expect(whyNoPlan({ kind: "codex", name: "key · ****2004", plan: { at: now.toISOString(), windows: [{ name: "credit", minutes: null, usedPercent: 20, resetsAt: null, usedCents: 100, limitCents: 500 }] } })).toBe("");
   });
 
   it("retains the last reset timestamp when a window has already reset (begun=true)", () => {
@@ -570,6 +571,14 @@ describe("what runs where nothing is chosen", () => {
     // Chosen, there is no default; not known, nothing is made up.
     expect(defaultOf({ model: "claude-haiku-5-5", effort: "high", tuning })).toEqual({ model: "", effort: "" });
     expect(defaultOf({ model: "", effort: "", tuning: null })).toEqual({ model: "", effort: "" });
+  });
+
+  it("uses the Agent setting as the chat default, and drops a model the current list does not offer", () => {
+    expect(settingsDefaultModel({ model: "claude-haiku-5-5", effort: "", tuning })).toBe("claude-haiku-5-5");
+    expect(settingsDefaultModel({ model: "", effort: "", tuning })).toBe("claude-opus-5-6");
+    const gateway = { model: true, models: [{ id: "Qwen3.8-27B-8bit" }], efforts: [], defaults: { model: "gpt-6.3-astra" } };
+    expect(settingsDefaultModel({ model: "gpt-6.3-astra", effort: "", tuning: gateway })).toBe("");
+    expect(settingsDefaultModel({ model: "", effort: "", tuning: gateway })).toBe("");
   });
 });
 
@@ -1199,7 +1208,8 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
         onEditThreshold: none,
       }),
     );
-    expect(html).toContain("API key logins have no plan percentage");
+    expect(html).toContain("No data yet");
+    expect(html).not.toContain("API key logins have no plan percentage");
     expect(html).toContain("data-no-plan");
     expect(html).not.toContain("data-account-limits");
     expect(html).not.toContain("% left");

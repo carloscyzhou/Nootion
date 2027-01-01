@@ -4020,7 +4020,7 @@ export const zh: Catalogue = {
   "agents.chat.context.tokensPending": "等待 CLI 上报最近一轮 Token 后生效",
   "agents.chat.context.cliNativeNote": "仅控制 Nootion 自动压缩，不影响 CLI 自身压缩与手动压缩",
   "agents.chat.context.apply": "应用",
-  "agents.chat.context.thresholdLabel": "自动压缩阈值（K）",
+  "agents.chat.context.thresholdLabel": "自动压缩阈值",
   "agents.chat.gone": "原 Agent 已不在，请另选一个",
   "agents.chat.list": "全部对话",
   "agents.memory": "记忆",

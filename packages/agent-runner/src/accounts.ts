@@ -518,7 +518,7 @@ async function checkProviderApiKey(url: string, headers: Record<string, string>,
     if (res.ok) return { ok: true, status: res.status };
     return providerFailure(provider, res.status);
   } catch (err) {
-    return { ok: false, status: null, error: (err as Error).message.slice(0, 400) };
+    return { ok: false, status: null, error: (err as Error).message.slice(0, 1500) };
   }
 }
 
@@ -545,7 +545,7 @@ function checkApiKeyLogin(kind: AgentKind, result: LoginRunnerResult & { output?
     return { ok: true, status: result.status ?? 0 };
   }
   if (kind === "gemini-cli" && !/auth|login|api key/i.test(text) && result.ok) return { ok: true, status: result.status };
-  return { ok: false, status: result.status, error: (result.error || text || `API key login failed for ${kind}.`).trim().slice(0, 400) };
+  return { ok: false, status: result.status, error: (result.error || text || `API key login failed for ${kind}.`).trim().slice(0, 1500) };
 }
 
 /**

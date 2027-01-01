@@ -6,6 +6,7 @@ import {
   isApiKeyAccountLabel,
   LOW,
   type MessageKey,
+  planWithoutApiKeyWindows,
   sortPlanWindows,
   t,
   type AgentDispatchQuotaThreshold,
@@ -516,7 +517,11 @@ export function AgentRow({
               ? { variant: "neutral", label: "agents.quota.unknown" }
               : HEALTH[r.health];
   const keyAccount = isApiKeyAccountLabel(r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label);
-  const limiting = shown && r.health !== "out" && !keyAccount ? limitingWindow(shown.plan, shown.kind) : null;
+  const shownPlan = keyAccount
+    ? planWithoutApiKeyWindows(shown?.plan ?? r.account?.plan ?? null, r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label)
+    : (shown?.plan ?? null);
+  const keyWindows = keyAccount ? (shownPlan?.windows ?? []) : [];
+  const limiting = shown && r.health !== "out" && (!keyAccount || keyWindows.length) ? limitingWindow(shownPlan, shown.kind) : null;
   const left = limiting?.percent ?? null;
   const leftWindow = limiting?.lowest ?? null;
   const leftDetails = limiting ? quotaWindowDetails(limiting.windows, shown?.quota, left) : "";
@@ -530,7 +535,7 @@ export function AgentRow({
     qText,
     shown?.quota?.resetsAt && t("agents.quota.until", { time: clock(shown.quota.resetsAt) }),
   ].filter(Boolean) as string[];
-  const why = keyAccount ? t("agents.plan.noWay.apiKey") : shown ? whyNoPlan(shown) : "";
+  const why = keyAccount ? (keyWindows.length ? "" : t("agents.plan.empty")) : shown ? whyNoPlan(shown) : "";
   const expandId = `quota-row-${r.key}`;
 
   return (
@@ -593,7 +598,7 @@ export function AgentRow({
             <p className="text-xs text-dim">{why}</p>
           ) : (
             <ul className={LIMITS} data-row-limits>
-              {sortPlanWindows(shown!.plan!.windows, shown!.kind).map((w, i) => (
+              {sortPlanWindows(shownPlan?.windows ?? [], shown!.kind).map((w, i) => (
                 <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
               ))}
             </ul>

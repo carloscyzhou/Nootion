@@ -4107,7 +4107,7 @@ export const it: Catalogue = {
   "agents.chat.context.tokensPending": "In attesa della telemetria token CLI",
   "agents.chat.context.cliNativeNote": "Controlla solo Nootion; compressione nativa CLI e manuale restano attive",
   "agents.chat.context.apply": "Applica",
-  "agents.chat.context.thresholdLabel": "Soglia compressione auto (K)",
+  "agents.chat.context.thresholdLabel": "Soglia compressione auto",
   "agents.chat.gone": "L'agente non c'è più: scegline un altro",
   "agents.chat.list": "Tutte le chat",
   "agents.memory": "Memoria",

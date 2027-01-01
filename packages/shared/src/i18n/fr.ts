@@ -4111,7 +4111,7 @@ export const fr: Messages = {
   "agents.chat.context.tokensPending": "En attente des tokens du CLI",
   "agents.chat.context.cliNativeNote": "Contrôle Nootion seul ; la compression native du CLI et manuelle restent actives",
   "agents.chat.context.apply": "Appliquer",
-  "agents.chat.context.thresholdLabel": "Seuil de compression auto (K)",
+  "agents.chat.context.thresholdLabel": "Seuil de compression auto",
   "agents.chat.gone": "L'agent n'est plus là : choisis-en un autre",
   "agents.chat.list": "Toutes les discussions",
   "agents.memory": "Mémoire",

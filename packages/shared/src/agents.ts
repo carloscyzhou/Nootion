@@ -420,13 +420,12 @@ export interface AgentPlanWindow {
 
 /**
  * Extra paid usage of a plan window, when the CLI reported cents.
- * @param window Plan window that may carry pay-as-you-go amounts.
+ * @param window Plan window that may carry a money cap, including API-key remaining credit.
  * @returns Spent, cap and remaining cents, or null when this window is not a money cap.
  */
 export function extraUsageCents(
   window: Pick<AgentPlanWindow, "name" | "usedCents" | "limitCents">,
 ): { usedCents: number; limitCents: number; leftCents: number } | null {
-  if (!/^pay-as-you-go$/i.test(window.name.trim())) return null;
   if (typeof window.usedCents !== "number" || typeof window.limitCents !== "number" || window.limitCents <= 0) return null;
   const usedCents = Math.max(0, window.usedCents);
   const limitCents = window.limitCents;

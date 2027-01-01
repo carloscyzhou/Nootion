@@ -7224,6 +7224,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
           const chat = db.select({ owner: agentChats.ownerUserId }).from(agentChats)
             .where(eq(agentChats.id, r.threadId.split(":")[1]!)).get();
           if (chat?.owner !== caller.userId) return false;
+          // A switch waits for the current reply: keep the new agent's messages unread until then.
+          if (caller.type === "agent" && r.threadId.startsWith("chat:") && r.toAgentId === caller.agentId) {
+            const recent = db
+              .select()
+              .from(agentMessages)
+              .where(eq(agentMessages.threadId, r.threadId))
+              .orderBy(desc(agentMessages.seq))
+              .limit(50)
+              .all();
+            const answering = chatTurnOf(recent).now?.toAgentId;
+            if (answering && answering !== caller.agentId) return false;
+          }
         }
         if (!viewer.all && !messageFor(viewer, r, isConcerned)) return false;
         if (caller.type === "agent") {
@@ -7283,6 +7295,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const seen = new Set(messages.map((m) => m.id));
       for (const group of grouped.values()) {
         const turn = chatTurnOf(group);
+        if (turn.now?.toAgentId && turn.now.toAgentId !== caller.agentId) continue;
         for (const row of [...(turn.now ? [turn.now] : []), ...turn.queued]) {
           if (row.toAgentId !== caller.agentId || !row.readBy.includes(readerKey) || seen.has(row.id)) continue;
           recoveredIds.push(row.id);

@@ -4083,7 +4083,7 @@ export const en = {
   "agents.chat.context.tokensPending": "Waiting for CLI token telemetry",
   "agents.chat.context.cliNativeNote": "Controls Nootion auto-compact only; CLI native & manual compact stay active",
   "agents.chat.context.apply": "Apply",
-  "agents.chat.context.thresholdLabel": "Auto-compact threshold (K)",
+  "agents.chat.context.thresholdLabel": "Auto-compact threshold",
   "agents.chat.gone": "Its agent is gone: choose another",
   "agents.chat.list": "All chats",
   "agents.memory": "Memory",

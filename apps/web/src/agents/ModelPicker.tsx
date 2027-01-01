@@ -139,15 +139,28 @@ export function EffortPicker({ agent, task, usual: elsewhere, disabled, onChange
   );
 }
 
+/** Model id when it is still in this agent's current list; empty when missing or unlisted. */
+export function listedModel(agent: Tuned, model: string): string {
+  if (!model) return "";
+  const models = agent.tuning?.models ?? [];
+  if (!models.length) return model;
+  return models.some((m) => m.id === model || m.aliases?.includes(model)) ? model : "";
+}
+
+/** Default model from Agent settings, then the CLI default, only when that id is in the current list. */
+export function settingsDefaultModel(agent: Tuned): string {
+  return listedModel(agent, chosenModel(agent).model) || listedModel(agent, agent.tuning?.defaults?.model ?? "");
+}
+
 /** Short human-readable summary of model + effort without middot separators. */
 export function compactTuneSummary(agent: Tuned, usualModel?: string, usualEffort?: string): string {
   const { model, effort } = chosenModel(agent);
   const models = agent.tuning?.models ?? [];
-  const effectiveModel = model || usualModel || defaultOf({ ...agent, model: "" }).model;
+  const effectiveModel = listedModel(agent, model) || listedModel(agent, usualModel ?? "") || settingsDefaultModel(agent);
   const modelLabel = effectiveModel
     ? (models.find((m) => m.id === effectiveModel || m.aliases?.includes(effectiveModel))?.name ?? modelName(effectiveModel))
     : "";
-  const effectiveEffort = effort || usualEffort || defaultOf({ ...agent, model: effectiveModel, effort: "" }).effort;
+  const effectiveEffort = effort || usualEffort || agent.tuning?.defaults?.effort || "";
   const effortLabel = effectiveEffort && offered(agent, effectiveModel).length > 0 ? effortName(effectiveEffort) : "";
   return [modelLabel, effortLabel].filter(Boolean).join(" ");
 }
@@ -208,10 +221,10 @@ export function AgentCascadeMenu({
   const isSelectedAgent = !!activeAgent && activeAgent.id === selectedAgentId;
   const [activeModelId, setActiveModelId] = useState<string>(() => (isSelectedAgent ? selectedModel : ""));
 
-  const usualModel = activeAgent ? defaultOf({ ...activeAgent, model: "" }).model : "";
+  const usualModel = activeAgent ? settingsDefaultModel(activeAgent) : "";
   const effectiveModel = activeModelId || usualModel;
   const activeEfforts = activeAgent ? offered(activeAgent, effectiveModel) : [];
-  const usualEffort = activeAgent ? defaultOf({ ...activeAgent, model: effectiveModel, effort: "" }).effort : "";
+  const usualEffort = activeAgent ? (activeAgent.effort || activeAgent.tuning?.defaults?.effort || "") : "";
   const alwaysEffort = !!activeAgent?.tuning?.models.some((m) => m.id === effectiveModel && m.effortInId);
 
   const pickAgent = (a: AgentInfo) => {
@@ -254,7 +267,7 @@ export function AgentCascadeMenu({
   const currentStep = mobileStep === "effort" && !showEfforts ? (showModels ? "model" : "agent") : mobileStep === "model" && !showModels ? "agent" : mobileStep;
 
   return (
-    <div className="flex h-80 max-w-full flex-col sm:flex-row sm:overflow-x-auto sm:divide-x sm:divide-line" data-agent-cascade-menu="">
+    <div className="flex h-80 max-h-[min(20rem,calc(100dvh-5rem))] max-w-full flex-col overflow-hidden sm:flex-row sm:overflow-x-auto sm:divide-x sm:divide-line" data-agent-cascade-menu="">
       {/* Mobile step switcher so 390px screens drill cleanly through Agent -> Model -> Effort without horizontal scroll */}
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-line px-1.5 sm:hidden" role="tablist" aria-label={t("agents.activity.agent")} data-cascade-steps="">
         {(
@@ -284,7 +297,7 @@ export function AgentCascadeMenu({
 
       {/* Level 1: Agents */}
       <div
-        className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-80 sm:flex-none sm:shrink-0 ${currentStep === "agent" ? "" : "max-sm:hidden"}`}
+        className={`ag-scroll min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto overscroll-contain touch-pan-y p-2 sm:h-full sm:w-80 sm:flex-none sm:shrink-0 ${currentStep === "agent" ? "" : "max-sm:hidden"}`}
         role="listbox"
         aria-label={t("agents.activity.agent")}
       >
@@ -384,7 +397,7 @@ export function AgentCascadeMenu({
       {/* Level 2: Models for focused agent */}
       {showModels && activeAgent && (
         <div
-          className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-88 sm:flex-none sm:shrink-0 ${currentStep === "model" ? "" : "max-sm:hidden"}`}
+          className={`ag-scroll min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto overscroll-contain touch-pan-y p-2 sm:h-full sm:w-88 sm:flex-none sm:shrink-0 ${currentStep === "model" ? "" : "max-sm:hidden"}`}
           role="listbox"
           aria-label={t("agents.model")}
         >
@@ -486,7 +499,7 @@ export function AgentCascadeMenu({
       {/* Level 3: Effort for focused model */}
       {showEfforts && activeAgent && (
         <div
-          className={`min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto p-2 sm:h-full sm:w-40 sm:flex-none sm:shrink-0 ${currentStep === "effort" ? "" : "max-sm:hidden"}`}
+          className={`ag-scroll min-h-0 w-full flex-1 space-y-0.5 overflow-y-auto overscroll-contain touch-pan-y p-2 sm:h-full sm:w-40 sm:flex-none sm:shrink-0 ${currentStep === "effort" ? "" : "max-sm:hidden"}`}
           role="listbox"
           aria-label={t("agents.effort")}
         >
@@ -574,7 +587,7 @@ export function AgentCascadePicker({
         <ChevronDown size={13} className="shrink-0 text-dim" aria-hidden />
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={CASCADE_POPOVER_WIDTH}>
+        <Popover anchor={button.current} onClose={close} width={CASCADE_POPOVER_WIDTH} className="overflow-hidden">
           <AgentCascadeMenu
             agents={list}
             selectedAgentId={selectedAgent?.id ?? null}

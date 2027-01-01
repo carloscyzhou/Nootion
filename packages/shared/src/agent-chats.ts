@@ -323,12 +323,15 @@ export const CHAT_WAKEUP_PREFIX = "wake-";
 type ChatTurnFields = Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" | "replyToId"> & {
   interrupt?: boolean;
   interruptAfterSeq?: number | null;
+  fromAgentId?: string | null;
+  toAgentId?: string | null;
 };
 
 /**
  * The messages of a person (or automatic task wakeups) that still get an answer, oldest first.
- * An answer settles its question and all before it, except queued messages that an interrupt jumped over.
- * That a message was received, or a static receipt, is no answer.
+ * An answer settles its question and earlier messages asked of the same agent, except queued
+ * messages that an interrupt jumped over. A later reply from another agent does not settle
+ * messages the previous agent never answered. That a message was received, or a static receipt, is no answer.
  *
  * @param messages Thread messages, any order.
  * @returns Unanswered human messages and task wakeups, oldest first.
@@ -339,11 +342,12 @@ export function unanswered<T extends ChatTurnFields>(messages: T[]): T[] {
   const replies = messages
     .filter((m) => m.fromType === "agent" && m.kind !== "status_update" && !m.id.startsWith("rcpt-") && !m.id.startsWith(CHAT_WAKEUP_PREFIX))
     .sort((a, b) => a.seq - b.seq);
-  let settled = 0;
+  const settled = new Set<number>();
   const held = new Set<number>();
   for (const reply of replies) {
     const targetSeq = reply.replyToId ? (seqOf.get(reply.replyToId) ?? 0) : reply.seq;
     const target = reply.replyToId ? byId.get(reply.replyToId) : undefined;
+    const answerer = reply.fromAgentId ?? null;
     if (target?.interrupt && target.interruptAfterSeq != null) {
       for (const m of messages) {
         if ((m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) && m.seq > target.interruptAfterSeq && m.seq < targetSeq) held.add(m.seq);
@@ -351,10 +355,15 @@ export function unanswered<T extends ChatTurnFields>(messages: T[]): T[] {
     } else {
       for (const seq of [...held]) if (seq <= targetSeq) held.delete(seq);
     }
-    settled = Math.max(settled, targetSeq);
+    for (const m of messages) {
+      if (!(m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX))) continue;
+      if (m.seq > targetSeq || held.has(m.seq)) continue;
+      if (answerer && m.toAgentId && m.toAgentId !== answerer) continue;
+      settled.add(m.seq);
+    }
   }
   return messages
-    .filter((m) => (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) && (m.seq > settled || held.has(m.seq)))
+    .filter((m) => (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) && !settled.has(m.seq))
     .sort((a, b) => a.seq - b.seq);
 }
 

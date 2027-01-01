@@ -808,11 +808,11 @@ export function RunnerControlSection({
                         </div>
                         <p
                           className={`truncate text-xs tabular-nums ${
-                            tool.updateAvailable ? "text-warn" : "text-dim"
+                            tool.error || lastCliFail ? "text-bad" : tool.updateAvailable ? "text-warn" : "text-dim"
                           }`}
-                          title={versionText}
+                          title={tool.error || lastCliFail?.error || versionText}
                         >
-                          {versionText}
+                          {tool.error || lastCliFail?.error || versionText}
                         </p>
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
@@ -1135,9 +1135,10 @@ export function RunnerAccountBlock({
       : "agents.accounts.env.isolated"
     : null;
   const keyAccount = isApiKeyAccountLabel(r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label);
-  const plan = keyAccount ? null : (shown?.plan ?? r.account?.plan ?? null);
+  const rawPlan = shown?.plan ?? r.account?.plan ?? null;
+  const plan = keyAccount ? planWithoutApiKeyWindows(rawPlan, r.account?.maskedHandle, r.account?.label, r.name, shown?.name, shown?.plan?.account?.label) : rawPlan;
   const windows = plan?.windows?.length ? sortPlanWindows(plan.windows, r.kind) : [];
-  const why = !windows.length ? (keyAccount ? t("agents.plan.noWay.apiKey") : shown ? whyNoPlan(shown) : t("agents.plan.empty")) : "";
+  const why = !windows.length ? (keyAccount ? t("agents.plan.empty") : shown ? whyNoPlan(shown) : t("agents.plan.empty")) : "";
   const usage = r.entry ? usageToday(r.entry) : [];
   const inputTokens = usage.reduce((s, u) => s + u.inputTokens, 0);
   const outputTokens = usage.reduce((s, u) => s + u.outputTokens, 0);
@@ -1888,9 +1889,12 @@ export function ThresholdModal({
   onSave: (value: AgentDispatchQuotaThreshold) => void;
   onClose: () => void;
 }) {
-  const windows = isApiKeyAccountLabel(row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)
-    ? []
-    : sortPlanWindows(row.shown?.plan?.windows ?? row.account?.plan?.windows ?? [], row.kind);
+  const windows = sortPlanWindows(
+    (isApiKeyAccountLabel(row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)
+      ? planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)?.windows
+      : row.shown?.plan?.windows ?? row.account?.plan?.windows) ?? [],
+    row.kind,
+  );
   const fallback = row.threshold.minRemainingPercent || DEFAULT_DISPATCH_QUOTA_THRESHOLD;
   const [floors, setFloors] = useState(() =>
     (windows.length ? windows : [{ name: "", minutes: null, usedPercent: null, resetsAt: null }]).map((window) => {

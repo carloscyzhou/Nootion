@@ -21,6 +21,8 @@ import {
   chatTaskList,
   composeMessageBody,
   formatMessageQuote,
+  parseComposedQuotes,
+  queuePreviewText,
   inTurn,
   isChatActive,
   mergeOptimisticMessages,
@@ -81,6 +83,14 @@ describe("a conversation", () => {
     expect(jumpState.human.get("a")).toMatchObject({ status: "merged" });
     expect(jumpState.human.get("b")).toMatchObject({ status: "queued", queuePosition: 1 });
     expect(jumpState.human.get("d")).toMatchObject({ status: "processing", direct: true, mergedCount: 1 });
+
+    // A later reply from another agent does not settle messages the previous agent never answered
+    const askedA = message("a", 1, { toAgentId: "agent-a" });
+    const askedB = message("b", 2, { toAgentId: "agent-b" });
+    const replyB = message("rb", 3, { fromType: "agent", fromAgentId: "agent-b", replyToId: "b" });
+    const switched = messageStates([askedA, askedB, replyB]);
+    expect(switched.human.get("a")).toMatchObject({ status: "processing" });
+    expect(switched.human.get("b")).toMatchObject({ status: "done" });
 
     // Completed interrupt reply attributes all settled messages without marking prior ones interrupted
     const doneInterrupt = messageStates([a, b, d, answer("rd", 6, "d")]);
@@ -182,6 +192,16 @@ describe("a conversation", () => {
         "please update this",
       ),
     ).toBe("> claude: headscale nodes tag -i <id>\n\n`a.ts:1-2`\n```\ncode\n```\n\nplease update this");
+
+    const annotated = composeMessageBody([{ id: "q3", sender: "claude", text: "- quoted line", note: "please check" }], "follow up");
+    expect(annotated.startsWith(">")).toBe(true);
+    expect(parseComposedQuotes(annotated)).toMatchObject({
+      quotes: [{ sender: "claude", text: "- quoted line", note: "please check" }],
+      body: "follow up",
+    });
+    expect(queuePreviewText(annotated)).toContain("quoted line");
+    expect(queuePreviewText(annotated)).not.toMatch(/^>/);
+    expect(queuePreviewText("> - 这样的")).not.toContain(">");
 
     const tDone = { id: "t1", title: "Done task", status: "done", updatedAt: "2026-12-30T12:00:00.000Z" } as AgentTaskInfo;
     const tRun = { id: "t2", title: "Active task", status: "in_progress", updatedAt: "2026-12-30T11:00:00.000Z" } as AgentTaskInfo;
@@ -834,6 +854,18 @@ it("keeps the pending queue short, without reorder, and says the waiting message
   expect(html).not.toContain("data-queue-down");
   expect(html).toContain("data-queue-promote");
   expect(html).toContain("first waiting");
+  const quoted = renderToStaticMarkup(
+    createElement(PendingQueueBar, {
+      items: [message("q4", 5, { body: "> claude: - quoted line\nplease check\n\nfollow up", files: [] })],
+      busy: false,
+      room: 4,
+      onRecall: () => undefined,
+      onAction: () => undefined,
+    }),
+  );
+  expect(quoted).toContain("quoted line");
+  expect(quoted).not.toContain("&gt; -");
+  expect(quoted).not.toContain("> -");
 });
 
 describe("reply markdown copy, sidebar owner avatar, and global avatar hover titles", () => {
@@ -1045,6 +1077,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(charHtml).toContain("56.7K / 258.4K (22%)");
     expect(charHtml).toContain("Uncompressed text");
     expect(charHtml).toContain("402");
+    expect(charHtml).toContain('value="194000"');
+    expect(charHtml).toContain("Chars");
     expect(charHtml).not.toContain("(0%)");
     expect(popHtml).toContain("data-context-autocompact-settings");
     expect(popHtml).toContain('data-autocompact-mode="auto"');
@@ -1300,5 +1334,22 @@ describe("historical conversation per-message reference action", () => {
       }),
     );
     expect(humanHtml).toContain('data-chat-ref-message="m-human-1"');
+
+    const editableHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: humanMsg,
+          tasks: [],
+          talks: [],
+          editing: false,
+          onEdit: () => {},
+          onAgain: () => {},
+          busy: false,
+        }),
+      }),
+    );
+    expect(editableHtml).toContain("data-chat-retry");
+    expect(editableHtml).not.toContain("data-chat-edit-open");
   });
 });

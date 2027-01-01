@@ -650,7 +650,7 @@ export function Picker({
         )}
       </button>
       {open && (
-        <Popover anchor={button.current} onClose={close} width={menuWidth ?? Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))}>
+        <Popover anchor={button.current} onClose={close} width={menuWidth ?? Math.max(240, Math.min(button.current?.offsetWidth ?? 0, 480))} className="overflow-hidden">
           <PickerList
             options={options}
             chosen={chosen}
@@ -779,7 +779,7 @@ export function PickerList({
         aria-multiselectable={multiple}
         onScroll={loadMoreIfNeeded}
         {...(searchable ? {} : { ...focusable, tabIndex: 0 })}
-        className="max-h-72 overflow-y-auto outline-none"
+        className="ag-scroll max-h-72 overflow-y-auto overscroll-contain touch-pan-y outline-none"
       >
         {visibleList.map((o, i) => {
           const selected = chosen.includes(o.value);

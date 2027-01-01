@@ -59,7 +59,7 @@ function sanitizeCliTools(tools: RunnerCliToolInfo[] | undefined): RunnerCliTool
     ...(t.upgradeReason ? { upgradeReason: redactSecrets(t.upgradeReason).slice(0, 300) } : {}),
     ...(t.errorCode ? { errorCode: t.errorCode.slice(0, 64) } : {}),
     checkedAt: t.checkedAt ?? null,
-    ...(t.error ? { error: redactSecrets(t.error).slice(0, 300) } : {}),
+    ...(t.error ? { error: redactSecrets(t.error).slice(0, 1500) } : {}),
   }));
 }
 
@@ -571,7 +571,7 @@ export function createRunnerControl(app: FastifyInstance) {
         logs: nextLogs,
         ...(input.authUrl !== undefined ? { authUrl: input.authUrl } : {}),
         ...(input.result !== undefined ? { result: input.result } : {}),
-        ...(input.error !== undefined ? { error: input.error ? redactSecrets(input.error).slice(0, 1000) : null } : {}),
+        ...(input.error !== undefined ? { error: input.error ? redactSecrets(input.error).slice(0, 1500) : null } : {}),
         updatedAt: nowDate,
         ...(isTerminal ? { finishedAt: nowDate } : {}),
       })

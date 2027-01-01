@@ -402,7 +402,7 @@ export function createAgentChats(app: FastifyInstance) {
     unanswered(
       db
         // Not whole rows: what was done for an answer is long, and this is asked for every conversation of a list.
-        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq })
+        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, toAgentId: agentMessages.toAgentId, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq })
         .from(agentMessages)
         .where(eq(agentMessages.threadId, threadOf(id)))
         .orderBy(desc(agentMessages.seq))
@@ -1608,17 +1608,23 @@ export function createAgentChats(app: FastifyInstance) {
         }
         // One that waits its turn leaves what is being done for the one before it.
         const liveReplyToId = liveActivity.get(id)?.replyToId;
-        if (!busy || mode === "interrupt" || replaceId) {
+        const answeringBefore = chatTurnOf(
+          db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all(),
+          liveReplyToId,
+        ).now;
+        const switchedAwayBefore = Boolean(busy && answeringBefore?.toAgentId && answeringBefore.toAgentId !== chat.agentId);
+        if ((!busy || mode === "interrupt" || replaceId) && !switchedAwayBefore) {
           liveActivity.delete(id);
           unresponsiveState.delete(id);
         }
-        const interruptNow = mode === "interrupt" && busy;
-        const interruptAfterSeq = interruptNow
-          ? (chatTurnOf(
-              db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all(),
-              liveReplyToId,
-            ).now?.seq ?? null)
-          : null;
+        const answeringNow = chatTurnOf(
+          db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all(),
+          liveReplyToId,
+        ).now;
+        // A switch takes effect next round: do not interrupt the agent still answering.
+        const switchedAway = Boolean(busy && answeringNow?.toAgentId && answeringNow.toAgentId !== chat.agentId);
+        const interruptNow = mode === "interrupt" && busy && !switchedAway;
+        const interruptAfterSeq = interruptNow ? (answeringNow?.seq ?? null) : null;
         let replacedTitle: string | null = null;
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
@@ -1643,7 +1649,7 @@ export function createAgentChats(app: FastifyInstance) {
           { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body, fileIds, mentions: [], syncToPage: false },
           now,
           // What is said over again needs no answer any more.
-          { threadId: threadOf(id), interrupt: (mode === "interrupt" || !!replaceId) && busy, interruptAfterSeq },
+          { threadId: threadOf(id), interrupt: (interruptNow || !!replaceId) && busy && !switchedAway, interruptAfterSeq },
         );
         db.update(agentChats)
           .set({ updatedAt: now, ...(!chat.title || chat.title === replacedTitle ? { title: firstTitle(body) } : {}) })
@@ -1831,7 +1837,12 @@ export function createAgentChats(app: FastifyInstance) {
         .map(({ threadId, first }) => ({ to: first.recipientName ?? first.toAgentId!, threadId, question: first.body.slice(0, 100) }));
       const open = unanswered(said);
       const turn = chatTurnOf(said, liveActivity.get(id)?.replyToId);
-      const pending = turn.now?.interrupt && turn.now.interruptAfterSeq != null ? [turn.now, ...turn.queued] : open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
+      const pendingAll = turn.now?.interrupt && turn.now.interruptAfterSeq != null ? [turn.now, ...turn.queued] : open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
+      const answeringId = turn.now?.toAgentId ?? null;
+      const pending =
+        caller.type === "agent" && answeringId && answeringId !== caller.agentId
+          ? []
+          : pendingAll.filter((m) => caller.type !== "agent" || !m.toAgentId || m.toAgentId === caller.agentId);
       const live = liveActivity.get(id);
       const tools = live?.tools.length && pending.some((m) => m.id === live.replyToId)
         ? live.tools : pending.find((m) => m.activity?.length)?.activity;
@@ -2257,7 +2268,7 @@ export function createAgentChats(app: FastifyInstance) {
         .map((r) => r.chat);
       for (const chat of activeChats) {
         const recent = db
-          .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq, createdAt: agentMessages.createdAt })
+          .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, toAgentId: agentMessages.toAgentId, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq, createdAt: agentMessages.createdAt })
           .from(agentMessages)
           .where(eq(agentMessages.threadId, threadOf(chat.id)))
           .orderBy(desc(agentMessages.seq))

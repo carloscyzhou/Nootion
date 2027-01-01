@@ -4108,7 +4108,7 @@ export const es: Catalogue = {
   "agents.chat.context.tokensPending": "Esperando telemetría de tokens de la CLI",
   "agents.chat.context.cliNativeNote": "Solo controla Nootion; la compactación nativa de la CLI y la manual siguen activas",
   "agents.chat.context.apply": "Aplicar",
-  "agents.chat.context.thresholdLabel": "Umbral de autocompactación (K)",
+  "agents.chat.context.thresholdLabel": "Umbral de autocompactación",
   "agents.chat.gone": "Su agente ya no está: elige otro",
   "agents.chat.list": "Todos los chats",
   "agents.memory": "Memoria",

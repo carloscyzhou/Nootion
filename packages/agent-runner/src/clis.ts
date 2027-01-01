@@ -580,9 +580,13 @@ export async function tuningOf(kind: AgentKind, home = os.homedir(), env: NodeJS
     }
   }
   const known = models.filter((m) => m.id.length <= 120 && /^[A-Za-z0-9][\w.:/@+[\]-]*$/.test(m.id)).slice(0, 300);
-  const defaults = kind === "codex" && !defaultsOf(kind, home).model
+  const rawDefaults = kind === "codex" && !defaultsOf(kind, home).model
     ? await codexDefault(file, home, spawnEnv).catch(() => undefined)
     : defaultsOf(kind, home);
+  const defaults =
+    rawDefaults?.model && known.length && !known.some((m) => m.id === rawDefaults.model || m.aliases?.includes(rawDefaults.model!))
+      ? { ...rawDefaults, model: undefined }
+      : rawDefaults;
   return { ...(defaults && (defaults.model || defaults.effort) ? { defaults } : {}), model: !!cli.tune.model, models: known, efforts: cli.tune.effort ? cli.efforts : [] };
 }
 

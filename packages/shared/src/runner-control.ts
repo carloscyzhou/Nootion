@@ -60,12 +60,15 @@ export function isApiKeyAccountLabel(...parts: Array<string | null | undefined>)
  * @param plan Plan reported by the runner or stored on the account.
  * @param labels Masked handle, agent name, or plan account label.
  */
-export function planWithoutApiKeyWindows<T extends { windows?: unknown[] } | null | undefined>(
+export function planWithoutApiKeyWindows<T extends { windows?: Array<{ usedCents?: number; limitCents?: number }> } | null | undefined>(
   plan: T,
   ...labels: Array<string | null | undefined>
 ): T {
   if (!plan || !isApiKeyAccountLabel(...labels)) return plan;
-  return { ...plan, windows: [] };
+  return {
+    ...plan,
+    windows: (plan.windows ?? []).filter((window) => typeof window.usedCents === "number" && typeof window.limitCents === "number" && window.limitCents > 0),
+  };
 }
 
 /** Keep credentials out of URLs. */
@@ -135,7 +138,7 @@ export const runnerCliToolSchema = z.object({
   upgradeReason: z.string().trim().max(300).nullable().optional(),
   errorCode: z.string().trim().max(64).nullable().optional(),
   checkedAt: isoDateOpt.transform((v) => v ?? null),
-  error: z.string().trim().max(300).nullable().optional(),
+  error: z.string().trim().max(1500).nullable().optional(),
 });
 export type RunnerCliToolInfo = z.infer<typeof runnerCliToolSchema>;
 
@@ -396,7 +399,7 @@ export const runnerCommandUpdateInput = z.object({
     .nullable()
     .optional(),
   result: z.record(z.string(), z.unknown()).nullable().optional(),
-  error: z.string().max(1000).nullable().optional(),
+  error: z.string().max(1500).nullable().optional(),
   cliTools: z.array(runnerCliToolSchema).max(20).optional(),
   workspaceConfig: runnerWorkspaceConfigSchema.nullable().optional(),
 });

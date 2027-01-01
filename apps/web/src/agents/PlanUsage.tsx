@@ -1,4 +1,4 @@
-import { extraUsageCents, intlLocale, isApiKeyAccountLabel, LOW, leftOf, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { extraUsageCents, intlLocale, isApiKeyAccountLabel, LOW, leftOf, PLAN_TOLD_BY, planWithoutApiKeyWindows, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
@@ -52,8 +52,11 @@ export function extraUsageLeftText(window: AgentPlanWindow): string | null {
 
 /** Why nothing is shown of an agent's plan; empty when there is something. */
 export function whyNoPlan({ kind, plan, name }: Pick<AgentInfo, "kind" | "plan"> & { name?: string }): string {
-  if (isApiKeyAccountLabel(name, plan?.account?.label)) return t("agents.plan.noWay.apiKey");
-  if (plan?.windows.length) return "";
+  const windows = isApiKeyAccountLabel(name, plan?.account?.label)
+    ? (planWithoutApiKeyWindows(plan, name, plan?.account?.label)?.windows ?? [])
+    : (plan?.windows ?? []);
+  if (isApiKeyAccountLabel(name, plan?.account?.label)) return windows.length ? "" : t("agents.plan.empty");
+  if (windows.length) return "";
   if (kind === "antigravity") return t("agents.plan.noWay.antigravity");
   return t(PLAN_TOLD_BY.includes(kind) ? "agents.plan.nothing" : "agents.plan.noWay");
 }
@@ -114,7 +117,12 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
               </li>
             );
           }
-          const windows = sortPlanWindows(agent.plan!.windows, agent.kind);
+          const windows = sortPlanWindows(
+            (isApiKeyAccountLabel(agent.name, agent.plan?.account?.label)
+              ? planWithoutApiKeyWindows(agent.plan, agent.name, agent.plan?.account?.label)?.windows
+              : agent.plan?.windows) ?? [],
+            agent.kind,
+          );
           return (
             <li key={id} className={ROW} data-plan-of={agent.name}>
               <div className="flex h-10 items-center gap-3">

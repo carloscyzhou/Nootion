@@ -999,7 +999,7 @@ export class PersonalRunnerControl {
       if (!logged.ok) {
         await this.updateCommand(cmd.id, {
           status: "failed",
-          error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 400),
+          error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 1500),
         });
         return;
       }
