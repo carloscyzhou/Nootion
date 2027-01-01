@@ -167,12 +167,12 @@ describe("pages kept behind the tab shown", () => {
 });
 
 describe("agents tabs matching, deduplication and titles", () => {
-  it("normalizes trailing slashes, query ordering, and default /agents chat view", () => {
+  it("normalizes trailing slashes, query ordering, and default /agents board view", () => {
     expect(canonicalTabPath("/agents/")).toBe("/agents");
-    expect(canonicalTabPath("/agents?task=chat")).toBe("/agents");
-    expect(canonicalTabPath("/agents?project=p1&task=chat")).toBe("/agents?project=p1");
-    expect(canonicalTabPath("/agents?task=board")).toBe("/agents?task=board");
-    expect(canonicalTabPath("/agents?project=p1&task=board")).toBe("/agents?project=p1&task=board");
+    expect(canonicalTabPath("/agents?task=chat")).toBe("/agents?task=chat");
+    expect(canonicalTabPath("/agents?project=p1&task=chat")).toBe("/agents?project=p1&task=chat");
+    expect(canonicalTabPath("/agents?task=board")).toBe("/agents");
+    expect(canonicalTabPath("/agents?project=p1&task=board")).toBe("/agents?project=p1");
     expect(sameTabPath("/agents?project=p1&task=chat&chat=c1", "/agents?chat=c1&task=chat&project=p1")).toBe(true);
     expect(sameTabPath("/agents?project=p1&task=chat&chat=c1", "/agents?project=p1&task=chat&chat=c2")).toBe(false);
     expect(isTabPath("/agents")).toBe(true);
@@ -189,16 +189,16 @@ describe("agents tabs matching, deduplication and titles", () => {
     // Navigating to a different view opens a separate unpinned tab.
     s = follow(s, "/agents?project=p1&task=quota");
     expect(paths(s)).toEqual(["📌/agents?project=p1&task=chat&chat=c1", "/agents?project=p1&task=quota"]);
-    // Returning tabs from the right split half deduplicates equivalent query order & default task=chat.
+    // Returning tabs from the right split half deduplicates equivalent query order & default task=board.
     const merged = bringBack(s, [
       { id: "r1", path: "/agents?task=chat&chat=c1&project=p1", pinned: false },
-      { id: "r2", path: "/agents?project=p2&task=chat", pinned: false },
+      { id: "r2", path: "/agents?project=p2&task=board", pinned: false },
       { id: "r3", path: "/agents?project=p2", pinned: false },
     ]);
     expect(paths(merged)).toEqual([
       "📌/agents?project=p1&task=chat&chat=c1",
       "/agents?project=p1&task=quota",
-      "/agents?project=p2&task=chat",
+      "/agents?project=p2&task=board",
     ]);
     // Arriving at equivalent URL activates existing tab.
     expect(arrive(merged, "/agents?project=p2").active).toBe(merged.tabs[2]!.id);

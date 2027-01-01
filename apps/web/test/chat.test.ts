@@ -366,8 +366,8 @@ describe("three-tier sidebars & message quoting", () => {
     expect(readPaneCollapsed("nootion-agents-chats", false, storeOf({ "nootion-agents-chats-collapsed": "1" }))).toBe(true);
     expect(splitPaneKey("nootion-agents-rail", false)).toBe("nootion-agents-rail");
     expect(splitPaneKey("nootion-agents-rail", true)).toBe("nootion-agents-rail-split");
-    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1&task=board");
-    expect(buildAgentsPath({ project: "p1", task: "chat" })).toBe("/agents?project=p1");
+    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1");
+    expect(buildAgentsPath({ project: "p1", task: "chat" })).toBe("/agents?project=p1&task=chat");
     expect(buildAgentsPath({ space: "s1", project: "p1", task: "chat", chat: "c1" })).toBe("/agents?space=s1&project=p1&task=chat&chat=c1");
     expect(buildAgentsPath({})).toBe("/agents");
   });

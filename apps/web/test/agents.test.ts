@@ -687,39 +687,20 @@ it("offers to delete an agent joined through MCP, at the end of its row, to its 
 });
 
 describe("mobile project navigation rail", () => {
-  it("expands the clicked project, enters its chat, and keeps the mobile rail open", () => {
-    // From all tasks or another project
-    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: false })).toEqual({
-      open: true,
+  it("enters the clicked project's board and keeps the mobile rail open", () => {
+    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // Already expanded another project
-    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: true })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: false })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // From a board / closed / activity view of the same project -> jump back to chat, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: false, open: true })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: true, onBoard: true })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // From a task or agent detail inside the same project -> jump back to chat, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: true, onChat: true, open: true })).toEqual({
-      open: true,
-      navigate: true,
-      closeRail: false,
-    });
-    // Already on this project's chat -> toggle expanded state without closing the rail
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: true })).toEqual({
-      open: false,
-      navigate: false,
-      closeRail: false,
-    });
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: false })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true })).toEqual({
       navigate: false,
       closeRail: false,
     });
@@ -735,9 +716,10 @@ describe("mobile project navigation rail", () => {
     // End-to-end state sequence: open rail -> click project (stays open & expands) -> click chat/task (closes rail, keeps expanded state)
     let railOpen = true;
     const opened: Record<string, boolean> = {};
-    const projectClick = nextProjectRailClick({ here: false, inside: false, onChat: true, open: false });
-    opened["proj-a"] = projectClick.open;
+    const projectClick = nextProjectRailClick({ here: false, inside: false, onBoard: false });
+    opened["proj-a"] = true;
     railOpen = nextRailOpen(railOpen, projectClick.closeRail);
+    expect(projectClick.navigate).toBe(true);
     expect(opened["proj-a"]).toBe(true);
     expect(railOpen).toBe(true);
 
