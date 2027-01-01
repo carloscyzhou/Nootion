@@ -56,6 +56,7 @@ import {
   type AgentChatTalkInfo,
   type AgentFile,
   type AgentInfo,
+  type AgentTuning,
   type AgentMessageInfo,
   type AgentProject,
   type AgentTaskInfo,
@@ -633,12 +634,14 @@ export function ChatContextPopoverBody(props: ChatContextProps) {
     <div role="dialog" aria-label={title} className="min-w-0 p-3 text-xs whitespace-nowrap text-dim tabular-nums">
       <div className="flex h-8 min-w-0 items-center justify-between gap-2">
         <span className="min-w-0 truncate font-medium text-ink" title={title}>{title}</span>
-        <button type="button" data-context-compact-button="" disabled={!native || !canCompact || compacting}
-          className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-          title={native ? compactLabel : setting} onClick={onCompact}>
-          {compacting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Minimize2 size={16} />}
-          {compactLabel}
-        </button>
+        {native ? (
+          <button type="button" data-context-compact-button="" disabled={!canCompact || compacting}
+            className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+            title={compactLabel} onClick={onCompact}>
+            {compacting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Minimize2 size={16} />}
+            {compactLabel}
+          </button>
+        ) : null}
       </div>
       <div className="h-6 truncate leading-6" title={pending ? t("agents.chat.context.tokensPending") : usage}>{usage}</div>
       <div className="mt-2 h-6 truncate leading-6" title={setting}>{setting}</div>
@@ -989,8 +992,13 @@ const NO_TUNE = {
 };
 export type ChatTune = typeof NO_TUNE;
 
-/** Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind. */
-export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): AgentChatInfo {
+/**
+ * Applies a composer tuning patch (agent/backup/model/effort/auto-compact) to a cached chat object without leaving stale backup or watermark state behind.
+ * @param chat Cached conversation being patched.
+ * @param part Fields the composer is changing.
+ * @param tuning Current target agent model metadata; used so a model switch prefers CLI `contextWindow` over the static table.
+ */
+export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>, tuning?: Pick<AgentTuning, "models"> | null): AgentChatInfo {
   const currentMode = normalizeChatBackupMode(chat);
   const nextMode: ChatBackupMode =
     part.backupMode === "auto"
@@ -1018,7 +1026,7 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
   const modelChanged =
     (part.model !== undefined && part.model !== chat.model) ||
     (part.agentId !== undefined && part.agentId !== (chat.agentId ?? ""));
-  const nextLimit = modelChanged ? modelContextLimit(part.model !== undefined ? part.model : chat.model) : (chat.contextLimit ?? null);
+  const nextLimit = modelChanged ? modelContextLimit(part.model !== undefined ? part.model : chat.model, tuning) : (chat.contextLimit ?? null);
   const nextTokens = modelChanged ? null : (chat.contextTokens ?? null);
   const nextAutoCompact =
     (compactChanged || modelChanged) && chat.autoCompact
@@ -1049,6 +1057,28 @@ export function applyChatTune(chat: AgentChatInfo, part: Partial<ChatTune>): Age
           }
         : {}),
   };
+}
+
+/**
+ * Resolves the composer ring's context window.
+ * Reported occupancy keeps the stored CLI/server limit. While occupancy is pending, a stored value that only matches the static table yields to the current agent's trusted metadata.
+ * @param storedLimit Limit currently cached on the conversation.
+ * @param storedMatches Whether the cached model still matches the composer selection.
+ * @param contextTokens Latest-turn occupancy; null means not reported yet.
+ * @param catalogLimit Window resolved from the current agent's metadata and the static table.
+ * @param staticLimit Window from the static model table alone, used to detect an optimistic fallback write.
+ */
+export function chatPreviewContextLimit(
+  storedLimit: number | null | undefined,
+  storedMatches: boolean,
+  contextTokens: number | null | undefined,
+  catalogLimit: number | null,
+  staticLimit: number | null = null,
+): number | null {
+  const stored = storedMatches ? (storedLimit ?? null) : null;
+  if (contextTokens != null) return stored ?? catalogLimit;
+  if (stored != null && catalogLimit != null && stored !== catalogLimit && stored === staticLimit) return catalogLimit;
+  return stored ?? catalogLimit;
 }
 
 function Conversation({
@@ -1212,8 +1242,12 @@ function Conversation({
       void qc.cancelQueries({ queryKey: chatKey, exact: true });
       const prevChat = qc.getQueryData<Read>(chatKey);
       const prevList = qc.getQueryData<AgentChatInfo[]>(listKey);
-      qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: applyChatTune(now.chat, part) } : now));
-      qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? applyChatTune(c, part) : c)));
+      const tuneLimit = (row: AgentChatInfo) => {
+        const targetId = part.agentId !== undefined ? part.agentId : row.agentId;
+        return applyChatTune(row, part, allAgents.find((a) => a.id === targetId)?.tuning);
+      };
+      qc.setQueryData<Read>(chatKey, (now) => (now ? { ...now, chat: tuneLimit(now.chat) } : now));
+      qc.setQueryData<AgentChatInfo[]>(listKey, (all) => all?.map((c) => (c.id === chatId ? tuneLimit(c) : c)));
       return { chatKey, listKey, prevChat, prevList };
     },
     onSuccess: ({ chat: updated }, { chatId }) => {
@@ -1422,9 +1456,10 @@ function Conversation({
     wasWaiting.current = waiting;
   }, [waiting, qc, spaceId]);
   const fill = (text: string) => setBody((now) => [now.trim(), text].filter(Boolean).join("\n"));
-  const catalogLimit = agent ? modelContextLimit(chatModel || agent.model || agent.tuning?.defaults?.model, agent.tuning) : null;
+  const previewModel = chatModel || agent?.model || agent?.tuning?.defaults?.model;
+  const catalogLimit = agent ? modelContextLimit(previewModel, agent.tuning) : null;
   const storedLimitMatches = !activeChat?.model || !chatModel || activeChat.model === chatModel || activeChat.model === set.model;
-  const previewContextLimit = (storedLimitMatches ? activeChat?.contextLimit : null) ?? catalogLimit;
+  const previewContextLimit = chatPreviewContextLimit(activeChat?.contextLimit, storedLimitMatches, activeChat?.contextTokens, catalogLimit, modelContextLimit(previewModel));
   const compactWarn = activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
   const triggerCompact = () => {
     if (!chat || waiting || say.isPending || agent?.kind !== "codex") return;
@@ -2109,14 +2144,16 @@ function Conversation({
                     <span className="min-w-0 flex-1 truncate" title={t("agents.chat.context.approachingAutoCompact", { percent: Math.round((compactWarn.ratio ?? 0) * 100) })}>
                       {t("agents.chat.context.approachingAutoCompact", { percent: Math.round((compactWarn.ratio ?? 0) * 100) })}
                     </span>
-                    <button
-                      type="button"
-                      className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                      disabled={!chat || waiting || say.isPending || agent?.kind !== "codex"}
-                      onClick={triggerCompact}
-                    >
-                      {t("agents.chat.context.compactNow")}
-                    </button>
+                    {agent?.kind === "codex" ? (
+                      <button
+                        type="button"
+                        className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                        disabled={!chat || waiting || say.isPending}
+                        onClick={triggerCompact}
+                      >
+                        {t("agents.chat.context.compactNow")}
+                      </button>
+                    ) : null}
                   </div>
                 )}
                 <ComposerErrorBar

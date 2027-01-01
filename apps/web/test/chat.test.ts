@@ -7,6 +7,7 @@ import { capChatTrace, chatAddressOf, evaluateChatAutoCompact, lastTools, unansw
 import {
   AgentTalks,
   applyChatTune,
+  chatPreviewContextLimit,
   buildChatSlashCommands,
   ChatApprovals,
   ChatBackupPanel,
@@ -1026,9 +1027,16 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(panel).toContain("data-context-compact-button");
     expect(render(ChatContextPopoverBody, true, null, 100000)).toMatch(/100[,.]?000/);
     expect(render(ChatContextPopoverBody, true, 100, null)).not.toContain('type="range"');
+    const unsupportedRing = render(ChatContextRing, false, 46000, 100000);
+    expect(unsupportedRing).toContain("46%");
+    expect(unsupportedRing).toContain("h-7");
+    const unsupportedPending = render(ChatContextRing, false, null, 100000);
+    expect(unsupportedPending).toContain("–");
+    expect(render(ChatContextRing, false, 100, null)).toBe("");
     const unsupported = render(ChatContextPopoverBody, false, 100, 100000);
     expect(unsupported).not.toContain('type="range"');
-    expect(unsupported).toContain("disabled");
+    expect(unsupported).not.toContain("data-context-compact-button");
+    expect(unsupported).toMatch(/100[,.]?000/);
   });
 
   it("recalculates auto-compact when switching modes", () => {
@@ -1061,6 +1069,14 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     const switched = applyChatTune(tunedChat, { model: "gpt-4o" });
     expect(switched).toMatchObject({ model: "gpt-4o", contextTokens: null, contextLimit: 128_000 });
     expect(switched.autoCompact?.nearThreshold).toBe(false);
+    const tuning = { models: [{ id: "gpt-4o", contextWindow: 200_000 }] };
+    const trusted = applyChatTune(tunedChat, { model: "gpt-4o" }, tuning);
+    expect(trusted).toMatchObject({ model: "gpt-4o", contextTokens: null, contextLimit: 200_000 });
+    expect(trusted.autoCompact).toMatchObject({ unit: "chars", basis: "model_chars", threshold: 150_000, nearThreshold: false });
+    expect(chatPreviewContextLimit(128_000, true, null, 200_000, 128_000)).toBe(200_000);
+    expect(chatPreviewContextLimit(128_000, true, null, 400_000, 400_000)).toBe(128_000);
+    expect(chatPreviewContextLimit(200_000, true, 12_000, 128_000, 128_000)).toBe(200_000);
+    expect(chatPreviewContextLimit(258_400, false, null, 200_000, 128_000)).toBe(200_000);
   });
 
   it("trims chat slash commands to /compact, /plan, /new by default and adds /review, /test only for repo-bound projects", () => {
