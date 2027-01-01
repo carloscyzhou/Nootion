@@ -79,7 +79,7 @@ import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
 import { sortAgentsForPicker } from "./cliOrder";
-import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
+import { AgentSpaceProvider, lastSign, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
@@ -104,24 +104,71 @@ const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
 
+/** 回执、唤醒回执与 status_update 不能作为「从此引用」的范围。 */
+const isQuotableFromHere = (item: Pick<AgentMessageInfo, "id" | "kind">) =>
+  !item.id.startsWith("rcpt-") && !item.id.startsWith(CHAT_WAKEUP_PREFIX) && item.kind !== "status_update";
+
 /**
  * 从选中消息往前最多 6 条可见消息，供「从此引用」写入目标对话草稿。
- * 回执、唤醒回执与 status_update 不计入引用范围。
+ * 先排除回执、唤醒回执与 status_update，再从选中消息往前取。
  *
  * @param messages 当前对话已加载的消息，按展示顺序。
  * @param messageId 用户点选的消息 id。
- * @returns 引用消息 id；选中消息不在列表中时退回该 id。
+ * @returns 引用消息 id；选中消息不可引用或不在列表中时退回该 id。
  */
 export function quoteFromHereMessageIds(
   messages: readonly Pick<AgentMessageInfo, "id" | "kind">[],
   messageId: string,
 ): string[] {
-  const at = messages.findIndex((item) => item.id === messageId);
-  const from = Math.max(0, at < 0 ? 0 : at - 5);
-  const ids = (at < 0 ? messages : messages.slice(from, at + 1))
-    .filter((item) => !item.id.startsWith("rcpt-") && !item.id.startsWith(CHAT_WAKEUP_PREFIX) && item.kind !== "status_update")
-    .map((item) => item.id);
-  return ids.length ? ids : [messageId];
+  const visible = messages.filter(isQuotableFromHere);
+  const at = visible.findIndex((item) => item.id === messageId);
+  if (at < 0) return [messageId];
+  return visible.slice(Math.max(0, at - 5), at + 1).map((item) => item.id);
+}
+
+/**
+ * 「从此引用」写入的目标草稿名：新对话用尚未创建时的草稿键，已有对话用该对话 id。
+ *
+ * @param targetChatId 目标对话 id，或尚未创建的新对话。
+ * @param spaceId 当前空间。
+ * @param projectId 当前项目；无项目时为 null。
+ * @param agentIds 新对话预选的智能体。
+ * @returns 与 ChatView 草稿存储一致的草稿名。
+ */
+export function quoteFromHereDraftName(
+  targetChatId: string,
+  spaceId: string,
+  projectId: string | null,
+  agentIds?: readonly string[] | null,
+): string {
+  return targetChatId === NEW ? `chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
+}
+
+/**
+ * 「从此引用」实际入口：按选区写入目标草稿。新对话与已有对话走同一范围，草稿键不同。
+ *
+ * @param input.messages 当前对话消息。
+ * @param input.messageId 点选的消息。
+ * @param input.targetChatId 新对话或已有对话。
+ * @param input.chat 被引用的源对话。
+ * @param input.spaceId 当前空间。
+ * @param input.projectId 当前项目；无项目时为 null。
+ * @param input.agentIds 新对话预选智能体。
+ * @returns 写入的草稿名、应打开的对话，以及引用消息 id。
+ */
+export function handoffQuoteFromHere(input: {
+  messages: readonly Pick<AgentMessageInfo, "id" | "kind">[];
+  messageId: string;
+  targetChatId: string;
+  chat: Pick<AgentChatInfo, "id" | "spaceId" | "projectId" | "title">;
+  spaceId: string;
+  projectId: string | null;
+  agentIds?: readonly string[] | null;
+}): { draftName: string; openChatId: string; messageIds: string[] } {
+  const messageIds = quoteFromHereMessageIds(input.messages, input.messageId);
+  const draftName = quoteFromHereDraftName(input.targetChatId, input.spaceId, input.projectId, input.agentIds);
+  updateDraftText(draftName, (now) => mergeChatMessageMentionIntoDraft(now, input.chat, messageIds));
+  return { draftName, openChatId: input.targetChatId, messageIds };
 }
 
 /**
@@ -1868,10 +1915,16 @@ function Conversation({
 
   const referenceMessageToChat = (messageId: string, targetChatId: string) => {
     if (!activeChat) return;
-    const ids = quoteFromHereMessageIds(messages, messageId);
-    const targetDraft = targetChatId === NEW ? `chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
-    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, ids));
-    onOpen(targetChatId);
+    const { openChatId } = handoffQuoteFromHere({
+      messages,
+      messageId,
+      targetChatId,
+      chat: activeChat,
+      spaceId,
+      projectId,
+      agentIds,
+    });
+    onOpen(openChatId);
   };
 
   const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
@@ -3464,6 +3517,7 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
           <ul className="divide-y divide-line" data-chat-tasks-list="">
             {tasks.map((x) => {
               const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
+              const reportedAt = lastSign(x);
               return (
                 <li key={x.id} data-chat-task-row={x.id}>
                   <button
@@ -3489,7 +3543,9 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
                           {x.progressNote}
                         </span>
                       )}
-                      <Ago at={x.updatedAt} className="ml-auto shrink-0" />
+                      <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
+                        {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
+                      </span>
                     </div>
                     <TaskProgress task={x} />
                   </button>

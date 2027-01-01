@@ -31,11 +31,14 @@ import {
   parseReceipt,
   resolveChatAgent,
   Said,
+  handoffQuoteFromHere,
   quoteFromHereMessageIds,
   quoteTargetChats,
   turnOf,
 } from "../src/agents/ChatView";
-import { mergeChatMessageMentionIntoDraft } from "../src/agents/Mentions";
+import { keep, takeKept } from "../src/lib/kept";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { Avatar } from "../src/components/Avatar";
 import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
@@ -1308,13 +1311,54 @@ describe("historical conversation per-message reference action", () => {
     expect(ids).not.toContain("m1");
     expect(ids).not.toContain("m2");
 
-    const forkDraft = mergeChatMessageMentionIntoDraft("", source, ids);
-    const existingDraft = mergeChatMessageMentionIntoDraft("continue", source, ids);
+    const windowed = [
+      message("m1", 1, { body: "line 1", kind: "message" }),
+      message("m2", 2, { body: "line 2", kind: "message" }),
+      message("m3", 3, { body: "line 3", kind: "message" }),
+      message("m4", 4, { body: "line 4", kind: "message" }),
+      message("m5", 5, { body: "line 5", kind: "message" }),
+      message("rcpt-1", 6, { fromType: "agent", kind: "message", body: "receipt" }),
+      message("sw-1", 7, { fromType: "system", kind: "status_update", body: "switched" }),
+      message("m6", 8, { body: "line 6", kind: "message" }),
+    ];
+    expect(quoteFromHereMessageIds(windowed, "m6")).toEqual(["m1", "m2", "m3", "m4", "m5", "m6"]);
+
+    const chatView = readFileSync(path.join(import.meta.dirname, "../src/agents/ChatView.tsx"), "utf8");
+    expect(chatView).toContain("handoffQuoteFromHere({");
+    expect(chatView).toContain("onOpen(openChatId)");
+
+    const fork = handoffQuoteFromHere({
+      messages: windowed,
+      messageId: "m6",
+      targetChatId: "new",
+      chat: source,
+      spaceId: "space-1",
+      projectId: null,
+      agentIds: ["agent-a"],
+    });
+    expect(fork.draftName).toBe("chat:space-1:agent-a");
+    expect(fork.openChatId).toBe("new");
+    expect(fork.messageIds).toEqual(["m1", "m2", "m3", "m4", "m5", "m6"]);
+    const forkDraft = takeKept(`${fork.draftName}:text`, "");
     expect(forkDraft).toContain("ref=messages");
-    expect(forkDraft).toContain("msgs=m3%2Cm4%2Cm5%2Cm6%2Cm7%2Cm8");
-    expect(existingDraft).toContain("msgs=m3%2Cm4%2Cm5%2Cm6%2Cm7%2Cm8");
+    expect(forkDraft).toContain("msgs=m1%2Cm2%2Cm3%2Cm4%2Cm5%2Cm6");
     expect(forkDraft).not.toContain("project=");
+
+    keep("chat:priv-2:text", "", () => "continue");
+    const existing = handoffQuoteFromHere({
+      messages: windowed,
+      messageId: "m6",
+      targetChatId: "priv-2",
+      chat: source,
+      spaceId: "space-1",
+      projectId: null,
+    });
+    expect(existing.draftName).toBe("chat:priv-2");
+    expect(existing.openChatId).toBe("priv-2");
+    expect(existing.messageIds).toEqual(fork.messageIds);
+    const existingDraft = takeKept(`${existing.draftName}:text`, "");
     expect(existingDraft.startsWith("continue")).toBe(true);
+    expect(existingDraft).toContain("msgs=m1%2Cm2%2Cm3%2Cm4%2Cm5%2Cm6");
 
     const targets = quoteTargetChats(
       [
