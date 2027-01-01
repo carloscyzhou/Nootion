@@ -241,6 +241,7 @@ it("answers one after the other, or stops at once for a message that interrupts;
   await soon(async () => {
     const now = await me();
     expect(now).toMatchObject({ status: "busy", runningTaskIds: [`chat:${chat.id}`] });
+    expect(asked).toEqual(["slow one"]);
   });
   await say("waits");
   expect((await read()).chat.waiting).toBe(true);
@@ -249,7 +250,7 @@ it("answers one after the other, or stops at once for a message that interrupts;
   const last = await say("stop that", { mode: "interrupt" });
   expect(last.interrupt).toBe(true);
   expect(last.interruptAfterSeq).toBe(slow.seq);
-  await soon(async () => expect(asked).toContain("stop that"));
+  await soon(async () => expect(asked).toEqual(["slow one", "stop that"]));
   release();
   await soon(async () => expect((await read()).chat.waiting).toBe(false));
   const answers = (await read()).messages.filter((m) => m.fromType === "agent");

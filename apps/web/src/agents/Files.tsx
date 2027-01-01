@@ -4,7 +4,7 @@ import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
 import { openImageViewer } from "../editor/imageViewer";
 import { ApiError } from "../lib/api";
-import { keep, takeKept, useKept } from "../lib/kept";
+import { dropDraftBlob, keep, loadDraftFile, takeKept, useKept } from "../lib/kept";
 import { spacePath } from "./data";
 
 const isPicture = (mimeType: string) => /^image\/(png|jpeg|gif|webp|avif)$/.test(mimeType);
@@ -100,6 +100,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
   const removedRef = useRef(removed);
   removedRef.current = removed;
   const urls = useRef<string[]>([]);
+  const resumed = useRef(new Set<string>());
   useEffect(() => () => void (draft || urls.current.forEach((u) => URL.revokeObjectURL(u))), [draft]);
 
   /** Sent as soon as it is chosen: nobody waits for it once the message is written. */
@@ -112,11 +113,35 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     upload(spaceId, file, (percent) => set({ percent })).then(
       (sent) => {
         set({ file: sent, url: sent.url, source: undefined });
-        URL.revokeObjectURL(item.url);
+        if (item.url.startsWith("blob:")) URL.revokeObjectURL(item.url);
+        if (draft) dropDraftBlob(filesOf(draft), item.key);
       },
       (err: unknown) => set({ error: err instanceof Error ? err.message : String(err) }),
     );
   };
+
+  useEffect(() => {
+    if (!draft) return;
+    let gone = false;
+    for (const item of items) {
+      if (item.file || item.source || item.error || resumed.current.has(item.key)) continue;
+      resumed.current.add(item.key);
+      void loadDraftFile(filesOf(draft), item).then((file) => {
+        if (gone || !file) {
+          resumed.current.delete(item.key);
+          return;
+        }
+        const url = item.url || URL.createObjectURL(file);
+        if (!item.url) urls.current.push(url);
+        const next = { ...item, source: file, url, percent: 0 };
+        setItems((all) => all.map((x) => (x.key === item.key ? next : x)));
+        start(file, next);
+      });
+    }
+    return () => {
+      gone = true;
+    };
+  }, [draft, items, spaceId]);
   const retry = (key: string) => {
     const item = itemsRef.current.find((x) => x.key === key);
     if (item?.source && item.error) start(item.source, item);
@@ -145,6 +170,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     removedRef.current = next.removed;
     setItems(() => next.items);
     setRemoved(next.removed);
+    if (draft) dropDraftBlob(filesOf(draft), key);
   };
   const undoRemove = () => {
     const next = undoRemoveChosen(itemsRef.current, removedRef.current);
@@ -169,6 +195,7 @@ export function useFiles(spaceId: string, initial: AgentFile[] = [], draft?: str
     lastRemoved: removed.at(-1)?.item ?? null,
     canUndo: removed.length > 0,
     clear: () => {
+      if (draft) for (const item of itemsRef.current) dropDraftBlob(filesOf(draft), item.key);
       itemsRef.current = [];
       removedRef.current = [];
       setItems(() => []);
