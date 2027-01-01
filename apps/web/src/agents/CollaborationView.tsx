@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowRight, ChevronDown, ChevronRight, GitBranch, Link2, MessageSquare, RotateCcw } from "lucide-react";
-import { isBuiltInCli, t, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo, type MessageKey, type TaskRelationType } from "@nootion/shared";
+import { isBuiltInCli, t, type AgentInfo, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
@@ -96,73 +96,34 @@ export interface TaskChainLink {
   taskId: string;
   title: string;
   status: AgentTaskInfo["status"] | null;
-  kind: Exclude<TaskRelationType, "parent_child">;
-}
-
-export interface TaskChain {
-  upstream: TaskChainLink[];
-  downstream: TaskChainLink[];
 }
 
 /**
- * Builds navigable upstream (predecessors) and downstream (successors / branches) links for a task,
- * distinguishing continuation, dependency, and reference relations without duplicating entries.
+ * Tasks that reused the same CLI conversation, in the order they ran.
+ * Other members receive a blank session id, so they do not see this chain.
+ * @param task The task currently open.
+ * @param allTasks Tasks visible in this space.
+ * @returns The session chain, or an empty list when this task has no reusable CLI session.
  */
-export function buildTaskChain(task: AgentTaskInfo, allTasks: AgentTaskInfo[]): TaskChain {
-  const byId = new Map(allTasks.map((x) => [x.id, x]));
-  const upstream: TaskChainLink[] = [];
-  const downstream: TaskChainLink[] = [];
-  const seenUp = new Set<string>();
-  const seenDown = new Set<string>();
-
-  const pushUp = (id: string, kind: TaskChainLink["kind"], fallbackTitle?: string | null) => {
-    if (id === task.id) return;
-    const key = `${id}:${kind}`;
-    if (seenUp.has(key)) return;
-    seenUp.add(key);
-    const target = byId.get(id);
-    upstream.push({ taskId: id, title: target?.title ?? fallbackTitle ?? id.slice(0, 8), status: target?.status ?? null, kind });
-  };
-  const pushDown = (id: string, kind: TaskChainLink["kind"], fallbackTitle?: string | null) => {
-    if (id === task.id) return;
-    const key = `${id}:${kind}`;
-    if (seenDown.has(key)) return;
-    seenDown.add(key);
-    const target = byId.get(id);
-    downstream.push({ taskId: id, title: target?.title ?? fallbackTitle ?? id.slice(0, 8), status: target?.status ?? null, kind });
-  };
-
-  for (const rel of task.relations ?? []) {
-    if (rel.relationType === "parent_child") continue;
-    if (rel.fromTaskId === task.id) {
-      pushUp(rel.toTaskId, rel.relationType, rel.toTitle);
-    } else if (rel.toTaskId === task.id) {
-      pushDown(rel.fromTaskId, rel.relationType, rel.fromTitle);
-    }
+export function buildTaskChain(task: AgentTaskInfo, allTasks: AgentTaskInfo[]): TaskChainLink[] {
+  const session = task.cliSessionId;
+  if (!session) return [];
+  const account = task.cliSessionAccount ?? null;
+  const seen = new Set<string>();
+  const items: AgentTaskInfo[] = [];
+  for (const item of [task, ...allTasks]) {
+    if (seen.has(item.id) || item.cliSessionId !== session) continue;
+    if (account && item.cliSessionAccount && item.cliSessionAccount !== account) continue;
+    seen.add(item.id);
+    items.push(item);
   }
-  for (const depId of task.dependsOn ?? []) {
-    pushUp(depId, "dependency");
-  }
-  for (const other of allTasks) {
-    if (other.id === task.id) continue;
-    if (other.dependsOn?.includes(task.id)) pushDown(other.id, "dependency", other.title);
-    for (const rel of other.relations ?? []) {
-      if (rel.relationType === "parent_child") continue;
-      if (rel.toTaskId === task.id && rel.fromTaskId === other.id) {
-        pushDown(other.id, rel.relationType, other.title);
-      } else if (rel.fromTaskId === task.id && rel.toTaskId === other.id) {
-        pushUp(other.id, rel.relationType, other.title);
-      }
-    }
-  }
-  return { upstream, downstream };
+  items.sort((a, b) => {
+    const left = Date.parse(a.claimedAt ?? a.createdAt);
+    const right = Date.parse(b.claimedAt ?? b.createdAt);
+    return (Number.isFinite(left) ? left : 0) - (Number.isFinite(right) ? right : 0) || a.id.localeCompare(b.id);
+  });
+  return items.map((item) => ({ taskId: item.id, title: item.title, status: item.status }));
 }
-
-const RELATION_LABEL: Record<TaskChainLink["kind"], MessageKey> = {
-  continuation: "agents.collab.relation.continuation",
-  dependency: "agents.collab.relation.dependency",
-  reference: "agents.collab.relation.reference",
-};
 
 const LONG_EXCHANGE_CHARS = 280;
 const LONG_EXCHANGE_LINES = 5;
@@ -213,8 +174,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
     !!task.handoff ||
     task.invited.length > 0 ||
     (!!reviewerAgent && !holderIds.includes(reviewerAgent.id)) ||
-    chain.upstream.length > 0 ||
-    chain.downstream.length > 0;
+    chain.length > 1;
 
   const exchangesQuery = useQuery({
     queryKey: ["agents", spaceId, "collab-thread", task.id, subtasks.length],
@@ -243,7 +203,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
 
   const rounds = task.rounds ?? [];
   const hasRounds = (task.currentRound ?? 1) > 1 || (task.reworkCount ?? 0) > 0 || rounds.length > 1;
-  const hasChain = chain.upstream.length > 0 || chain.downstream.length > 0 || (task.revisions?.length ?? 0) > 0;
+  const hasChain = chain.length > 1 || (task.revisions?.length ?? 0) > 0;
 
   return (
     <section data-part="collaboration" data-collab-view className={`${cardClass} divide-y divide-line overflow-hidden`}>
@@ -360,32 +320,37 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
         )}
       </div>
 
-      {/* Navigable Task Chain (upstream -> current -> downstream/branches) */}
+      {/* CLI conversation reuse chain: tasks that continued the same session, in run order. */}
       {hasChain && (
         <div className="space-y-2.5 p-4 @3xl:p-5" data-collab-chain>
           <div className="flex items-center gap-1.5">
             <Link2 size={14} className="shrink-0 text-dim" aria-hidden />
             <h3 className="text-xs font-semibold text-dim">{t("agents.collab.chain")}</h3>
           </div>
-          <div className="space-y-1.5">
-            {chain.upstream.map((link) => (
-              <ChainRow key={`up-${link.taskId}-${link.kind}`} link={link} direction="up" onOpen={openTask} />
-            ))}
-            <div
-              className="flex h-10 items-center gap-2 rounded-xl bg-fill px-3 ring-1 ring-accent"
-              data-chain-current="true"
-            >
-              <GitBranch size={14} className="shrink-0 text-accent" aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={task.title}>
-                {task.title}
-              </span>
-              <Badge variant="neutral">{t("agents.collab.current")}</Badge>
-              <StatusText status={task.status} className="shrink-0 text-xs" />
+          {chain.length > 1 && (
+            <div className="space-y-1.5">
+              {chain.map((link, index) =>
+                link.taskId === task.id ? (
+                  <div
+                    key={link.taskId}
+                    className="flex h-10 items-center gap-2 rounded-xl bg-fill px-3 ring-1 ring-accent"
+                    data-chain-current="true"
+                    data-chain-node={link.taskId}
+                  >
+                    <span className="w-5 shrink-0 text-xs text-dim tabular-nums">{index + 1}</span>
+                    <GitBranch size={14} className="shrink-0 text-accent" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate text-sm font-semibold text-ink" title={link.title}>
+                      {link.title}
+                    </span>
+                    <Badge variant="neutral">{t("agents.collab.current")}</Badge>
+                    <StatusText status={task.status} className="shrink-0 text-xs" />
+                  </div>
+                ) : (
+                  <ChainRow key={link.taskId} link={link} index={index} onOpen={openTask} />
+                ),
+              )}
             </div>
-            {chain.downstream.map((link) => (
-              <ChainRow key={`down-${link.taskId}-${link.kind}`} link={link} direction="down" onOpen={openTask} />
-            ))}
-          </div>
+          )}
           {(task.revisions?.length ?? 0) > 0 && (
             <ul className="space-y-1.5" data-collab-revisions>
               {task.revisions!.map((rev) => (
@@ -604,17 +569,21 @@ function ParticipantCell({
   );
 }
 
-function ChainRow({ link, direction, onOpen }: { link: TaskChainLink; direction: "up" | "down"; onOpen: (id: string) => void }) {
+/**
+ * One earlier or later task on the same CLI conversation.
+ * @param link The task to open.
+ * @param index Position in the session chain, from 0.
+ * @param onOpen Opens that task.
+ */
+function ChainRow({ link, index, onOpen }: { link: TaskChainLink; index: number; onOpen: (id: string) => void }) {
   return (
     <button
       type="button"
       onClick={() => onOpen(link.taskId)}
       data-chain-node={link.taskId}
-      data-chain-dir={direction}
-      data-chain-kind={link.kind}
       className="flex h-10 w-full min-w-0 items-center gap-2 rounded-xl bg-canvas px-3 text-left ring-1 ring-line outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
     >
-      <Badge className="shrink-0">{t(RELATION_LABEL[link.kind])}</Badge>
+      <span className="w-5 shrink-0 text-xs text-dim tabular-nums">{index + 1}</span>
       <span className="min-w-0 flex-1 truncate text-sm text-ink" title={link.title}>
         {link.title}
       </span>

@@ -184,32 +184,90 @@ function renderProcessSegment(
 }
 
 /**
- * Chat process: thinking stays outside as prose; a burst of tools folds into one expandable row.
+ * Thinking stays outside as prose; a burst of tools folds into one expandable row.
  * @param seg One segment from {@link groupProcessSegments}.
  * @param expanded Which group keys are open.
  * @param setExpanded Toggles a group open or closed.
  * @param renderItem Renders one thought or tool row.
- * @param active Whether the turn is still running.
+ * @param active Whether the turn or task is still running.
+ * @param scope Chat process log or task tool log.
  */
-function renderChatSegment(
+function renderOpenSegment(
   seg: { use: AgentToolUse; i: number }[],
   expanded: Record<string, boolean>,
   setExpanded: (update: (prev: Record<string, boolean>) => Record<string, boolean>) => void,
   renderItem: (use: AgentToolUse, i: number) => ReactNode,
   active: boolean,
+  scope: "chat" | "task",
 ) {
   if (seg[0]!.use.name === "Thinking") {
     return (
-      <div key={`t-${seg[0]!.i}`} data-chat-thinking-outside="">
+      <div
+        key={`t-${seg[0]!.i}`}
+        data-chat-thinking-outside={scope === "chat" ? "" : undefined}
+        data-task-thinking-outside={scope === "task" ? "" : undefined}
+      >
         {seg.map(({ use, i }) => renderItem(use, i))}
       </div>
     );
   }
-  return renderProcessSegment(seg, expanded, setExpanded, renderItem, active, "chat");
+  return renderProcessSegment(seg, expanded, setExpanded, renderItem, active, scope);
 }
 
-function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: boolean; scope: "chat" | "task" }) {
-  const prose = (use.output || use.what || "").trim();
+/**
+ * Public thought as prose. Task lists carry a shortened copy, so a truncated thought is read in full.
+ * @param use The thinking record.
+ * @param active Whether the turn or task is still running.
+ * @param scope Chat process log or task tool log.
+ * @param taskId Task whose tool log holds the full thought.
+ */
+/**
+ * Public thought as prose. Task lists carry a shortened copy, so a truncated thought is read in full.
+ * @param use The thinking record.
+ * @param active Whether the turn or task is still running.
+ * @param scope Chat process log or task tool log.
+ * @param taskId Task whose tool log holds the full thought.
+ */
+function ThinkingProse({ use, active, scope, taskId }: { use: AgentToolUse; active: boolean; scope: "chat" | "task"; taskId?: string }) {
+  if (scope === "task" && use.truncated && use.id && taskId) {
+    return <TaskThinkingProse use={use} active={active} taskId={taskId} />;
+  }
+  return <ThinkingProseBody use={use} active={active} scope={scope} prose={(use.output || use.what || "").trim()} />;
+}
+
+/**
+ * Loads the whole task thought when the list only carried its shortened copy.
+ * @param use The truncated thinking record.
+ * @param active Whether the task is still running.
+ * @param taskId Task whose tool log holds the full thought.
+ */
+function TaskThinkingProse({ use, active, taskId }: { use: AgentToolUse; active: boolean; taskId: string }) {
+  const { spaceId } = useAgentSpace();
+  const whole = useQuery({
+    queryKey: ["agents", spaceId, "task-tool", taskId, use.id, use.status],
+    queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${taskId}/tools?id=${encodeURIComponent(use.id!)}`)),
+  });
+  return <ThinkingProseBody use={use} active={active} scope="task" prose={(whole.data?.tools[0]?.output ?? use.output ?? use.what ?? "").trim()} />;
+}
+
+/**
+ * Renders one public thought as prose outside the tool records.
+ * @param use The thinking record.
+ * @param active Whether the turn or task is still running.
+ * @param scope Chat process log or task tool log.
+ * @param prose The thought text to show.
+ */
+function ThinkingProseBody({
+  use,
+  active,
+  scope,
+  prose,
+}: {
+  use: AgentToolUse;
+  active: boolean;
+  scope: "chat" | "task";
+  prose: string;
+}) {
   if (!prose) return null;
   const outcome = toolOutcome(use, active);
   return (
@@ -227,10 +285,16 @@ function ThinkingProse({ use, active, scope }: { use: AgentToolUse; active: bool
   );
 }
 
-/** Fixed-height scrollable task thinking & tool activity log aligned with ChatProcessLog (prose thoughts + folded consecutive tools). */
-export function ToolLog({ task }: { task: AgentTaskInfo }) {
+/**
+ * Task process: thinking outside, folded tool records, and the whole trace folds once the task stops.
+ * @param task The task whose tools are shown.
+ * @param defaultOpen Starts expanded (useful in tests).
+ */
+export function ToolLog({ task, defaultOpen = false }: { task: AgentTaskInfo; defaultOpen?: boolean }) {
   const { spaceId } = useAgentSpace();
   const active = isAtWork(task);
+  const [open, setOpen] = useState(defaultOpen || active);
+  useEffect(() => setOpen(defaultOpen || active), [active, defaultOpen, task.id]);
   const query = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
@@ -298,7 +362,7 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
   const segments = groupProcessSegments(tools);
   const renderTaskItem = (use: AgentToolUse, i: number) => {
     const key = use.id ? `${use.id}-${i}` : `${use.at}-${i}`;
-    if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" />;
+    if (use.name === "Thinking") return <ThinkingProse key={key} use={use} active={active} scope="task" taskId={task.id} />;
     const isOpen = !!expanded[key];
     const outcome = toolOutcome(use, active);
     const startedNum = Date.parse(use.startedAt ?? use.at);
@@ -320,37 +384,46 @@ export function ToolLog({ task }: { task: AgentTaskInfo }) {
 
   return (
     <div className="space-y-2" data-tool-log>
-      <div className="flex h-7 items-center gap-2">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+        disabled={!tools.length && !active}
+        className="flex h-7 w-full items-center gap-2 text-left outline-none enabled:hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+      >
         <Terminal size={14} className="shrink-0 text-dim" aria-hidden />
         <h3 className="truncate text-xs font-semibold text-dim">{t("agents.tools.title")}</h3>
         {thinkingCount > 0 && <Badge className="shrink-0">{t("agents.chat.thinkingCount", { count: thinkingCount })}</Badge>}
         {(toolCount > 0 || thinkingCount === 0) && <Badge className="shrink-0">{t("agents.tools.count", { count: toolCount })}</Badge>}
-      </div>
+        {tools.length > 0 && <ChevronRight size={14} className={`ml-auto shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
+      </button>
 
-      <div className="flex h-64 flex-col overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
-        {tools.length === 0 ? (
-          <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
-        ) : (
-          <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain p-2" data-live-tools>
-            {segments.map((seg) => renderProcessSegment(seg, expanded, setExpanded, renderTaskItem, active, "task"))}
-          </div>
-        )}
+      {open && (
+        <div className="flex h-64 flex-col overflow-hidden rounded-xl border border-line bg-canvas" data-tool-log-container>
+          {tools.length === 0 ? (
+            <div className="flex min-h-0 flex-1 items-center justify-center px-4 text-xs text-dim">{t("agents.tools.empty")}</div>
+          ) : (
+            <div ref={scrollRef} onScroll={handleScroll} className="ag-scroll min-h-0 flex-1 space-y-2 overflow-y-auto overscroll-contain p-2" data-live-tools>
+              {segments.map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderTaskItem, active, "task"))}
+            </div>
+          )}
 
-        {!pinned && tools.length > 0 && (
-          <div className="flex h-9 shrink-0 items-center justify-end border-t border-line bg-card px-3">
-            <button
-              type="button"
-              onClick={jumpToBottom}
-              data-tools-scroll-bottom
-              className="inline-flex h-7 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <ArrowDown size={13} aria-hidden />
-              <span>{t("agents.tools.scrollBottom")}</span>
-              {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
-            </button>
-          </div>
-        )}
-      </div>
+          {!pinned && tools.length > 0 && (
+            <div className="flex h-9 shrink-0 items-center justify-end border-t border-line bg-card px-3">
+              <button
+                type="button"
+                onClick={jumpToBottom}
+                data-tools-scroll-bottom
+                className="inline-flex h-7 items-center gap-1.5 rounded-full bg-ink px-3 text-xs font-medium text-card transition-opacity outline-none hover:opacity-90 focus-visible:ring-2 focus-visible:ring-accent"
+              >
+                <ArrowDown size={13} aria-hidden />
+                <span>{t("agents.tools.scrollBottom")}</span>
+                {unseen > 0 && <span className="tabular-nums">+{unseen}</span>}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }
@@ -692,7 +765,7 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {segments.map((seg) => renderChatSegment(seg, expanded, setExpanded, renderItem, active))}
+      {segments.map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "chat"))}
     </div>
   );
 

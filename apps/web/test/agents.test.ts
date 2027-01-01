@@ -748,6 +748,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   );
   expect(html).toContain("h-64");
   expect(html).toContain("data-task-thinking-prose");
+  expect(html).toContain("data-task-thinking-outside");
   expect(html).toContain("Inspecting layout details");
   expect(html).toContain("Verifying tests");
   // Consecutive tools fold into one thin group; thoughts stay between groups.
@@ -761,6 +762,24 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("data-tool-group"));
   expect(html.indexOf("data-tool-group")).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
+  const outside = html.split("data-tool-group")[0] ?? "";
+  expect(outside).toContain("Inspecting layout details");
+  expect(outside).not.toContain('data-tool-row="run_command"');
+
+  const doneTask = task("task-1", "done", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
+  const folded = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: doneTask }) })),
+  );
+  expect(folded).not.toContain("data-tool-log-container");
+  expect(folded).not.toContain("Inspecting layout details");
+  expect(folded).not.toContain("data-tool-group");
+  const opened = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: doneTask, defaultOpen: true }) })),
+  );
+  expect(opened).toContain("Inspecting layout details");
+  expect(opened).toContain("data-tool-group");
+  expect(opened.indexOf("Inspecting layout details")).toBeLessThan(opened.indexOf("data-tool-group"));
+  expect(opened.indexOf("data-tool-group")).toBeLessThan(opened.indexOf("Verifying tests"));
 
   const grokTools = [
     ...tools,

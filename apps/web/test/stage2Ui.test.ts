@@ -108,32 +108,48 @@ function makeMsg(id: string, seq: number, body = "hi"): AgentMessageInfo {
 }
 
 describe("Stage 2 UI helpers", () => {
-  it("builds navigable task chain distinguishing continuation, dependency, and reference", () => {
-    const prev = makeTask({ id: "t-prev", title: "Phase 1", status: "done" });
+  it("builds the task chain from tasks that reused the same CLI conversation", () => {
+    const prev = makeTask({
+      id: "t-prev",
+      title: "Phase 1",
+      status: "done",
+      cliSessionId: "sess-1",
+      cliSessionAccount: "acct-1",
+      claimedAt: "2026-12-31T01:00:00.000Z",
+    });
     const curr = makeTask({
       id: "t-curr",
       title: "Phase 2",
       status: "in_progress",
-      dependsOn: ["t-prev"],
-      relations: [
-        { id: "r1", fromTaskId: "t-curr", toTaskId: "t-prev", relationType: "continuation", fromTitle: "Phase 2", toTitle: "Phase 1", fromStatus: "in_progress", toStatus: "done", fromOwnerName: "Alice", toOwnerName: "Alice", note: null, createdAt: "2026-12-31T00:00:00.000Z" },
-        { id: "r2", fromTaskId: "t-curr", toTaskId: "t-ref", relationType: "reference", fromTitle: "Phase 2", toTitle: "Spec Ref", fromStatus: "in_progress", toStatus: "done", fromOwnerName: "Alice", toOwnerName: "Alice", note: null, createdAt: "2026-12-31T00:00:00.000Z" },
-        { id: "r3", fromTaskId: "t-child", toTaskId: "t-curr", relationType: "parent_child", fromTitle: "Child", toTitle: "Phase 2", fromStatus: "todo", toStatus: "in_progress", fromOwnerName: "Alice", toOwnerName: "Alice", note: null, createdAt: "2026-12-31T00:00:00.000Z" },
-      ],
+      cliSessionId: "sess-1",
+      cliSessionAccount: "acct-1",
+      claimedAt: "2026-12-31T02:00:00.000Z",
+      dependsOn: ["t-other"],
     });
     const next = makeTask({
       id: "t-next",
       title: "Phase 3",
       status: "todo",
-      dependsOn: ["t-curr"],
+      cliSessionId: "sess-1",
+      cliSessionAccount: "acct-1",
+      claimedAt: "2026-12-31T03:00:00.000Z",
     });
-    const chain = buildTaskChain(curr, [prev, curr, next]);
-    expect(chain.upstream.map((x) => `${x.taskId}:${x.kind}`)).toEqual([
-      "t-prev:continuation",
-      "t-ref:reference",
-      "t-prev:dependency",
-    ]);
-    expect(chain.downstream.map((x) => `${x.taskId}:${x.kind}`)).toEqual(["t-next:dependency"]);
+    const otherSession = makeTask({
+      id: "t-other",
+      title: "Unrelated",
+      status: "done",
+      cliSessionId: "sess-2",
+      cliSessionAccount: "acct-1",
+    });
+    const otherAccount = makeTask({
+      id: "t-account",
+      title: "Other account",
+      status: "done",
+      cliSessionId: "sess-1",
+      cliSessionAccount: "acct-2",
+    });
+    expect(buildTaskChain(curr, [prev, curr, next, otherSession, otherAccount]).map((x) => x.taskId)).toEqual(["t-prev", "t-curr", "t-next"]);
+    expect(buildTaskChain(makeTask({ id: "t-none", cliSessionId: null }), [prev, curr])).toEqual([]);
   });
 
   it("filters board tasks by user and computes deduplicated in-progress and blocked counts", () => {

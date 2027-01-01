@@ -11,6 +11,7 @@ import {
   chosenModel,
   CLAUDE_CODE_MODELS,
   CONTEXT_PACK_DEFAULTS,
+  lastTools,
   leanJson,
   modelCatalog,
   modelToRun,
@@ -5243,13 +5244,29 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .onConflictDoUpdate({ target: [agentTaskTools.taskId, agentTaskTools.id], set: row })
           .run();
       }
-      const kept = db.select({ id: agentTaskTools.id }).from(agentTaskTools).where(eq(agentTaskTools.taskId, task.id)).orderBy(desc(agentTaskTools.at)).limit(TOOLS_KEPT);
-      db.delete(agentTaskTools).where(and(eq(agentTaskTools.taskId, task.id), notInArray(agentTaskTools.id, kept))).run();
+      const rows = db
+        .select({ id: agentTaskTools.id, name: agentTaskTools.name })
+        .from(agentTaskTools)
+        .where(eq(agentTaskTools.taskId, task.id))
+        .orderBy(asc(agentTaskTools.at))
+        .all();
+      const kept = lastTools(rows, TOOLS_KEPT).map((row) => row.id);
+      if (kept.length < rows.length) {
+        db.delete(agentTaskTools).where(and(eq(agentTaskTools.taskId, task.id), notInArray(agentTaskTools.id, kept))).run();
+      }
     });
   }
 
-  const brieflyOut = (use: AgentToolUse): AgentToolUse =>
-    (use.output?.length ?? 0) > AGENT_TOOL_USE_LIMITS.listedOutputChars ? { ...use, output: use.output!.slice(-AGENT_TOOL_USE_LIMITS.listedOutputChars), truncated: true } : use;
+  /**
+   * Lists carry a short copy of each output. Thoughts keep the start so the prose still reads from the beginning.
+   * @param use One tool or thought.
+   * @returns The same record, or a shortened copy marked truncated.
+   */
+  const brieflyOut = (use: AgentToolUse): AgentToolUse => {
+    if ((use.output?.length ?? 0) <= AGENT_TOOL_USE_LIMITS.listedOutputChars) return use;
+    const output = use.name === "Thinking" ? use.output!.slice(0, AGENT_TOOL_USE_LIMITS.listedOutputChars) : use.output!.slice(-AGENT_TOOL_USE_LIMITS.listedOutputChars);
+    return { ...use, output, truncated: true };
+  };
 
   /** The tools used on a task, the latest at the end, each with the end of what it answered; `toolId`: that one, with all of it. Auto-repairs stuck historical running rows. */
   function listTools(caller: AgentCaller, spaceId: string, taskId: string, toolId?: string, now = new Date()): AgentToolUse[] {
@@ -5457,7 +5474,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     // Whole in the log of tools (listTools); here, as it is read with each task, the end of it.
-    const tools = merged.slice(-AGENT_TOOL_USE_LIMITS.maxToolsPerTask).map(brieflyOut);
+    const tools = lastTools(merged, AGENT_TOOL_USE_LIMITS.maxToolsPerTask).map(brieflyOut);
     keepTools(task, touched);
     let logged = before?.logged ?? { at: 0, toolCalls: 0, filesChanged: null };
     const fresh = toolCalls - logged.toolCalls;
