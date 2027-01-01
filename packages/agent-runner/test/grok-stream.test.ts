@@ -32,6 +32,76 @@ describe("Grok Build stream-json", () => {
     expect(tool.at(-1)).toMatchObject({ status: "success", output: "hi" });
   });
 
+  it("joins Grok partial fragments and keeps a later snapshot from duplicating them", () => {
+    const seen: { id?: string; name: string; status?: string; output?: string }[] = [];
+    const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+    const events = [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "思考" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "一" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "思考一" }] }, timestamp_ms: 1 },
+      { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" }, result: { success: { content: "a" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "思考" }] }, timestamp_ms: 2 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "二" }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "call-b", tool_call: { readToolCall: { args: { path: "/tmp/b.ts" } } } },
+    ];
+    feed(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    const visible = seen.filter((a) => a.name === "Thinking" || a.status === "running");
+    expect(visible.map((a) => a.name)).toEqual(["Thinking", "Read", "Thinking", "Read"]);
+    expect(visible.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["思考一", "思考二"]);
+  });
+
+  it("keeps repeated Grok deltas and the trailing whole message of the same sentence", () => {
+    const seen: { id?: string; name: string; output?: string }[] = [];
+    const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+    const events = [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈哈" }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" } } } },
+    ];
+    feed(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    expect(seen.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["哈哈"]);
+  });
+
+  it("tells a sentence once when it came in a single delta before its whole message", () => {
+    const say = (text: string, timestamp_ms?: number) => ({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+      ...(timestamp_ms != null ? { timestamp_ms } : {}),
+    });
+    const tool = { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" } } } };
+    const thoughts = (events: object[]) => {
+      const seen: { name: string; output?: string }[] = [];
+      watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]))(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+      return seen.filter((a) => a.name === "Thinking").map((a) => a.output);
+    };
+    expect(thoughts([say("好的。", 1), say("好的。", 2), tool])).toEqual(["好的。"]);
+    expect(thoughts([say("好的。", 1), say("好的。"), tool])).toEqual(["好的。"]);
+    expect(thoughts([say("好", 1), say("的。", 1), say("好的。", 2), say("好的。"), tool])).toEqual(["好的。"]);
+    expect(thoughts([say("哈", 1), say("哈", 1), say("哈哈", 2), tool])).toEqual(["哈哈"]);
+  });
+
+  it("keeps a streaming Grok checklist intact after the sentence before it is published", () => {
+    const seen: { id?: string; name: string; output?: string; steps?: { title: string }[] }[] = [];
+    const frag = (text: string, timestamp_ms?: number) => ({
+      type: "assistant",
+      message: { role: "assistant", content: [{ type: "text", text }] },
+      ...(timestamp_ms != null ? { timestamp_ms } : {}),
+    });
+    const tool = { type: "tool_call", subtype: "started", call_id: "call-a", tool_call: { readToolCall: { args: { path: "/tmp/a.ts" } } } };
+    const fragments = [frag("先看代码。\n", 1), frag("- [ ] 第一步\n", 1), frag("- [ ] 第二步\n", 1), frag("- [ ] 第三步\n", 1)];
+    const check = (events: object[]) => {
+      seen.length = 0;
+      const read = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+      read(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+      expect(seen.filter((a) => a.id === "plan").at(-1)?.steps?.map((s) => s.title)).toEqual(["第一步", "第二步", "第三步"]);
+      expect(seen.filter((a) => a.name === "Thinking").map((t) => t.output)).toEqual(["先看代码。"]);
+    };
+    check([...fragments, tool]);
+    check([...fragments, frag("先看代码。\n- [ ] 第一步\n- [ ] 第二步\n- [ ] 第三步\n"), tool]);
+  });
+
   it("gives each Grok public sentence its own thought id", () => {
     const seen: { id?: string; name: string; output?: string }[] = [];
     const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));

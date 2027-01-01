@@ -386,6 +386,41 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(flushed?.activity?.some((item) => item.id === "said-1")).toBe(true);
   });
 
+  it("keeps interleaved chat progress in place when a tool or thought is replayed", async () => {
+    const lead = await makeAgent("lead-interleaved-activity-chat");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Interleaved process chat" })).json().chat as { id: string };
+    await admin.post(url(`/chats/${chat.id}/messages`), { body: "按顺序上报" });
+    const t0 = "2026-12-31T01:00:00.000Z";
+    const t1 = "2026-12-31T01:00:05.000Z";
+    const first = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
+      at: t0,
+      tools: [
+        { id: "said-1", at: t0, name: "Thinking", what: "进度A", output: "进度A", status: "success" },
+        { id: "tool-a", at: t0, name: "Read", what: "a.ts", status: "running" },
+        { id: "said-2", at: t0, name: "Thinking", what: "进度", output: "进度", status: "success" },
+        { id: "tool-b", at: t0, name: "Read", what: "b.ts", status: "running" },
+      ],
+      last: false,
+    });
+    expect(first.status).toBe(200);
+    const replay = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
+      at: t1,
+      tools: [
+        { id: "tool-a", at: t1, name: "Read", what: "a.ts", status: "success", output: "a" },
+        { id: "said-2", at: t1, name: "Thinking", what: "进度B", output: "进度B", status: "success" },
+        { id: "tool-b", at: t1, name: "Read", what: "b.ts", status: "success", output: "b" },
+      ],
+      last: false,
+    });
+    expect(replay.status).toBe(200);
+    const live = ((await admin.get(url(`/chats/${chat.id}`))).json() as {
+      liveActivity: { tools: { id?: string; at: string; output?: string; status?: string }[] } | null;
+    }).liveActivity?.tools ?? [];
+    expect(live.map((item) => item.id)).toEqual(["said-1", "tool-a", "said-2", "tool-b"]);
+    expect(live.find((item) => item.id === "said-2")).toMatchObject({ output: "进度B", at: t0 });
+    expect(live.find((item) => item.id === "tool-a")).toMatchObject({ status: "success", at: t0 });
+  });
+
   it("keeps later chat tools when a nameless plan-tool completion is in the same activity post", async () => {
     const lead = await makeAgent("lead-nameless-activity-chat");
     const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Nameless process chat" })).json().chat as { id: string };

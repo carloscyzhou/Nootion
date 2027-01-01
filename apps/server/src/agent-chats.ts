@@ -2339,6 +2339,7 @@ export function createAgentChats(app: FastifyInstance) {
             ...clean,
             name: clean.name || cur.name,
             what: clean.what || cur.what,
+            at: cur.at,
             startedAt: cur.startedAt ?? clean.startedAt ?? cur.at,
           };
           if (

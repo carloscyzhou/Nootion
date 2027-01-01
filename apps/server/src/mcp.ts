@@ -1565,7 +1565,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_tools",
     {
       title: "List task tool calls",
-      description: "Retained task execution history by agent. Public progress, tool calls and per-run plans. Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
+      description: "Retained task execution history by agent, in event order. Public progress, tool calls and per-run plans. A tool update stays at its first report; a progress fragment updates its own thought; replaying the same ids does not duplicate. Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
       inputSchema: {
         task_id: id("task"),
         tool_id: z.string().max(128).optional().describe("Optional specific tool record id."),

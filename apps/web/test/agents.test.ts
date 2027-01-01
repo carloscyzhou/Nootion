@@ -793,13 +793,22 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html).toContain("data-task-thinking-outside");
   expect(html).toContain("Verifying tests");
   expect(html).toContain("Inspecting layout details");
+  expect(html).not.toContain("data-task-progress");
   expect(html).not.toContain("data-latest-interactions");
   expect(html).toContain('data-tool-row="run_command"');
   expect(html).toContain("h-7");
   expect(html).not.toContain('data-tool-row="Plan"');
+  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
   const outside = html.split('data-tool-row="run_command"')[0] ?? "";
   expect(outside).toContain("Verifying tests");
+  const collapsedLive = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask, defaultOpen: false }) })),
+  );
+  expect(collapsedLive).toContain("data-task-progress");
+  expect(collapsedLive).toContain("Verifying tests");
+  expect(collapsedLive).not.toContain("Inspecting layout details");
+  expect(collapsedLive).not.toContain("data-tool-log-container");
 
   const doneTask = task("task-1", "done", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
   const folded = renderToStaticMarkup(
@@ -825,9 +834,9 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const steppedHtml = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1, defaultOpen: false }) })),
   );
-  expect(steppedHtml).toContain("data-latest-interactions");
-  expect(steppedHtml).toContain('data-tool-row="run_command"');
-  expect(steppedHtml).not.toContain("Verifying tests");
+  expect(steppedHtml).toContain("data-task-progress");
+  expect(steppedHtml).toContain("Verifying tests");
+  expect(steppedHtml).not.toContain("data-latest-interactions");
   expect(steppedHtml).not.toContain("Inspecting layout details");
   expect(steppedHtml).toContain("data-step-list");
   expect(steppedHtml).not.toContain("data-step-interactions-toggle");
