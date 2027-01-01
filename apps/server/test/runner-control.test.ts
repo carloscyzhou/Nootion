@@ -709,7 +709,7 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect((await service.pollCommands(runner, 0)).commands).toEqual([]);
     expect(service.updateCommandFromRunner(runner, cmd.id, { status: "running" }).command.status).toBe("failed");
     const retry = service.enqueueCommand(userId, runnerId, input, now + 182_000);
-    service.updateCommandFromRunner(runner, retry.id, { status: "running" }, now + 183_000);
+    service.updateCommandFromRunner(runner, retry.id, { status: "running" }, now + 350_000);
     expect(service.listForOwner(userId, now + 364_000).commands[0]?.status).toBe("failed");
   });
 

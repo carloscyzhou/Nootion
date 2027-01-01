@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
+import { groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -971,6 +971,28 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const grouped = groupAccountsByRunnerAndCli(runners, team, accounts, now);
     expect(grouped.allRows).toHaveLength(1);
     expect(grouped.byRunner.get("r1")?.get("claude-code")).toHaveLength(1);
+  });
+
+  it.each(["runner_update", "runner_restart"])("keeps login and workdir usable during %s and expires cached maintenance", (type) => {
+    const render = (age: number) => renderToStaticMarkup(createElement(QueryClientProvider, { client: new QueryClient() },
+      createElement(RunnerControlSection, {
+        byRunner: new Map(),
+        runnersQuery: { data: {
+          servedRunnerVersion: "same",
+          runners: [{ id: "r", name: "Mac", runnerVersion: "same", status: "online", cliTools: [{ kind: "codex", installed: true }] }],
+          commands: [{ id: "c", runnerId: "r", type, status: "running", createdAt: new Date(Date.now() - age).toISOString() }],
+        } },
+      } as never)));
+    const html = render(1000);
+    expect(html).toContain('data-runner-command="running"');
+    for (const attr of ['data-runner-workdir-btn="r"', 'data-cli-login="codex"']) {
+      const button = html.split("<button").find((part) => part.split(">")[0]?.includes(attr));
+      expect(button).toBeDefined();
+      expect(button?.split(">")[0]).not.toContain("disabled=");
+    }
+    const stale = render(181_000);
+    expect(stale).toContain('data-runner-command="failed"');
+    expect(stale).not.toContain('data-runner-command="running"');
   });
 
   it("asks for an update only when the server and local runner versions differ, and hides finished runner commands", () => {

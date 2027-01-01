@@ -395,7 +395,7 @@ export function createRunnerControl(app: FastifyInstance) {
         eq(runnerCommands.runnerId, runnerId),
         inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
         inArray(runnerCommands.status, ["pending", "running"]),
-        lte(runnerCommands.updatedAt, new Date(now - RESTART_TIMEOUT_MS)),
+        lte(runnerCommands.createdAt, new Date(now - RESTART_TIMEOUT_MS)),
       )).run();
   }
 
@@ -432,9 +432,10 @@ export function createRunnerControl(app: FastifyInstance) {
     const boot = input.bootedAt?.trim() || "";
     const previousBoot = runnerBoots.get(runner.id);
     if (boot) runnerBoots.set(runner.id, boot);
+    const commands = pendingForRunner(runner.id, now);
     if (boot) settleRestartCommands(runner.id, nowDate, boot, previousBoot, input.runnerVersion);
     const fresh = db.select().from(personalRunners).where(eq(personalRunners.id, runner.id)).get()!;
-    return { runner: toRunnerInfo(fresh, now), commands: pendingForRunner(runner.id, now) };
+    return { runner: toRunnerInfo(fresh, now), commands };
   }
 
   /** Marks a restart or update finished once the runner is back, so the page does not keep a spinner. */
@@ -528,7 +529,7 @@ export function createRunnerControl(app: FastifyInstance) {
 
     if (row.type === "runner_restart" || row.type === "runner_update") {
       if (TERMINAL_STATUSES.has(row.status)) return { command: toCommandInfo(row) };
-      if (now - row.updatedAt.getTime() >= RESTART_TIMEOUT_MS) {
+      if (now - row.createdAt.getTime() >= RESTART_TIMEOUT_MS) {
         expireRestartCommands(runner.id, now);
         return { command: getCommandForOwner(runner.ownerUserId, commandId) };
       }
@@ -705,7 +706,7 @@ export function createRunnerControl(app: FastifyInstance) {
     if (!row) throw notFound();
     if ((row.type === "runner_update" || row.type === "runner_restart") && !TERMINAL_STATUSES.has(row.status)) {
       const now = Date.now();
-      if (now - row.updatedAt.getTime() >= RESTART_TIMEOUT_MS) {
+      if (now - row.createdAt.getTime() >= RESTART_TIMEOUT_MS) {
         expireRestartCommands(row.runnerId, now);
         return toCommandInfo(db.select().from(runnerCommands).where(eq(runnerCommands.id, row.id)).get()!);
       }

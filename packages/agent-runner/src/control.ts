@@ -300,6 +300,7 @@ export interface PersonalRunnerControlOptions {
   heartbeatIntervalMs?: number;
   pollTimeoutMs?: number;
   cliCheckIntervalMs?: number;
+  startedRunnerHash?: string | null;
   onRestart?: () => Promise<void> | void;
   onUnbind?: () => Promise<void> | void;
   /** Test hooks for mocking CLI detection, installation/upgrade, login spawn, and callback replay. */
@@ -332,7 +333,12 @@ export class PersonalRunnerControl {
   /** When this process started, sent on every heartbeat so the server can close a restart the old process left open. */
   private readonly bootedAt = new Date().toISOString();
 
-  constructor(private readonly opts: PersonalRunnerControlOptions) {}
+  private readonly startedHash: string;
+
+  constructor(private readonly opts: PersonalRunnerControlOptions) {
+    // Another account can replace the shared bundle before this process restarts.
+    this.startedHash = opts.startedRunnerHash ?? sha256File(installedRunnerPath(opts.home)) ?? "";
+  }
 
   private get fetchFn(): typeof fetch {
     return this.opts.fetchFn ?? fetch;
@@ -368,13 +374,13 @@ export class PersonalRunnerControl {
     await this.request(`/api/runner/commands/${commandId}/update`, update).catch(() => {});
   }
 
-  private async reportMaintenance(id: string, progress: string, result: Record<string, unknown> = {}) {
+  private async reportMaintenance(id: string, progress: string, result: Record<string, unknown> = {}, status: "running" | "succeeded" = "running") {
     const response = await this.request<{ command: RunnerCommandInfo }>(
       `/api/runner/commands/${id}/update`,
-      { status: "running", progress, result: { bootedAt: this.bootedAt, ...result } },
+      { status, progress, result: { bootedAt: this.bootedAt, ...result } },
       AbortSignal.timeout(10_000),
     );
-    if (!response.ok || response.data?.command?.status !== "running") {
+    if (!response.ok || response.data?.command?.status !== status) {
       throw new Error("Runner maintenance was not acknowledged");
     }
   }
@@ -393,7 +399,7 @@ export class PersonalRunnerControl {
   }
 
   async sendHeartbeat(cliTools?: RunnerCliToolInfo[]): Promise<RunnerCommandInfo[]> {
-    const runnerVersion = sha256File(installedRunnerPath(this.opts.home))?.slice(0, 12) ?? "dev";
+    const runnerVersion = this.startedHash.slice(0, 12) || "dev";
     const workspaceConfig = currentWorkspaceConfig(this.opts.home, this.opts.dataDir);
     const { home, config } = this.opts;
     workspaceConfig.accountRoots = listAccounts(home)
@@ -780,7 +786,7 @@ export class PersonalRunnerControl {
     if (cmd.type === "runner_update") {
       await this.reportMaintenance(cmd.id, "Downloading the latest runner...", { staging: true });
       const runnerPath = installedRunnerPath(this.opts.home);
-      const startedHash = sha256File(runnerPath) ?? "";
+      const startedHash = this.startedHash;
       try {
         const res = await checkAndStageRunnerUpdate({
           baseUrl: this.baseUrl,
@@ -789,6 +795,10 @@ export class PersonalRunnerControl {
           strict: true,
           fetchFn: this.fetchFn,
         });
+        if (!res.updated) {
+          await this.reportMaintenance(cmd.id, "Runner already up to date", { updated: false }, "succeeded");
+          return;
+        }
         await this.reportMaintenance(cmd.id, "Restarting personal runner...", {
           updated: res.updated, downloaded: res.downloaded, nextHash: res.nextHash ?? startedHash,
         });

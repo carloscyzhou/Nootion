@@ -66,6 +66,27 @@ function makeCmd(type: RunnerCommandInfo["type"], payload: Record<string, unknow
   };
 }
 
+it.each([false, true])("uses the running bundle when checking updates (disk replaced: %s)", async (replaced) => {
+  const onRestart = vi.fn();
+  const reports: RunnerCommandUpdateInput[] = [];
+  const dataDir = path.join(home, ".nootion");
+  fs.mkdirSync(dataDir);
+  const file = path.join(dataDir, "runner.mjs");
+  fs.writeFileSync(file, "original");
+  const ctrl = new PersonalRunnerControl({
+    home, dataDir, config: makeConfig(), onRestart,
+    fetchFn: (async (_url, init) => {
+      if (init?.method === "GET") return new Response(null, { status: 304 });
+      reports.push(JSON.parse(String(init?.body)));
+      return Response.json({ command: { status: reports.at(-1)?.status } });
+    }) as typeof fetch,
+  });
+  if (replaced) fs.writeFileSync(file, "new version");
+  await ctrl.dispatchCommand(makeCmd("runner_update", {}));
+  expect(reports.map((r) => r.status)).toEqual(["running", replaced ? "running" : "succeeded"]);
+  expect(onRestart).toHaveBeenCalledTimes(replaced ? 1 : 0);
+});
+
 it.each([200, 503])("only restarts after acknowledgement (%i) and leaves completion to the next boot", async (status) => {
   const onRestart = vi.fn();
   const reports: RunnerCommandUpdateInput[] = [];

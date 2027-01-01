@@ -220,6 +220,7 @@ export class Fleet {
           home: this.opts.home,
           dataDir: this.dataDir,
           config: controlCfg,
+          startedRunnerHash: this.startedRunnerHash,
           fetchFn: this.opts.fetchFn,
           log: (m) => this.say(m),
           onRestart: async () => {

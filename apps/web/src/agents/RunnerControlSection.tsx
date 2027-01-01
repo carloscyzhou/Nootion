@@ -253,6 +253,25 @@ const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-3 py-2 @2xl
 const MENU_ITEM = "flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-sm whitespace-nowrap hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50";
 const LIMITS = "grid grid-cols-1 @md:grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 
+function maintenanceInFlight(cmd: RunnerCommandInfo) {
+  return (cmd.type === "runner_update" || cmd.type === "runner_restart") && (cmd.status === "pending" || cmd.status === "running");
+}
+
+// A failed refetch can leave the last successful response in the query cache indefinitely.
+function useRunnerCommands(commands: RunnerCommandInfo[] | undefined) {
+  const [now, setNow] = useState(() => Date.now());
+  const deadline = Math.min(...(commands ?? []).filter(maintenanceInFlight)
+    .map((cmd) => Date.parse(cmd.createdAt) + 180_000).filter((at) => at > now));
+  useEffect(() => {
+    if (!Number.isFinite(deadline)) return;
+    const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
+    return () => clearTimeout(timer);
+  }, [deadline]);
+  return (commands ?? []).map((cmd) => maintenanceInFlight(cmd) && Date.parse(cmd.createdAt) + 180_000 <= now
+    ? { ...cmd, status: "failed" as const, error: "Runner confirmation timed out" }
+    : cmd);
+}
+
 export function usePersonalRunners() {
   return useQuery({
     queryKey: ["personal-runners"],
@@ -421,6 +440,7 @@ export function RunnerControlSection({
     },
   });
 
+  const commands = useRunnerCommands(runnersQuery.data?.commands);
   if (runnersQuery.isLoading) return <RunnerControlSkeleton />;
   if (runnersQuery.isError && !runnersQuery.data) {
     return (
@@ -440,7 +460,6 @@ export function RunnerControlSection({
   }
 
   const runners = runnersQuery.data?.runners ?? [];
-  const commands = runnersQuery.data?.commands ?? [];
   const servedRunnerVersion = runnersQuery.data?.servedRunnerVersion ?? "";
 
   if (!runners.length) {
@@ -472,10 +491,10 @@ export function RunnerControlSection({
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
         const activeCmd = visibleRunnerCommand(runnerCmds);
         const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
-        const maintenance = runnerCmds.find((cmd) =>
-          (cmd.type === "runner_update" || cmd.type === "runner_restart") && (cmd.status === "pending" || cmd.status === "running"));
+        const maintenance = runnerCmds.find(maintenanceInFlight);
         const maintenanceTimeout = !maintenance && activeCmd?.status === "failed" && activeCmd.error === "Runner confirmation timed out";
-        const busy = dispatch.isPending || Boolean(maintenance);
+        const busy = dispatch.isPending && dispatch.variables.runnerId === runner.id;
+        const maintenanceBusy = busy || Boolean(maintenance);
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
@@ -540,7 +559,7 @@ export function RunnerControlSection({
               <div className="flex shrink-0 items-center gap-1">
                 <IconButton
                   label={updateAvailable ? t("agents.runner.updateAvailable") : t("agents.runner.update")}
-                  disabled={!online || busy}
+                  disabled={!online || maintenanceBusy}
                   onClick={() => setUpdating(runner)}
                   data-runner-update={runner.id}
                   data-runner-update-available={updateAvailable ? runner.id : undefined}
@@ -570,11 +589,11 @@ export function RunnerControlSection({
                         onClick={() => { setMenu(null); dispatch.mutate({ runnerId: runner.id, input: { type: "cli_check" } }); }}>
                         <RefreshCw size={16} />{t("agents.runner.checkCli")}
                       </button>
-                      <button type="button" className={MENU_ITEM} disabled={!online || busy} data-runner-restart={runner.id}
+                      <button type="button" className={MENU_ITEM} disabled={!online || maintenanceBusy} data-runner-restart={runner.id}
                         onClick={() => { setMenu(null); dispatch.mutate({ runnerId: runner.id, input: { type: "runner_restart" } }); }}>
                         <RotateCw size={16} />{t("agents.runner.restart")}
                       </button>
-                      <button type="button" className={MENU_ITEM} disabled={unbind.isPending || busy} data-runner-unbind={runner.id}
+                      <button type="button" className={MENU_ITEM} disabled={unbind.isPending || maintenanceBusy} data-runner-unbind={runner.id}
                         onClick={() => { setMenu(null); setUnbinding(runner); }}>
                         <Unlink size={16} />{t("agents.runner.unbind")}
                       </button>
@@ -594,7 +613,7 @@ export function RunnerControlSection({
                 <Button
                   size="sm"
                   variant="ghost"
-                  disabled={!online || busy}
+                  disabled={!online}
                   onClick={() => setWorkdirRunner(runner)}
                   data-runner-workdir-btn={runner.id}
                 >
@@ -788,7 +807,7 @@ export function RunnerControlSection({
                           <Button
                             size="sm"
                             variant="plain"
-                            disabled={!online || busy}
+                            disabled={!online}
                             onClick={() => setLoginTarget({ runner, kind: tool.kind })}
                             className="@max-2xl:w-8 @max-2xl:px-0"
                             title={t("agents.runner.cli.login")}
