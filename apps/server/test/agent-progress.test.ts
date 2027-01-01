@@ -224,6 +224,33 @@ describe("how far a task is", () => {
     expect(new Date((await taskOf(task.id)).activity!.at).getTime()).toBeLessThanOrEqual(Date.now());
   });
 
+  it("keeps thought and tool order when a later update is replayed", async () => {
+    const worker = await globalAgent("worker");
+    const task = await newTask(worker.id);
+    await worker.on(task.id, "claim");
+    const t0 = "2026-12-31T01:00:00.000Z";
+    const t1 = "2026-12-31T01:00:08.000Z";
+    const row = (id: string, name: string, what: string, status: "running" | "success", output?: string) => ({
+      id, at: t0, name, what, status, ...(output ? { output } : {}),
+    });
+    expect(await worker.on(task.id, "activity", {
+      at: t0,
+      toolCalls: 2,
+      filesChanged: null,
+      tools: [row("said-1", "Thinking", "进度A", "success", "进度A"), row("tool-a", "Read", "a.ts", "running"), row("said-2", "Thinking", "进度", "success", "进度"), row("tool-b", "Read", "b.ts", "running")],
+    })).toEqual({ ok: true });
+    expect(await worker.on(task.id, "activity", {
+      at: t1,
+      toolCalls: 0,
+      filesChanged: null,
+      tools: [row("tool-a", "Read", "a.ts", "success", "a"), { ...row("said-2", "Thinking", "进度B", "success", "进度B"), at: t1 }, row("tool-b", "Read", "b.ts", "success", "b")],
+    })).toEqual({ ok: true });
+    const listed = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
+    expect(listed.map((item) => item.id)).toEqual(["said-1", "tool-a", "said-2", "tool-b"]);
+    expect(listed.find((item) => item.id === "said-2")).toMatchObject({ output: "进度B" });
+    expect(listed.find((item) => item.id === "tool-a")?.at).toBe(t0);
+  });
+
   it("upserts running -> success/error tool records in-place with duration, hierarchy, truncation, and redaction", async () => {
     const worker = await globalAgent("worker");
     const parent = await newTask(worker.id, { title: "Parent" });

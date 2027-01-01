@@ -5,7 +5,9 @@ import {
   ArrowDown,
   ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
   CornerDownRight,
   FileDiff,
@@ -69,7 +71,7 @@ import {
 import { Avatar } from "../components/Avatar";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { Popover } from "../database/Popover";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
 import { usePaneSearchParams, useShown } from "../lib/shown";
@@ -89,7 +91,7 @@ import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText, TASK_STATUS_COL } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
@@ -103,6 +105,100 @@ const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
+
+/** 回执、唤醒回执与 status_update 不能作为「从此引用」的范围。 */
+const isQuotableFromHere = (item: Pick<AgentMessageInfo, "id" | "kind">) =>
+  !item.id.startsWith("rcpt-") && !item.id.startsWith(CHAT_WAKEUP_PREFIX) && item.kind !== "status_update";
+
+/**
+ * 从选中消息往前最多 6 条可见消息，供「从此引用」写入目标对话草稿。
+ * 先排除回执、唤醒回执与 status_update，再从选中消息往前取。
+ *
+ * @param messages 当前对话已加载的消息，按展示顺序。
+ * @param messageId 用户点选的消息 id。
+ * @returns 引用消息 id；选中消息不可引用或不在列表中时退回该 id。
+ */
+export function quoteFromHereMessageIds(
+  messages: readonly Pick<AgentMessageInfo, "id" | "kind">[],
+  messageId: string,
+): string[] {
+  const visible = messages.filter(isQuotableFromHere);
+  const at = visible.findIndex((item) => item.id === messageId);
+  if (at < 0) return [messageId];
+  return visible.slice(Math.max(0, at - 5), at + 1).map((item) => item.id);
+}
+
+/**
+ * 「从此引用」写入的目标草稿名：新对话用尚未创建时的草稿键，已有对话用该对话 id。
+ *
+ * @param targetChatId 目标对话 id，或尚未创建的新对话。
+ * @param spaceId 当前空间。
+ * @param projectId 当前项目；无项目时为 null。
+ * @param agentIds 新对话预选的智能体。
+ * @returns 与 ChatView 草稿存储一致的草稿名。
+ */
+export function quoteFromHereDraftName(
+  targetChatId: string,
+  spaceId: string,
+  projectId: string | null,
+  agentIds?: readonly string[] | null,
+): string {
+  return targetChatId === NEW ? `chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
+}
+
+/**
+ * 「从此引用」实际入口：按选区写入目标草稿。新对话与已有对话走同一范围，草稿键不同。
+ *
+ * @param input.messages 当前对话消息。
+ * @param input.messageId 点选的消息。
+ * @param input.targetChatId 新对话或已有对话。
+ * @param input.chat 被引用的源对话。
+ * @param input.spaceId 当前空间。
+ * @param input.projectId 当前项目；无项目时为 null。
+ * @param input.agentIds 新对话预选智能体。
+ * @returns 写入的草稿名、应打开的对话，以及引用消息 id。
+ */
+export function handoffQuoteFromHere(input: {
+  messages: readonly Pick<AgentMessageInfo, "id" | "kind">[];
+  messageId: string;
+  targetChatId: string;
+  chat: Pick<AgentChatInfo, "id" | "spaceId" | "projectId" | "title">;
+  spaceId: string;
+  projectId: string | null;
+  agentIds?: readonly string[] | null;
+}): { draftName: string; openChatId: string; messageIds: string[] } {
+  const messageIds = quoteFromHereMessageIds(input.messages, input.messageId);
+  const draftName = quoteFromHereDraftName(input.targetChatId, input.spaceId, input.projectId, input.agentIds);
+  updateDraftText(draftName, (now) => mergeChatMessageMentionIntoDraft(now, input.chat, messageIds));
+  return { draftName, openChatId: input.targetChatId, messageIds };
+}
+
+/**
+ * 「从此引用」可写入的目标对话：同一归属范围内、可编辑、未归档，且不是当前对话。
+ * 无项目对话只列出本人其他无项目对话，避免把私人历史写进项目对话。
+ *
+ * @param chats 当前空间可见对话。
+ * @param currentId 正在引用的对话 id。
+ * @param projectId 当前对话所属项目；无项目时为 null。
+ * @returns 按更新时间倒序的候选对话。
+ */
+export function quoteTargetChats(
+  chats: readonly AgentChatInfo[],
+  currentId: string,
+  projectId: string | null,
+): AgentChatInfo[] {
+  return chats
+    .filter((c) => c.id !== currentId && !c.archived && !c.readOnly && (projectId ? c.projectId === projectId : !c.projectId))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/** Address of a conversation. A new one begun from another stays in its project, where its draft was left. */
+export function openChatParams(params: URLSearchParams, id: string, projectId?: string | null): URLSearchParams {
+  const next = new URLSearchParams(params);
+  next.set("chat", id);
+  if (projectId) next.set("project", projectId);
+  return next;
+}
 const isSwitchNotice = (m: AgentMessageInfo) => m.kind === "status_update" && m.id.startsWith("sw-");
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
@@ -252,6 +348,17 @@ export function chatTaskList(
   }
   const closed = (s: AgentTaskInfo["status"]) => s === "done" || s === "cancelled";
   return out.sort((a, b) => Number(closed(a.status)) - Number(closed(b.status)) || b.updatedAt.localeCompare(a.updatedAt));
+}
+
+/**
+ * Splits this conversation's tasks into unfinished and finished lists.
+ * @param tasks Tasks already scoped to the current chat.
+ */
+export function splitChatTasks(tasks: AgentTaskInfo[]) {
+  const open: AgentTaskInfo[] = [];
+  const done: AgentTaskInfo[] = [];
+  for (const task of tasks) (task.status === "done" || task.status === "cancelled" ? done : open).push(task);
+  return { open, done };
 }
 
 /** Formats a quoted chat message (or selection) with an optional annotation for the composer. */
@@ -432,6 +539,114 @@ export function turnOf(
   liveReplyToId?: string,
 ): { now: AgentMessageInfo | undefined; queued: AgentMessageInfo[] } {
   return chatTurnOf(messages, liveReplyToId);
+}
+
+/**
+ * True while this human message is still waiting in the pending queue.
+ *
+ * @param messages Conversation messages used to compute the current turn.
+ * @param messageId The queued message to check.
+ * @param liveReplyToId Live activity reply target, when a turn is in flight.
+ */
+export function queuedMessageStillWaiting(messages: AgentMessageInfo[], messageId: string, liveReplyToId?: string): boolean {
+  return turnOf(messages, liveReplyToId).queued.some((m) => m.id === messageId && m.fromType === "human");
+}
+
+/**
+ * True when a queue retract lost the race because the runner already took the message.
+ *
+ * @param error The failed queue or recall request.
+ */
+export function isQueueAlreadyProcessing(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "already_processing";
+}
+
+/**
+ * Keep a queued message on screen as the turn now being answered, without waiting for a reread.
+ *
+ * @param now Cached conversation, if any.
+ * @param message The message the runner already took.
+ */
+export function markQueuedMessageProcessing<
+  T extends {
+    chat: AgentChatInfo;
+    messages: AgentMessageInfo[];
+    liveActivity?: AgentChatActivity | null;
+  },
+>(now: T | undefined, message: AgentMessageInfo): T | undefined {
+  if (!now) return now;
+  const messages = now.messages.some((item) => item.id === message.id)
+    ? now.messages
+    : [...now.messages, message].sort((a, b) => a.seq - b.seq);
+  const at = now.liveActivity?.at ?? message.createdAt ?? new Date().toISOString();
+  return {
+    ...now,
+    messages,
+    chat: { ...now.chat, waiting: true },
+    liveActivity: {
+      tools: now.liveActivity?.tools ?? [],
+      ...now.liveActivity,
+      at,
+      replyToId: message.id,
+    },
+  };
+}
+
+/** One optimistic queue edit, used to undo only that edit on the current cache. */
+export type QueueUndo =
+  | { action: "remove"; message: AgentMessageInfo; liveActivity?: AgentChatActivity | null }
+  | { action: "promote"; message: AgentMessageInfo; interruptAfterSeq: number | null; liveActivity?: AgentChatActivity | null }
+  | { action: "reorder"; leftId: string; rightId: string; leftSeq: number; rightSeq: number };
+
+/**
+ * Undo one optimistic queue edit on the cache as it is now.
+ * Newer messages, live activity, and processed state that arrived during the request stay.
+ * A failed promote only restores the interrupt flags that edit wrote.
+ *
+ * @param now Cached conversation after any updates that arrived while the request was in flight.
+ * @param edit The optimistic edit this request applied.
+ */
+export function undoQueueEdit<
+  T extends {
+    chat: AgentChatInfo;
+    messages: AgentMessageInfo[];
+    liveActivity?: AgentChatActivity | null;
+  },
+>(now: T | undefined, edit: QueueUndo): T | undefined {
+  if (!now) return now;
+  if (edit.action === "remove") {
+    const messages = now.messages.some((item) => item.id === edit.message.id)
+      ? now.messages
+      : [...now.messages, edit.message].sort((a, b) => a.seq - b.seq);
+    return {
+      ...now,
+      messages,
+      liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
+      chat: { ...now.chat, waiting: unanswered(messages).length > 0 },
+    };
+  }
+  if (edit.action === "promote") {
+    const current = now.messages.find((item) => item.id === edit.message.id);
+    const stillOptimistic = Boolean(current?.interrupt) && current?.interruptAfterSeq === edit.interruptAfterSeq && !edit.message.interrupt;
+    return {
+      ...now,
+      messages: stillOptimistic
+        ? now.messages.map((item) =>
+            item.id === edit.message.id ? { ...item, interrupt: edit.message.interrupt, interruptAfterSeq: edit.message.interruptAfterSeq } : item,
+          )
+        : now.messages,
+      liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
+    };
+  }
+  const left = now.messages.find((item) => item.id === edit.leftId);
+  const right = now.messages.find((item) => item.id === edit.rightId);
+  if (!left || !right || left.seq !== edit.rightSeq || right.seq !== edit.leftSeq) return now;
+  return {
+    ...now,
+    messages: now.messages.map((item) =>
+      item.id === edit.leftId ? { ...item, seq: edit.leftSeq } : item.id === edit.rightId ? { ...item, seq: edit.rightSeq } : item,
+    ),
+  };
 }
 
 /**
@@ -787,17 +1002,31 @@ export function reconcileChatWindow(
   return { messages, tasks, talks, hasMore, oldestSeq, latestSeq, nextBeforeSeq };
 }
 
+/** Conversations in the current chat view: one project's, or those with no project. Archived projects stay out of the unscoped list. */
+export function chatsForView(chats: AgentChatInfo[], projectId: string | null, agentIds?: string[], wanted?: string | null): AgentChatInfo[] {
+  // An agent's own page without a project lists its conversations of every project.
+  if (agentIds) return chats.filter((c) => (!projectId || c.projectId === projectId) && (c.id === wanted || agentIds.includes(c.agentId ?? "")));
+  return chats.filter((c) => (projectId ? c.projectId === projectId : !c.projectId));
+}
+
+/**
+ * When a URL names a chat that belongs to another scope, the project to open it in.
+ * `undefined` means stay; `null` means the unscoped chat list.
+ */
+export function chatScopeRedirect(
+  chat: Pick<AgentChatInfo, "projectId"> | undefined,
+  currentProjectId: string | null,
+): string | null | undefined {
+  if (!chat) return undefined;
+  const target = chat.projectId ?? null;
+  return target === currentProjectId ? undefined : target;
+}
+
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = usePaneSearchParams();
-  const separateList = !project || !!project.archivedAt;
+  const separateList = true;
   const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
-  const go = (key: string, value: string) =>
-    setParams((p) => {
-      const next = new URLSearchParams(p);
-      next.set(key, value);
-      return next;
-    });
   const within = project ? spaces.filter((s) => s.spaceId === project.spaceId) : spaces;
   const lists = useQueries({
     queries: within.map((s) => ({
@@ -817,16 +1046,38 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
       enabled: away,
     })),
   });
-  const archivedChat = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted && (!project || c.projectId === project.id)) : undefined;
-  const loading = !failed && (!listed || (away && !archivedChat && archives.some((q) => q.isFetching)));
-  const chats = lists
-    .flatMap((q) => q.data ?? [])
-    .filter((c) => (!project || c.projectId === project.id) && (!agentIds || c.id === wanted || agentIds.includes(c.agentId ?? "")))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? chats[0]);
-  const open = (id: string) => go("chat", id);
+  const listedChats = lists.flatMap((q) => q.data ?? []);
+  const wantedListed = wanted && wanted !== NEW ? listedChats.find((c) => c.id === wanted) : undefined;
+  const archivedFound = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted) : undefined;
+  const found = wantedListed ?? archivedFound;
+  // An agent's page keeps its own scope; a project that is not among those shown cannot be led to.
+  const reachable = !agentIds && (!found?.projectId || spaces.some((s) => s.projects.some((p) => p.id === found.projectId)));
+  const scopeRedirect = chatScopeRedirect(reachable ? found : undefined, project?.id ?? null);
+  const archivedChat =
+    archivedFound && (!project || archivedFound.projectId === project.id) ? archivedFound : undefined;
+  const loading = !failed && (!listed || (away && !archivedFound && archives.some((q) => q.isFetching)) || scopeRedirect !== undefined);
+  const chats = chatsForView(listedChats, project?.id ?? null, agentIds, wanted).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? (!project ? wantedListed : undefined) ?? (scopeRedirect !== undefined ? undefined : chats[0]));
+  useEffect(() => {
+    if (scopeRedirect === undefined) return;
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (scopeRedirect) next.set("project", scopeRedirect);
+        else next.delete("project");
+        if (wanted) next.set("chat", wanted);
+        next.set("task", "chat");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [scopeRedirect, wanted, setParams]);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
+  const open = (id: string, from?: { spaceId: string; projectId: string | null }) => {
+    if (from) setChosen(from.spaceId);
+    setParams((p) => openChatParams(p, id, from?.projectId));
+  };
   const [importOpen, setImportOpen] = useState(false);
   const place =
     writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
@@ -1137,7 +1388,7 @@ function Conversation({
   place: React.ReactNode;
   listCollapsed: boolean;
   onToggleList: () => void;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, from?: { spaceId: string; projectId: string | null }) => void;
 }) {
   const { spaceId, name: spaceName, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
   const mobileHeader = useMobileHeader();
@@ -1157,7 +1408,7 @@ function Conversation({
   const spaceChats = useQuery({
     queryKey: ["agents", spaceId, "chats"],
     queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats"))).chats,
-    enabled: !!projectId && mayEdit,
+    enabled: mayEdit,
   });
   const spaceArchivedChats = useQuery({
     queryKey: ["agents", spaceId, "archivedChats"],
@@ -1169,12 +1420,7 @@ function Conversation({
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
   );
   const referenceTargetChats = useMemo(
-    () =>
-      projectId && chat
-        ? (spaceChats.data ?? [])
-            .filter((c) => c.projectId === projectId && c.id !== chat.id && !c.archived && !c.readOnly)
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        : [],
+    () => (chat ? quoteTargetChats(spaceChats.data ?? [], chat.id, projectId) : []),
     [spaceChats.data, projectId, chat],
   );
   const qc = useQueryClient();
@@ -1444,10 +1690,51 @@ function Conversation({
     mutationFn: ({ path, method = "POST", body }: { path: string; method?: string; body?: unknown }) =>
       api<{ ok: true; message?: AgentMessageInfo }>(spacePath(spaceId, path), { method, body: body ?? {} }),
   });
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const [recallLocked, setRecallLocked] = useState<ReadonlySet<string>>(() => new Set());
+  /** Restore the taken message as processing at once, then reread in the background. */
+  const noteQueueAlreadyProcessing = (chatId: string, message: AgentMessageInfo) => {
+    const key = ["agents", spaceId, "chat", chatId] as const;
+    setRecallLocked((prev) => {
+      if (prev.has(message.id)) return prev;
+      const next = new Set(prev);
+      next.add(message.id);
+      return next;
+    });
+    void qc.cancelQueries({ queryKey: key, exact: true });
+    qc.setQueryData<Read>(key, (now) => markQueuedMessageProcessing(now, message));
+    setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
+    queueAct.reset();
+    void qc.invalidateQueries({ queryKey: key, exact: true });
+  };
   /** Apply queue edits on the cached conversation at once, then confirm with the server. */
   const runQueueAction = (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => {
     if (!chat) return;
     const key = ["agents", spaceId, "chat", chat.id] as const;
+    const target = serverMessages.find((m) => m.id === body.messageId);
+    if ((body.action === "remove" || body.action === "promote" || body.action === "reorder") && !queuedMessageStillWaiting(serverMessages, body.messageId, liveReplyToId)) {
+      if (target) noteQueueAlreadyProcessing(chat.id, target);
+      else {
+        setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
+      return;
+    }
+    const before = qc.getQueryData<Read>(key);
+    let undo: QueueUndo | null = null;
+    if (body.action === "remove" && target) undo = { action: "remove", message: target, liveActivity: before?.liveActivity };
+    if (body.action === "promote" && target) {
+      const turn = turnOf(before?.messages ?? serverMessages, before?.liveActivity?.replyToId ?? liveReplyToId);
+      undo = { action: "promote", message: target, interruptAfterSeq: turn.now?.seq ?? null, liveActivity: before?.liveActivity };
+    }
+    if (body.action === "reorder" && before) {
+      const queued = turnOf(before.messages, before.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
+      const idx = queued.findIndex((m) => m.id === body.messageId);
+      const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
+      const queuedTarget = queued[idx];
+      const other = queued[swapIdx];
+      if (queuedTarget && other) undo = { action: "reorder", leftId: queuedTarget.id, rightId: other.id, leftSeq: queuedTarget.seq, rightSeq: other.seq };
+    }
     void qc.cancelQueries({ queryKey: key, exact: true });
     qc.setQueryData<Read>(key, (now) => {
       if (!now) return now;
@@ -1461,6 +1748,18 @@ function Conversation({
           ...now,
           liveActivity: null,
           messages: now.messages.map((m) => (m.id === body.messageId ? { ...m, interrupt: true, interruptAfterSeq: turn.now?.seq ?? null } : m)),
+        };
+      }
+      if (body.action === "reorder") {
+        const queued = turnOf(now.messages, now.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
+        const idx = queued.findIndex((m) => m.id === body.messageId);
+        const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
+        const queuedTarget = queued[idx];
+        const other = queued[swapIdx];
+        if (!queuedTarget || !other) return now;
+        return {
+          ...now,
+          messages: now.messages.map((m) => (m.id === queuedTarget.id ? { ...m, seq: other.seq } : m.id === other.id ? { ...m, seq: queuedTarget.seq } : m)),
         };
       }
       return now;
@@ -1478,7 +1777,17 @@ function Conversation({
           }
           void qc.invalidateQueries({ queryKey: key, exact: true });
         },
-        onError: () => void qc.invalidateQueries({ queryKey: key, exact: true }),
+        onError: (err) => {
+          if (isQueueAlreadyProcessing(err) && target) {
+            noteQueueAlreadyProcessing(chat.id, target);
+            return;
+          }
+          if (undo) {
+            const edit = undo;
+            qc.setQueryData<Read>(key, (now) => undoQueueEdit(now, edit));
+          }
+          void qc.invalidateQueries({ queryKey: key, exact: true });
+        },
       },
     );
   };
@@ -1655,8 +1964,13 @@ function Conversation({
   };
   const recall = async (m: AgentMessageInfo, active = false) => {
     if (!chat || recallingIds.current.has(m.id)) return;
+    if (!active && !queuedMessageStillWaiting(serverMessages, m.id, liveReplyToId)) {
+      noteQueueAlreadyProcessing(chat.id, m);
+      return;
+    }
     recallingIds.current.add(m.id);
     const key = ["agents", spaceId, "chat", chat.id] as const;
+    const before = qc.getQueryData<Read>(key);
     void qc.cancelQueries({ queryKey: key, exact: true });
     const remove = (now?: Read) => {
       if (!now) return now;
@@ -1666,16 +1980,27 @@ function Conversation({
     };
     qc.setQueryData<Read>(key, remove);
     const restored = parseComposedQuotes(m.body);
-    if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
-    refillDraft(draftName, restored.body, m.files);
-    requestAnimationFrame(() => box.current?.focus());
+    if (active) {
+      if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
+      refillDraft(draftName, restored.body, m.files);
+      requestAnimationFrame(() => box.current?.focus());
+    }
     try {
       await queueAct.mutateAsync({ path: `/chats/${chat.id}/${active ? "recall" : "queue"}`, body: active ? { messageId: m.id } : { action: "remove", messageId: m.id } });
       await qc.cancelQueries({ queryKey: key, exact: true });
       qc.setQueryData<Read>(key, remove);
-    } catch {
-      // Reconcile from the server instead of overwriting newer replies with a stale snapshot.
-      void qc.invalidateQueries({ queryKey: key, exact: true });
+      if (!active) {
+        if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
+        refillDraft(draftName, restored.body, m.files);
+        requestAnimationFrame(() => box.current?.focus());
+      }
+    } catch (err) {
+      if (!active && isQueueAlreadyProcessing(err)) {
+        noteQueueAlreadyProcessing(chat.id, m);
+      } else {
+        qc.setQueryData<Read>(key, (now) => undoQueueEdit(now, { action: "remove", message: m, liveActivity: before?.liveActivity }));
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
     } finally {
       recallingIds.current.delete(m.id);
     }
@@ -1833,15 +2158,17 @@ function Conversation({
   };
 
   const referenceMessageToChat = (messageId: string, targetChatId: string) => {
-    if (!activeChat || !projectId) return;
-    const at = messages.findIndex((item) => item.id === messageId);
-    const from = Math.max(0, at < 0 ? 0 : at - 5);
-    const ids = (at < 0 ? messages : messages.slice(from, at + 1))
-      .filter((item) => !isReceipt(item) && item.kind !== "status_update")
-      .map((item) => item.id);
-    const targetDraft = targetChatId === NEW ? `chat:${projectId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
-    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, ids.length ? ids : [messageId]));
-    onOpen(targetChatId);
+    if (!activeChat) return;
+    const { openChatId } = handoffQuoteFromHere({
+      messages,
+      messageId,
+      targetChatId,
+      chat: activeChat,
+      spaceId,
+      projectId,
+      agentIds,
+    });
+    onOpen(openChatId, { spaceId, projectId });
   };
 
   const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
@@ -1917,7 +2244,7 @@ function Conversation({
             <Button small variant="plain" title={t("agents.chat.sharedHistory")} disabled={!read.data} onClick={() => {
               const excerpt = read.data?.messages.map(m => m.body).filter(Boolean).join("\n").slice(-4000);
               if (excerpt) refillDraft(`chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}`, excerpt, []);
-              onOpen(NEW);
+              onOpen(NEW, { spaceId, projectId });
             }}>
               <SquarePen size={16} />{t("agents.chat.fork")}
             </Button>
@@ -2105,9 +2432,9 @@ function Conversation({
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
                         onQuote={canEdit ? handleQuoteStable : undefined}
-                        onReferenceToChat={chat && projectId && mayEdit && !opt ? handleReferenceStable : undefined}
+                        onReferenceToChat={chat && mayEdit && !opt ? handleReferenceStable : undefined}
                         referenceTargets={referenceTargetChats}
-                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
+                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" && !recallLocked.has(m.id) ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={chat?.readOnly ? undefined : humanState}
                         quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
@@ -2194,8 +2521,8 @@ function Conversation({
             )}
           </div>
           {canEdit && (
-            // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-1 pb-2 @3xl:pb-3" data-chat-composer-dock="">
+            // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar. Its top padding is the row of the button to the bottom, kept free so that it never covers text.
+            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-8 pb-2 @3xl:pb-3" data-chat-composer-dock="">
               <div className="relative mx-auto max-w-3xl">
                 {!nearBottom && chat && (
                   <button
@@ -2207,7 +2534,7 @@ function Conversation({
                       if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
                       updateBottomDistance(0);
                     }}
-                    className="absolute top-0 right-0 z-20 flex size-7 -translate-y-1/2 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                    className="absolute right-0 bottom-full z-20 mb-0.5 flex size-7 items-center justify-center rounded-full border border-line bg-card text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                     data-chat-bottom
                   >
                     <ArrowDown size={16} />
@@ -2216,7 +2543,7 @@ function Conversation({
                 {compactWarn && (
                   <div
                     role="status"
-                    className="absolute right-0 bottom-full left-0 z-20 mb-2 flex h-9 min-w-0 items-center gap-2 rounded-xl border border-warn/25 bg-card px-3 text-xs text-warn"
+                    className="absolute right-9 bottom-full left-0 z-20 mb-0.5 flex h-9 min-w-0 items-center gap-2 rounded-xl border border-warn/25 bg-card px-3 text-xs text-warn"
                     data-chat-compact-warn=""
                   >
                     <CircleAlert size={14} className="shrink-0" aria-hidden />
@@ -2236,7 +2563,7 @@ function Conversation({
                   </div>
                 )}
                 <ComposerErrorBar
-                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
+                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error}
                   className={compactWarn ? "mb-12" : ""}
                   onDismiss={() => {
                     approval.reset();
@@ -2244,6 +2571,7 @@ function Conversation({
                     act.reset();
                     tuneAct.reset();
                     queueAct.reset();
+                    setQueueNotice(null);
                   }}
                 />
                 {chat && serverQueued.length > 0 && (
@@ -2776,7 +3104,7 @@ function Summary({ text }: { text: string }) {
   );
 }
 
-/** Visible pending message queue above the composer: take back to edit, withdraw, or promote to immediate send. */
+/** Visible pending message queue above the composer: take back to edit, reorder, withdraw, or promote to immediate send. */
 export function PendingQueueBar({
   items,
   busy,
@@ -2808,6 +3136,24 @@ export function PendingQueueBar({
               {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
             </span>
             <div className="flex shrink-0 items-center gap-0.5">
+              <IconButton
+                label={t("agents.chat.queue.up")}
+                disabled={busy || idx === 0}
+                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-up={m.id}
+              >
+                <ChevronUp size={13} />
+              </IconButton>
+              <IconButton
+                label={t("agents.chat.queue.down")}
+                disabled={busy || idx === items.length - 1}
+                onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
+                className="size-6 rounded-md disabled:opacity-40"
+                data-queue-down={m.id}
+              >
+                <ChevronDown size={13} />
+              </IconButton>
               <IconButton
                 label={t("agents.chat.queue.edit")}
                 disabled={busy || m.files.length > room}
@@ -3003,7 +3349,7 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   );
 }
 
-export /** Compact per-message action that inserts a single-message reference link into another project conversation draft. */
+export /** Compact per-message action that inserts a quote-from-here reference into another conversation draft. */
 function ReferenceToChatButton({
   messageId,
   targets,
@@ -3108,7 +3454,7 @@ export const Said = memo(function Said({
   onAgain?: (text: string) => void;
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
-  /** Inserts a structured single-message reference into another project conversation draft. */
+  /** Inserts a quote-from-here reference into another conversation draft. */
   onReferenceToChat?: (messageId: string, targetChatId: string) => void;
   referenceTargets?: AgentChatInfo[];
   /** Aborts the currently processing turn and refills this message back into the composer. */
@@ -3417,59 +3763,86 @@ export const Said = memo(function Said({
 /** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
 function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode; tasks: AgentTaskInfo[]; onClose: () => void }) {
   const { openTask, allAgents } = useAgentSpace();
+  const { open, done } = splitChatTasks(tasks);
+  const [showDone, setShowDone] = useState(false);
+  /** One conversation task row: title, holder, and progress, fixed height so the overlay can show 3–4 items. */
+  const row = (x: AgentTaskInfo) => {
+    const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
+    const reportedAt = lastSign(x);
+    return (
+      <li key={x.id} data-chat-task-row={x.id}>
+        <button
+          type="button"
+          onClick={() => openTask(x.id)}
+          className="flex h-16 w-full flex-col justify-center gap-0.5 overflow-hidden px-3.5 text-left outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+        >
+          <div className="flex w-full min-w-0 items-center gap-2">
+            {who && <AgentMark kind={who.kind} size={18} agent={who} />}
+            <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
+              {x.title}
+            </span>
+            <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className={`${TASK_STATUS_COL} text-xs`} />
+          </div>
+          <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
+            {who && (
+              <span className="max-w-32 shrink-0 truncate font-medium" title={who.name}>
+                {who.name}
+              </span>
+            )}
+            {x.progressNote && (
+              <span className="min-w-0 flex-1 truncate" title={x.progressNote}>
+                {x.progressNote}
+              </span>
+            )}
+            <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
+              {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
+            </span>
+          </div>
+          <TaskProgress task={x} />
+        </button>
+      </li>
+    );
+  };
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={HEAD}>
         <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("agents.chat.tasksPanel")}</h2>
-        <span className="shrink-0 text-xs text-dim tabular-nums">{tasks.length}</span>
+        <span className="shrink-0 text-xs text-dim tabular-nums">{open.length}</span>
         <IconButton label={t("agents.chat.tasksCollapse")} onClick={onClose} className="size-8 rounded-lg" data-chat-tasks-close="">
           <PanelRightClose size={16} />
         </IconButton>
       </div>
-      <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
         {tasks.length === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-dim">{t("agents.chat.tasksEmpty")}</p>
         ) : (
-          <ul className="divide-y divide-line" data-chat-tasks-list="">
-            {tasks.map((x) => {
-              const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
-              const reportedAt = lastSign(x);
-              return (
-                <li key={x.id} data-chat-task-row={x.id}>
-                  <button
-                    type="button"
-                    onClick={() => openTask(x.id)}
-                    className="flex w-full flex-col gap-1.5 px-3.5 py-3 text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
-                  >
-                    <div className="flex w-full min-w-0 items-center gap-2">
-                      {who && <AgentMark kind={who.kind} size={18} agent={who} />}
-                      <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
-                        {x.title}
-                      </span>
-                      <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
-                    </div>
-                    <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
-                      {who && (
-                        <span className="max-w-32 shrink-0 truncate font-medium" title={who.name}>
-                          {who.name}
-                        </span>
-                      )}
-                      {x.progressNote && (
-                        <span className="min-w-0 flex-1 truncate" title={x.progressNote}>
-                          {x.progressNote}
-                        </span>
-                      )}
-                      <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
-                        {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
-                      </span>
-                    </div>
-                    <TaskProgress task={x} />
-                  </button>
-                </li>
-              );
-            })}
-          </ul>
+          <>
+            {open.length > 0 && (
+              <ul className="ag-scroll max-h-64 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-line bg-card" data-chat-tasks-list="" data-chat-tasks-open={open.length}>
+                {open.map(row)}
+              </ul>
+            )}
+            {done.length > 0 && (
+              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-done={done.length}>
+                <button
+                  type="button"
+                  aria-expanded={showDone}
+                  onClick={() => setShowDone(!showDone)}
+                  className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs font-medium outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
+                >
+                  <span className="min-w-0 flex-1 truncate text-left">{t("agents.status.done")}</span>
+                  <span className="shrink-0 text-dim tabular-nums">{done.length}</span>
+                  <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${showDone ? "rotate-90" : ""}`} aria-hidden />
+                </button>
+                {showDone && (
+                  <ul className="ag-scroll max-h-48 min-h-0 overflow-y-auto overscroll-contain border-t border-line" data-chat-tasks-done-list="">
+                    {done.map(row)}
+                  </ul>
+                )}
+              </div>
+            )}
+          </>
         )}
       </div>
       {outputs}
@@ -3527,7 +3900,7 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
                   {x.dispatchNote && <span className="min-w-0 flex-1 truncate">{x.dispatchNote}</span>}
                 </span>
               </span>
-              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
+              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className={`${TASK_STATUS_COL} text-xs`} />
             </button>
           </li>
         );

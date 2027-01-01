@@ -690,39 +690,20 @@ it("offers to delete an agent joined through MCP, at the end of its row, to its 
 });
 
 describe("mobile project navigation rail", () => {
-  it("expands the clicked project, enters its chat, and keeps the mobile rail open", () => {
-    // From all tasks or another project
-    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: false })).toEqual({
-      open: true,
+  it("enters the clicked project's board and keeps the mobile rail open", () => {
+    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // Already expanded another project
-    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: true })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: false })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // From a board / closed / activity view of the same project -> jump back to chat, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: false, open: true })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: true, onBoard: true })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // From a task or agent detail inside the same project -> jump back to chat, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: true, onChat: true, open: true })).toEqual({
-      open: true,
-      navigate: true,
-      closeRail: false,
-    });
-    // Already on this project's chat -> toggle expanded state without closing the rail
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: true })).toEqual({
-      open: false,
-      navigate: false,
-      closeRail: false,
-    });
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: false })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true })).toEqual({
       navigate: false,
       closeRail: false,
     });
@@ -738,9 +719,10 @@ describe("mobile project navigation rail", () => {
     // End-to-end state sequence: open rail -> click project (stays open & expands) -> click chat/task (closes rail, keeps expanded state)
     let railOpen = true;
     const opened: Record<string, boolean> = {};
-    const projectClick = nextProjectRailClick({ here: false, inside: false, onChat: true, open: false });
-    opened["proj-a"] = projectClick.open;
+    const projectClick = nextProjectRailClick({ here: false, inside: false, onBoard: false });
+    opened["proj-a"] = true;
     railOpen = nextRailOpen(railOpen, projectClick.closeRail);
+    expect(projectClick.navigate).toBe(true);
     expect(opened["proj-a"]).toBe(true);
     expect(railOpen).toBe(true);
 
@@ -795,13 +777,22 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html).toContain("data-task-thinking-outside");
   expect(html).toContain("Verifying tests");
   expect(html).toContain("Inspecting layout details");
+  expect(html).not.toContain("data-task-progress");
   expect(html).not.toContain("data-latest-interactions");
   expect(html).toContain('data-tool-row="run_command"');
   expect(html).toContain("h-7");
   expect(html).not.toContain('data-tool-row="Plan"');
+  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
   const outside = html.split('data-tool-row="run_command"')[0] ?? "";
   expect(outside).toContain("Verifying tests");
+  const collapsedLive = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask, defaultOpen: false }) })),
+  );
+  expect(collapsedLive).toContain("data-task-progress");
+  expect(collapsedLive).toContain("Verifying tests");
+  expect(collapsedLive).not.toContain("Inspecting layout details");
+  expect(collapsedLive).not.toContain("data-tool-log-container");
 
   const doneTask = task("task-1", "done", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
   const folded = renderToStaticMarkup(
@@ -827,9 +818,9 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const steppedHtml = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1, defaultOpen: false }) })),
   );
-  expect(steppedHtml).toContain("data-latest-interactions");
-  expect(steppedHtml).toContain('data-tool-row="run_command"');
-  expect(steppedHtml).not.toContain("Verifying tests");
+  expect(steppedHtml).toContain("data-task-progress");
+  expect(steppedHtml).toContain("Verifying tests");
+  expect(steppedHtml).not.toContain("data-latest-interactions");
   expect(steppedHtml).not.toContain("Inspecting layout details");
   expect(steppedHtml).toContain("data-step-list");
   expect(steppedHtml).not.toContain("data-step-interactions-toggle");

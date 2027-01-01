@@ -971,7 +971,8 @@ export function createAgentRules(app: FastifyInstance) {
   function ensureUserRules(userId: string, spaceId: string, now = new Date()) {
     const row = db.select().from(users).where(eq(users.id, userId)).get();
     if (!row) throw new HttpError(404, "user_not_found", "User not found.");
-    if (row.agentRules) return row;
+    // A time without a text: the person emptied them, so the old ones stay away.
+    if (row.agentRules || row.agentRulesUpdatedAt) return row;
     const owned = db.select({ createdBy: workspaces.createdBy }).from(workspaces).where(eq(workspaces.id, spaceId)).get();
     if (owned?.createdBy !== userId) return row;
     const space = ensureSpaceSettings(spaceId, now);

@@ -457,10 +457,16 @@ export function ToolLog({ task, defaultOpen, currentIdx = -1 }: { task: AgentTas
       );
     });
 
-  const latest = visible.at(-1);
+  const latestProgress = !open && active ? [...tools].reverse().find((u) => u.name === "Thinking")?.output : undefined;
+  const latest = !open && !active ? visible.at(-1) : undefined;
   return (
     <div className="space-y-2" data-tool-log>
-      {!open && latest && (
+      {latestProgress && (
+        <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={latestProgress} data-task-progress>
+          {latestProgress}
+        </p>
+      )}
+      {latest && (
         <div className="space-y-2" data-latest-interactions>
           {renderBurst([latest])}
         </div>
@@ -847,7 +853,9 @@ export function ChatProcessLog({
     ? t(queuedBehind ? "agents.chat.queuedBehind" : "agents.chat.unconfirmed", { duration: totalDur })
     : t(active ? "agents.chat.working" : "agents.chat.worked", { duration: totalDur });
   const latest = open ? undefined : tools.at(-1);
-  const progress = latest?.id?.startsWith("said-") ? latest.output : undefined;
+  const progress = !open && active
+    ? [...tools].reverse().find((u) => u.name === "Thinking")?.output
+    : latest?.id?.startsWith("said-") ? latest.output : undefined;
   const now = progress ? undefined : latest;
   const doingLabel = now ? (now.name === "Thinking" ? t("agents.chat.thinking") : now.name) : "";
   const doingDetail = now?.what ?? "";

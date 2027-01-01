@@ -828,37 +828,41 @@ function RowMain({
           <span className="truncate tabular-nums @3xl:hidden">{spent}</span>
         </span>
       </span>
-      {left !== null && (
-        <span className="hidden w-40 shrink-0 @3xl:block" title={leftDetails || undefined} data-left-cell>
-          <span className="flex items-center justify-between gap-2 text-xs tabular-nums">
-            <span className="truncate font-medium text-ink" data-left>
-              {leftText(left)}
+      <span className="hidden w-40 shrink-0 @3xl:block" title={leftDetails || undefined} data-left-cell>
+        {left !== null && (
+          <>
+            <span className="flex items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="truncate font-medium text-ink" data-left>
+                {leftText(left)}
+              </span>
+              {leftBadge && (
+                <span
+                  data-left-window={leftKind ?? undefined}
+                  className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
+                    leftKind === "weekly" || leftKind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
+                  }`}
+                >
+                  {leftBadge}
+                </span>
+              )}
             </span>
-            {leftBadge && (
-              <span
-                data-left-window={leftKind ?? undefined}
-                className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
-                  leftKind === "weekly" || leftKind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
-                }`}
-              >
-                {leftBadge}
+            <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
+          </>
+        )}
+      </span>
+      <span className="hidden w-56 shrink-0 flex-col items-end gap-1 text-xs text-dim tabular-nums @3xl:flex" data-today-cell>
+        {r.entry && (
+          <>
+            <span className="truncate">{spent}</span>
+            {(input > 0 || output > 0) && (
+              <span className="flex gap-2">
+                <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(input)}`}</Badge>
+                <Badge variant="neutral">{`${t("agents.usage.output")} ${fmtTokens(output)}`}</Badge>
               </span>
             )}
-          </span>
-          <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
-        </span>
-      )}
-      {r.entry && (
-        <span className="hidden w-56 shrink-0 flex-col items-end gap-1 text-xs text-dim tabular-nums @3xl:flex" data-today-cell>
-          <span className="truncate">{spent}</span>
-          {(input > 0 || output > 0) && (
-            <span className="flex gap-2">
-              <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(input)}`}</Badge>
-              <Badge variant="neutral">{`${t("agents.usage.output")} ${fmtTokens(output)}`}</Badge>
-            </span>
-          )}
-        </span>
-      )}
+          </>
+        )}
+      </span>
     </>
   );
 }

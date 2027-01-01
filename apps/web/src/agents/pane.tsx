@@ -33,7 +33,7 @@ export const isAgentsRoute = (pathname: string) => pathname === "/agents" || pat
 /** Isolates persisted pane layout (collapsed/width) for the right half of SplitView so it never overwrites the left half. */
 export const splitPaneKey = (key: string, inSplit = false) => (inSplit ? `${key}-split` : key);
 
-/** Builds a canonical `/agents` path with deterministic query order and omitting default `task=chat`. */
+/** Builds a canonical `/agents` path with deterministic query order and omitting default `task=board`. */
 export function buildAgentsPath(next: {
   space?: string | null;
   project?: string | null;
@@ -44,7 +44,7 @@ export function buildAgentsPath(next: {
   const params = new URLSearchParams();
   if (next.space) params.set("space", next.space);
   if (next.project) params.set("project", next.project);
-  if (next.task && !(next.task === "chat" && !next.chat)) params.set("task", next.task);
+  if (next.task && next.task !== "board") params.set("task", next.task);
   if (next.chat) params.set("chat", next.chat);
   if (next.agent) params.set("agent", next.agent);
   const qs = params.toString();
@@ -221,17 +221,15 @@ export function PaneResizeHandle({
   );
 }
 
-/** What clicking an active project row in the navigation rail should do: expand/toggle, enter its chat, and keep the mobile drawer open so its conversations stay reachable. */
+/** What clicking a project row in the navigation rail should do: enter its board, and keep the mobile drawer open. */
 export function nextProjectRailClick(state: {
   here: boolean;
   inside: boolean;
-  onChat: boolean;
-  open: boolean;
-}): { open: boolean; navigate: boolean; closeRail: boolean } {
-  const alreadyOnProjectChat = state.here && !state.inside && state.onChat;
+  onBoard: boolean;
+}): { navigate: boolean; closeRail: boolean } {
+  const alreadyOnProjectBoard = state.here && !state.inside && state.onBoard;
   return {
-    open: alreadyOnProjectChat ? !state.open : true,
-    navigate: !alreadyOnProjectChat,
+    navigate: !alreadyOnProjectBoard,
     closeRail: false,
   };
 }

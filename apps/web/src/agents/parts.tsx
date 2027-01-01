@@ -211,16 +211,25 @@ const STATUS_COLOR: Record<AgentTaskStatus, string> = {
   handoff_pending: "text-link",
 };
 
+/** Reserved width so task-list status stays in one column when neighbouring cells appear or vanish. */
+export const TASK_STATUS_COL = "w-24 shrink-0 truncate text-right";
+
 export function StatusText({ status, reviewing, className = "" }: { status: AgentTaskStatus; reviewing?: boolean; className?: string }) {
   if (reviewing && status === "in_review") {
+    const label = t("agents.status.reviewing");
     return (
-      <span className={`inline-flex items-center gap-1 font-medium whitespace-nowrap text-link ${className}`} data-status-reviewing="">
+      <span className={`inline-flex items-center justify-end gap-1 font-medium whitespace-nowrap text-link ${className}`} title={label} data-status-reviewing="">
         <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
-        {t("agents.status.reviewing")}
+        {label}
       </span>
     );
   }
-  return <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`}>{t(`agents.status.${status}`)}</span>;
+  const label = t(`agents.status.${status}`);
+  return (
+    <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`} title={label}>
+      {label}
+    </span>
+  );
 }
 
 /** Bars of a signal: more of them for a higher priority. */

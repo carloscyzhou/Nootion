@@ -1,8 +1,11 @@
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
+import type { ServerResponse } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import type { FastifyInstance } from "fastify";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentRunner, QuotaError, type AgentAnswerer } from "@nootion/agent-runner";
 import {
@@ -44,6 +47,10 @@ afterEach(async () => {
   fs.rmSync(repoDir, { recursive: true, force: true });
 });
 
+/**
+ * Starts a runner and opens one conversation.
+ * @param answerer Simulated CLI answers, or null when the test talks without a runner.
+ */
 async function begin(answerer: AgentAnswerer | null) {
   const { token, agent } = (await admin.post(url("/tokens"), { name: "claude", kind: "claude-code" })).json() as { token: string; agent: AgentInfo };
   const baseUrl = await app.listen({ port: 0, host: "127.0.0.1" });
@@ -53,7 +60,30 @@ async function begin(answerer: AgentAnswerer | null) {
   const say = async (body: string, more: object = {}) => (await admin.post(url(`/chats/${chat.id}/messages`), { body, ...more })).json().message as AgentMessageInfo;
   const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[]; usageBy: AgentUsage[] };
   const me = async () => ((await admin.get(url(""))).json().agents as AgentInfo[]).find((a) => a.id === agent.id)!;
-  return { token, chat, say, read, me, baseUrl };
+  return { token, agent, chat, say, read, me, baseUrl };
+}
+
+/**
+ * Records live `agents` events the open page uses to refetch chat titles.
+ * @param userId Signed-in person who owns the conversations.
+ */
+function liveTab(userId: string) {
+  const got: { type: string; workspaceId?: string }[] = [];
+  const res = { write: (chunk: string) => void got.push(JSON.parse(chunk.replace(/^data: /, ""))), end() {} } as unknown as ServerResponse;
+  app.liveEvents.connect(userId, res);
+  return got;
+}
+
+/**
+ * Calls one MCP tool and parses the JSON text it returns.
+ * @param client Connected MCP client.
+ * @param name Tool name.
+ * @param args Tool arguments.
+ */
+async function callMcp(client: McpClient, name: string, args: Record<string, unknown> = {}) {
+  const res = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
+  const text = res.content[0]?.text ?? "";
+  return { error: res.isError ?? false, json: () => JSON.parse(text) as Record<string, unknown> };
 }
 const soon = <T>(check: () => Promise<T>) => vi.waitFor(check, { timeout: 8000, interval: 50 });
 const result = (text: string) => ({ text, tokensUsed: 0, costCentsUsed: 0 });
@@ -114,11 +144,67 @@ it("shows a picture on the agent's computer in the answer, and names the convers
   expect((await admin.get(answer.files[0]!.url)).statusCode).toBe(200);
   expect(fs.existsSync(path.join(repoDir, "fig 1.png"))).toBe(true);
   await soon(async () => expect((await read()).chat.title).toBe("动机图与总览图"));
+  expect(((await admin.get(url("/chats"))).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)?.title).toBe("动机图与总览图");
 
   await admin.patch(url(`/chats/${chat.id}`), { title: "Mine" });
   await say("再来一次");
   await soon(async () => expect((await read()).messages.filter((m) => m.fromType === "agent")).toHaveLength(2));
   expect((await read()).chat.title).toBe("Mine");
+});
+
+it("auto-names space and project chats after the first reply, notifies the page, and lets MCP read the title", async () => {
+  const named = "动机图与总览图";
+  const projectId = (await admin.post(url("/projects"), { name: "Paper" })).json().project.id as string;
+  const { agent, chat: spaceChat, baseUrl } = await begin(async ({ prompt }) => result(naming(prompt) ? named : "图好了"));
+  const projectChat = (await admin.post(url("/chats"), { agentId: agent.id, projectId })).json().chat as AgentChatInfo;
+  const notes: string[] = [];
+  const notify = app.liveEvents.notifyAgentsChanged.bind(app.liveEvents);
+  app.liveEvents.notifyAgentsChanged = (workspaceId: string) => {
+    notes.push(workspaceId);
+    notify(workspaceId);
+  };
+  const tab = liveTab(await admin.id());
+  const mcpToken = (await admin.post("/api/tokens", { name: "mcp", workspaceIds: [space], readOnly: false, expiresInDays: null })).json().token as string;
+  const mcp = new McpClient({ name: "chat-title-mcp", version: "1.0.0" });
+  await mcp.connect(new StreamableHTTPClientTransport(new URL(`${baseUrl}/mcp`), { requestInit: { headers: { authorization: `Bearer ${mcpToken}` } } }));
+
+  /**
+   * Sends the first message, waits until the reply is done and the generated title is stored, then reads it back.
+   * @param chat Conversation under test.
+   * @param asked First person message.
+   */
+  const namedAfterReply = async (chat: AgentChatInfo, asked: string) => {
+    const read = async () => (await admin.get(url(`/chats/${chat.id}`))).json() as { chat: AgentChatInfo; messages: AgentMessageInfo[] };
+    const notesBefore = notes.length;
+    await admin.post(url(`/chats/${chat.id}/messages`), { body: asked });
+    await soon(async () => {
+      const shown = await read();
+      expect(shown.messages.some((m) => m.fromType === "agent")).toBe(true);
+      expect(shown.chat.waiting).toBe(false);
+      expect(shown.chat.title).toBe(named);
+    });
+    expect(notes.length).toBeGreaterThan(notesBefore);
+    app.liveEvents.flush();
+    expect(tab).toContainEqual({ type: "agents", workspaceId: space });
+    expect((await read()).chat.title).toBe(named);
+    expect(((await admin.get(url("/chats"))).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)?.title).toBe(named);
+    const listed = (await admin.get(url(`/chats/query${chat.projectId ? `?projectId=${chat.projectId}` : ""}`))).json().chats as AgentChatInfo[];
+    expect(listed.find((c) => c.id === chat.id)?.title).toBe(named);
+    expect(((await admin.get(url(`/chats/${chat.id}/messages?ref=summary`))).json() as { chat: AgentChatInfo }).chat.title).toBe(named);
+    const mcpList = callMcp(mcp, "chat_list", chat.projectId ? { project_id: chat.projectId, space_id: space } : { space_id: space });
+    expect((await mcpList).error).toBe(false);
+    expect(((await mcpList).json().chats as AgentChatInfo[]).find((c) => c.id === chat.id)?.title).toBe(named);
+    const mcpRead = await callMcp(mcp, "chat_read", { chat_id: chat.id, space_id: space, ref: "summary" });
+    expect(mcpRead.error).toBe(false);
+    expect((mcpRead.json().chat as AgentChatInfo).title).toBe(named);
+  };
+
+  try {
+    await namedAfterReply(spaceChat, "帮我画一张动机图");
+    await namedAfterReply(projectChat, "项目里也画一张动机图");
+  } finally {
+    await mcp.close();
+  }
 });
 
 it("hides queued bodies from agent history even by ID while the person can still see them", async () => {
@@ -156,6 +242,7 @@ it("answers one after the other, or stops at once for a message that interrupts;
     expect(asked).toEqual(["slow one"]);
     const now = await me();
     expect(now).toMatchObject({ status: "busy", runningTaskIds: [`chat:${chat.id}`] });
+    expect(asked).toEqual(["slow one"]);
   });
   await say("waits");
   expect((await read()).chat.waiting).toBe(true);
@@ -164,7 +251,7 @@ it("answers one after the other, or stops at once for a message that interrupts;
   const last = await say("stop that", { mode: "interrupt" });
   expect(last.interrupt).toBe(true);
   expect(last.interruptAfterSeq).toBe(slow.seq);
-  await soon(async () => expect(asked).toContain("stop that"));
+  await soon(async () => expect(asked).toEqual(["slow one", "stop that"]));
   release();
   await soon(async () => expect((await read()).chat.waiting).toBe(false));
   const answers = (await read()).messages.filter((m) => m.fromType === "agent");
@@ -304,6 +391,69 @@ it("streams live thinking/tool activity with replyToId and persists it onto the 
   });
 });
 
+it("keeps consecutive turns' thinking and tools on the message they belong to, live and after reload", async () => {
+  const gates: Array<() => void> = [];
+  const { chat, say } = await begin(async ({ prompt, onActivity }) => {
+    if (naming(prompt)) return result("连续思考");
+    const turn = prompt!.split("## Current turn (address every request below)").at(-1) ?? prompt!;
+    const which = turn.includes("second ask") ? "second" : "first";
+    onActivity?.({ id: `think-${which}`, name: "Thinking", what: `${which} thought`, status: "running", output: `${which} thought` });
+    onActivity?.({ id: `tool-${which}`, name: "Read", what: `${which}.ts`, status: "running" });
+    await new Promise<void>((done) => gates.push(done));
+    onActivity?.({ id: `tool-${which}`, name: "Read", what: `${which}.ts`, status: "success", output: "ok" });
+    return result(`did ${which}`);
+  });
+  const live = async () =>
+    (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      chat: AgentChatInfo;
+      liveActivity: { replyToId?: string; tools: { name: string; what: string }[] } | null;
+      messages: AgentMessageInfo[];
+    };
+
+  const first = await say("first ask");
+  await soon(async () => {
+    const state = await live();
+    expect(state.chat.waiting).toBe(true);
+    expect(state.liveActivity?.replyToId).toBe(first.id);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Thinking" && t.what === "first thought")).toBe(true);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Read" && t.what === "first.ts")).toBe(true);
+  });
+
+  const second = await say("second ask");
+  const queued = await live();
+  expect(queued.liveActivity?.replyToId).toBe(first.id);
+  expect(queued.messages.some((m) => m.id === second.id)).toBe(true);
+  expect(queued.liveActivity?.tools.some((t) => t.what === "second thought")).toBe(false);
+
+  gates[0]!();
+  await soon(async () => {
+    const state = await live();
+    const reply = state.messages.find((m) => m.fromType === "agent" && m.replyToId === first.id);
+    expect(reply?.activity?.some((t) => t.name === "Thinking" && t.what === "first thought")).toBe(true);
+    expect(reply?.activity?.some((t) => t.name === "Read" && t.what === "first.ts")).toBe(true);
+    expect(state.liveActivity?.replyToId).toBe(second.id);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Thinking" && t.what === "second thought")).toBe(true);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Read" && t.what === "second.ts")).toBe(true);
+    expect(state.liveActivity?.tools.some((t) => t.what === "first thought")).toBe(false);
+  });
+
+  gates[1]!();
+  await soon(async () => expect((await live()).chat.waiting).toBe(false));
+
+  const reloaded = await live();
+  const firstReply = reloaded.messages.find((m) => m.fromType === "agent" && m.replyToId === first.id);
+  const secondReply = reloaded.messages.find((m) => m.fromType === "agent" && m.replyToId === second.id);
+  expect(firstReply?.body).toBe("did first");
+  expect(secondReply?.body).toBe("did second");
+  expect(firstReply?.activity?.some((t) => t.what === "first thought")).toBe(true);
+  expect(firstReply?.activity?.some((t) => t.what === "first.ts")).toBe(true);
+  expect(firstReply?.activity?.some((t) => t.what === "second thought" || t.what === "second.ts")).toBe(false);
+  expect(secondReply?.activity?.some((t) => t.what === "second thought")).toBe(true);
+  expect(secondReply?.activity?.some((t) => t.what === "second.ts")).toBe(true);
+  expect(secondReply?.activity?.some((t) => t.what === "first thought" || t.what === "first.ts")).toBe(false);
+  expect(reloaded.liveActivity).toBeNull();
+});
+
 it("supports pausing an active chat turn and managing queued messages (reorder, remove, promote)", async () => {
   const { chat, say, read } = await begin(null);
   const m1 = await say("first active");
@@ -340,6 +490,28 @@ it("supports pausing an active chat turn and managing queued messages (reorder, 
   expect(tasks).toHaveLength(0);
 });
 
+it("rejects a stale queue retract after the runner has taken the message", async () => {
+  const releases: (() => void)[] = [];
+  const { chat, say } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("收回竞态");
+    await new Promise<void>((done) => releases.push(done));
+    return result("done");
+  });
+  await say("first");
+  await soon(async () => expect(releases).toHaveLength(1));
+  const queued = await say("second");
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: queued.id })).statusCode).toBe(200);
+  const again = await say("second again");
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: again.id })).statusCode).toBe(200);
+  const waiting = await say("now processing");
+  releases[0]!();
+  await soon(async () => expect(releases).toHaveLength(2));
+  const conflict = await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: waiting.id });
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.json()).toMatchObject({ error: "already_processing" });
+  releases[1]!();
+});
+
 it("answers all that waited in one turn, and neither what was taken back nor what is being answered can be taken back again", async () => {
   const prompts: string[] = [];
   const releases: (() => void)[] = [];
@@ -372,8 +544,9 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
   expect(prompts[1]).toContain("last waiting");
   expect(prompts[1]).toContain("spec.txt");
   expect(prompts[1]).not.toContain("changed my mind");
-  expect((await queue(a.id)).statusCode).toBe(404);
-  expect((await queue(c.id)).statusCode).toBe(404);
+  expect((await queue(a.id)).statusCode).toBe(409);
+  expect((await queue(c.id)).statusCode).toBe(409);
+  expect((await queue(a.id)).json()).toMatchObject({ error: "already_processing" });
   // Said while they are answered: a turn of its own, that can still be taken back.
   const d = await say("one more");
   releases[1]!();

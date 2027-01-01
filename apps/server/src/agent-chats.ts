@@ -860,7 +860,7 @@ export function createAgentChats(app: FastifyInstance) {
           .where(
             and(
               eq(agentTasks.spaceId, chat.spaceId),
-              eq(agentTasks.projectId, chat.projectId!),
+              chat.projectId ? eq(agentTasks.projectId, chat.projectId) : isNull(agentTasks.projectId),
               eq(agentTaskChats.chatId, chat.id),
               inArray(agentTaskChats.messageId, rowIds),
             ),
@@ -893,7 +893,7 @@ export function createAgentChats(app: FastifyInstance) {
       .select({ id: agentTasks.id })
       .from(agentTasks)
       .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
-      .where(and(eq(agentTasks.spaceId, chat.spaceId), eq(agentTasks.projectId, chat.projectId!), eq(agentTaskChats.chatId, chat.id)))
+      .where(and(eq(agentTasks.spaceId, chat.spaceId), chat.projectId ? eq(agentTasks.projectId, chat.projectId) : isNull(agentTasks.projectId), eq(agentTaskChats.chatId, chat.id)))
       .orderBy(asc(agentTasks.createdAt))
       .all();
     const seenAll = new Set<string>();
@@ -1460,6 +1460,7 @@ export function createAgentChats(app: FastifyInstance) {
       };
       const agentChanged = input.agentId !== undefined && input.agentId !== chat.agentId;
       const modelChanged = input.model !== undefined && input.model !== chat.model;
+      const titleChanged = input.title !== undefined && input.title !== chat.title;
       const nextAgentId = input.agentId ?? chat.agentId;
       const nextModel = input.model ?? chat.model;
       const updated = db.transaction(() => {
@@ -1488,7 +1489,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
         return result;
       });
-      if (compactChanged || modelChanged || agentChanged) {
+      if (compactChanged || modelChanged || agentChanged || titleChanged) {
         app.liveEvents?.notifyAgentsChanged(spaceId);
       }
 
@@ -1548,7 +1549,9 @@ export function createAgentChats(app: FastifyInstance) {
         .limit(1)
         .get();
       if (chat.title && chat.title !== firstTitle(first?.body ?? "")) return toInfo(chat);
-      return toInfo(db.update(agentChats).set({ title }).where(eq(agentChats.id, id)).returning().get());
+      const named = toInfo(db.update(agentChats).set({ title, updatedAt: new Date() }).where(eq(agentChats.id, id)).returning().get());
+      app.liveEvents?.notifyAgentsChanged(spaceId);
+      return named;
     },
 
     read(
@@ -2017,7 +2020,7 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       const tools = live?.tools.length && pending.some((m) => m.id === live.replyToId)
         ? live.tools : pending.find((m) => m.activity?.length)?.activity;
-      // Extract referenced project conversations from recent messages (most recently referenced first, capped at 5).
+      // Extract referenced conversations from recent messages (most recently referenced first, capped at 5).
       const refRefs: ChatMentionRef[] = [];
       const refIndex = new Map<string, number>();
       for (const m of [...visible].reverse()) {
@@ -2038,9 +2041,9 @@ export function createAgentChats(app: FastifyInstance) {
         .filter((item): item is { ref: ChatMentionRef; row: Row } => {
           const refChat = item.row;
           if (!refChat || refChat.spaceId !== spaceId) return false;
-          // Project chat references stay within the same project; others' private chats are never injected.
+          // Project chats only take same-project references. A private chat may take the owner's own chats, including other private ones.
           if (chat.projectId) return refChat.projectId === chat.projectId;
-          return refChat.ownerUserId === chat.ownerUserId && !!refChat.projectId;
+          return refChat.ownerUserId === chat.ownerUserId;
         });
       const refShared = refItems.some((item) => item.row.ownerUserId !== chat.ownerUserId) ? sharedNames(spaceId, chat.ownerUserId) : null;
       const referencedChats = refItems.map((item) => buildReferencedChat(item.row, item.ref, chat.ownerUserId, names, refShared));
@@ -2336,6 +2339,7 @@ export function createAgentChats(app: FastifyInstance) {
             ...clean,
             name: clean.name || cur.name,
             what: clean.what || cur.what,
+            at: cur.at,
             startedAt: cur.startedAt ?? clean.startedAt ?? cur.at,
           };
           if (
@@ -2565,7 +2569,14 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       const queued = chatTurnOf(all, live?.replyToId).queued.filter((m) => m.fromType === "human");
       const idx = queued.findIndex((m) => m.id === input.messageId);
-      if (idx < 0) throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
+      if (idx < 0) {
+        const turn = chatTurnOf(all, live?.replyToId);
+        const inActiveTurn = unanswered(all).some((m) => m.id === input.messageId && m.fromType === "human") && !turn.queued.some((m) => m.id === input.messageId);
+        if (inActiveTurn) {
+          throw new HttpError(409, "already_processing", "This message has started processing and cannot be recalled.");
+        }
+        throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
+      }
       const target = queued[idx]!;
       if (input.action === "remove") {
         db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();
