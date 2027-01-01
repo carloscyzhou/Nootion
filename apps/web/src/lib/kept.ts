@@ -17,7 +17,7 @@ const listenKey = (key: string, l: () => void) => {
   };
 };
 
-// Only message text survives a reload. Files, requests and UI state stay in memory.
+// Persist text and failed chat sends only. Never replay requests on reload.
 let draftPrefix = "";
 export function claimDrafts(userId: string) {
   const prefix = `nootion:draft:${userId}:`;
@@ -25,8 +25,22 @@ export function claimDrafts(userId: string) {
   draftPrefix = prefix;
 }
 
-function saveText(key: string, value: unknown) {
-  if (!draftPrefix || !key.endsWith(":text")) return;
+const isOutbox = (key: string) => key.startsWith("chat:") && key.endsWith(":sending");
+
+function isFailedSend(item: unknown) {
+  if (!item || typeof item !== "object") return false;
+  const m = item as Record<string, unknown>;
+  return m.status === "failed" && typeof m.tempId === "string" && typeof m.body === "string" &&
+    typeof m.createdAt === "string" && (m.mode === "queue" || m.mode === "interrupt") &&
+    Array.isArray(m.files) && m.files.every((file) => typeof file?.id === "string");
+}
+
+function saveDraft(key: string, value: unknown) {
+  if (!draftPrefix) return;
+  if (isOutbox(key)) {
+    const failed = Array.isArray(value) ? value.filter(isFailedSend) : [];
+    value = failed.length ? JSON.stringify(failed) : "";
+  } else if (!key.endsWith(":text")) return;
   try {
     if (typeof value === "string" && value) sessionStorage.setItem(draftPrefix + key, value);
     else sessionStorage.removeItem(draftPrefix + key);
@@ -37,6 +51,18 @@ function saveText(key: string, value: unknown) {
 
 function read<T>(key: string, initial: T): T {
   if (kept.has(key)) return kept.get(key) as T;
+  if (draftPrefix && isOutbox(key) && Array.isArray(initial)) {
+    try {
+      const saved: unknown = JSON.parse(sessionStorage.getItem(draftPrefix + key) ?? "null");
+      if (Array.isArray(saved)) {
+        const failed = saved.filter(isFailedSend);
+        kept.set(key, failed);
+        return failed as T;
+      }
+    } catch {
+      return initial;
+    }
+  }
   if (draftPrefix && key.endsWith(":text") && typeof initial === "string") {
     try {
       return (sessionStorage.getItem(draftPrefix + key) ?? initial) as T;
@@ -53,14 +79,14 @@ export function keep<T>(key: string, initial: T, change: (now: T) => T) {
   const next = change(prev);
   if (Object.is(prev, next) && kept.has(key)) return;
   kept.set(key, next);
-  saveText(key, next);
+  saveDraft(key, next);
   tellKey(key);
 }
 
 /** Takes away what is kept under a key. */
 export function takeKept<T>(key: string, initial: T): T {
   const value = read(key, initial);
-  saveText(key, null);
+  saveDraft(key, null);
   kept.delete(key);
   tellKey(key);
   return value;

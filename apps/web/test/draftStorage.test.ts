@@ -19,11 +19,19 @@ it("restores text after reload and consumes it once when moving drafts", async (
   first.keep("chat:1:text", "", () => "长草稿\n@你");
   first.keep("chat:1:files", [], () => []);
   expect(Object.values(data)).toEqual(["长草稿\n@你"]);
+  const failed = {
+    status: "failed", body: "> 引用\n消息", tempId: "opt-1", createdAt: new Date().toISOString(),
+    files: [{ id: "file" }], mode: "queue",
+  };
+  first.keep("chat:1:sending", [failed], () => [failed, { ...failed, status: "sending" }]);
   vi.resetModules();
   const next = await import("../src/lib/kept");
   next.claimDrafts("b");
   expect(next.takeKept("chat:1:text", "")).toBe("");
+  expect(next.takeKept("chat:1:sending", [])).toEqual([]);
   next.claimDrafts("a");
+  expect(next.takeKept("chat:1:sending", [])).toEqual([failed]);
+  expect(next.takeKept("chat:1:sending", [])).toEqual([]);
   expect(next.takeKept("chat:1:text", "")).toBe("长草稿\n@你");
   expect(next.takeKept("chat:1:text", "")).toBe("");
   expect(data).toEqual({});

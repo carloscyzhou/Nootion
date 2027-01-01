@@ -339,3 +339,12 @@ Before resuming Codex tasks the Runner requests native compaction at 75% of a kn
 ### CLI 版本检测与上下文读数
 
 Runner 查询 npm 最新版本时，请求超时会重试一次。检测失败仅表示无法确认版本，账号可用性和剩余额度仍以各自上报为准。账号页点击错误摘要查看脱敏详情，今日 Token 按模型展开。读取 `chat_read` 时，缺少有效窗口或用量不能推断占用率，界面此时隐藏圆环。
+
+### Failed sends in the web client
+
+The web client keeps failed chat messages and uploaded file references in the current
+tab's session storage, scoped to the signed-in account and conversation. Reloading
+restores manual retry controls. It never sends the message automatically.
+`chat_read` only sees messages received by the server. Check the conversation before
+retrying when delivery is uncertain. Schedule filters and actions use the existing
+`schedule_list`, `schedule_pause`, `schedule_resume` and `schedule_cancel` operations.

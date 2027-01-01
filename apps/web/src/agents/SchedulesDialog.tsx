@@ -227,7 +227,7 @@ const RUN_TONE: Record<AgentScheduleRunInfo["status"], BadgeVariant> = {
 };
 
 function timingSummary(s: AgentScheduleInfo): string {
-  if (s.kind === "once") return `${t("agents.schedules.kind.once")} · ${formatDateTime(s.runAt, s.timeZone)} (${s.timeZone})`;
+  if (s.kind === "once") return `${t("agents.schedules.kind.once")} ${formatDateTime(s.runAt, s.timeZone)} (${s.timeZone})`;
   const freq = s.frequency ?? "daily";
   if (freq === "interval") return `${t("agents.schedules.freq.interval", { count: s.intervalValue })} (${s.timeZone})`;
   if (freq === "daily") return `${t("agents.schedules.freq.daily")} ${s.time} (${s.timeZone})`;
@@ -331,12 +331,16 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-agent-schedules>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-4 pr-14 md:pr-16">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line px-4 py-3 pr-14 md:pr-16">
         <div className="flex min-w-0 items-center gap-2">
           <Clock size={16} className="shrink-0 text-dim" />
           <h2 className="min-w-0 truncate text-xl leading-tight font-semibold tracking-tight">{t("agents.schedules.title")}</h2>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <Button type="button" small className="order-none ml-auto sm:order-last" onClick={() => setMode("create")} data-schedule-new>
+          <Plus size={15} className="shrink-0" />
+          {t("agents.schedules.new")}
+        </Button>
+        <div className="order-last flex w-full min-w-0 overflow-x-auto sm:order-none sm:w-auto">
           <Segments
             label={t("agents.schedules.title")}
             value={filter}
@@ -348,10 +352,6 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
               { value: "closed", label: t("agents.group.closed") },
             ]}
           />
-          <Button type="button" small onClick={() => setMode("create")} data-schedule-new>
-            <Plus size={15} className="shrink-0" />
-            {t("agents.schedules.new")}
-          </Button>
         </div>
       </div>
 
@@ -390,93 +390,95 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
           </Crossfade>
         ) : (
           <Crossfade state="ready">
-            <ul className="divide-y divide-line overflow-hidden rounded-2xl border border-line bg-card">
+            <ul className="min-w-0 divide-y divide-line">
               {visible.map((s) => {
                 const terminal = s.status === "cancelled" || s.status === "completed";
                 const runsOpen = runsFor?.id === s.id;
                 return (
-                  <li key={s.id} className="flex flex-col gap-2 px-4 py-3 text-sm" data-schedule-row={s.id}>
+                  <li key={s.id} className="flex min-w-0 flex-col gap-1 py-3 text-sm" data-schedule-row={s.id}>
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="min-w-0 flex-1 truncate font-medium text-ink" title={s.title}>
+                      <span className="min-w-0 flex-1 truncate font-semibold text-ink" title={s.title}>
                         {s.title}
                       </span>
                       <Badge variant={STATUS_TONE[s.status]}>{t(`agents.schedules.status.${s.status}` as Parameters<typeof t>[0])}</Badge>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <IconButton
-                          label={t("agents.schedules.runs")}
-                          className="size-8 rounded-lg"
-                          onClick={() => setRunsFor(runsOpen ? null : s)}
-                          data-schedule-runs={s.id}
-                        >
-                          <History size={15} />
-                        </IconButton>
-                        {!terminal && (
-                          <IconButton
-                            label={t("agents.schedules.edit")}
-                            className="size-8 rounded-lg"
-                            onClick={() => setMode({ edit: s })}
-                            data-schedule-edit={s.id}
-                          >
-                            <Pencil size={15} />
-                          </IconButton>
-                        )}
-                        {s.status === "active" && (
-                          <IconButton
-                            label={t("agents.schedules.pause")}
-                            className="size-8 rounded-lg"
-                            disabled={act.isPending}
-                            onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "pause" })}
-                            data-schedule-pause={s.id}
-                          >
-                            <Pause size={15} />
-                          </IconButton>
-                        )}
-                        {(s.status === "paused" || s.status === "failed") && (
-                          <IconButton
-                            label={t("agents.schedules.resume")}
-                            className="size-8 rounded-lg"
-                            disabled={act.isPending}
-                            onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "resume" })}
-                            data-schedule-resume={s.id}
-                          >
-                            <Play size={15} />
-                          </IconButton>
-                        )}
-                        {!terminal && (
-                          <IconButton
-                            label={t("agents.schedules.cancel")}
-                            className="size-8 rounded-lg"
-                            disabled={act.isPending}
-                            onClick={async () => {
-                              if (!(await ask(t("agents.schedules.cancelConfirm", { title: s.title })))) return;
-                              act.mutate({ spaceId: s.spaceId, id: s.id, action: "cancel" });
-                            }}
-                            data-schedule-cancel={s.id}
-                          >
-                            <XCircle size={15} />
-                          </IconButton>
-                        )}
-                      </div>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-dim">
+                    <div className="grid min-w-0 grid-cols-1 gap-1 text-xs text-dim">
                       <span className="truncate" title={targetSummary(s)}>
                         {targetSummary(s)}
                       </span>
                       <span className="truncate tabular-nums" title={timingSummary(s)}>
                         {timingSummary(s)}
                       </span>
-                      <span className="shrink-0 tabular-nums">
-                        {t("agents.schedules.nextRun")}: {formatDateTime(s.nextRunAt, s.timeZone)}
-                      </span>
+                      {s.nextRunAt && (s.kind !== "once" || s.nextRunAt !== s.runAt) && (
+                        <span className="truncate tabular-nums">
+                          {t("agents.schedules.nextRun")} {formatDateTime(s.nextRunAt, s.timeZone)}
+                        </span>
+                      )}
                       {s.lastRunStatus && (
-                        <span className="shrink-0 tabular-nums">
+                        <span className="truncate tabular-nums">
                           {t("agents.schedules.lastRun")}: {t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])} (
                           {formatDateTime(s.lastRunAt, s.timeZone)})
                         </span>
                       )}
                     </div>
 
+                    <div className="flex h-8 shrink-0 items-center justify-end gap-2">
+                      <IconButton
+                        label={t("agents.schedules.runs")}
+                        className="size-8 rounded-lg"
+                        onClick={() => setRunsFor(runsOpen ? null : s)}
+                        data-schedule-runs={s.id}
+                      >
+                        <History size={15} />
+                      </IconButton>
+                      {!terminal && (
+                        <IconButton
+                          label={t("agents.schedules.edit")}
+                          className="size-8 rounded-lg"
+                          onClick={() => setMode({ edit: s })}
+                          data-schedule-edit={s.id}
+                        >
+                          <Pencil size={15} />
+                        </IconButton>
+                      )}
+                      {s.status === "active" && (
+                        <IconButton
+                          label={t("agents.schedules.pause")}
+                          className="size-8 rounded-lg"
+                          disabled={act.isPending}
+                          onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "pause" })}
+                          data-schedule-pause={s.id}
+                        >
+                          <Pause size={15} />
+                        </IconButton>
+                      )}
+                      {(s.status === "paused" || s.status === "failed") && (
+                        <IconButton
+                          label={t("agents.schedules.resume")}
+                          className="size-8 rounded-lg"
+                          disabled={act.isPending}
+                          onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "resume" })}
+                          data-schedule-resume={s.id}
+                        >
+                          <Play size={15} />
+                        </IconButton>
+                      )}
+                      {!terminal && (
+                        <IconButton
+                          label={t("agents.schedules.cancel")}
+                          className="size-8 rounded-lg"
+                          disabled={act.isPending}
+                          onClick={async () => {
+                            if (!(await ask(t("agents.schedules.cancelConfirm", { title: s.title })))) return;
+                            act.mutate({ spaceId: s.spaceId, id: s.id, action: "cancel" });
+                          }}
+                          data-schedule-cancel={s.id}
+                        >
+                          <XCircle size={15} />
+                        </IconButton>
+                      )}
+                    </div>
                     {s.lastError && (
                       <p
                         className={`line-clamp-2 text-xs [overflow-wrap:anywhere] ${
