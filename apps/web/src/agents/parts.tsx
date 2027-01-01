@@ -338,6 +338,22 @@ export function quotaWindowPeriod(minutes: number | null): string {
   return `${minutes}m`;
 }
 
+/**
+ * Model pool a plan window belongs to, so Gemini and Claude/GPT limits stay on separate rows.
+ * @param name Window name reported by the CLI.
+ * @returns Pool label, or an empty string when the window is not model-specific.
+ */
+export function quotaModelLayer(name: string | null | undefined): string {
+  const n = (name ?? "").trim();
+  if (!n) return "";
+  if (/gemini/i.test(n)) return "Gemini";
+  if (/claude/i.test(n) && /gpt/i.test(n)) return "Claude / GPT";
+  if (/grok/i.test(n)) return "Grok";
+  const family = n.match(/opus|sonnet|haiku|fable/i)?.[0].toLowerCase();
+  if (family) return family[0]!.toUpperCase() + family.slice(1);
+  return /claude|gpt/i.test(n) ? n : "";
+}
+
 export function quotaWindowScopeLabel(minutes: number | null): string {
   const k = quotaWindowKind(minutes);
   if (k === "short") return t("agents.quota.window.short");

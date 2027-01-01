@@ -30,7 +30,9 @@ import {
 import { standing } from "../src/agents/Board";
 import { nextProjectRailClick, nextRailOpen, RailSheet } from "../src/agents/pane";
 import { rollupProgress } from "../src/agents/CollaborationView";
-import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quotaText } from "../src/agents/parts";
+import { agentState, clock, kindName, loadOf, QuotaRing, quotaModelLayer, quotaRingWindows, quotaText } from "../src/agents/parts";
+import fs from "node:fs";
+import path from "node:path";
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
@@ -924,7 +926,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(readCliOrder({ getItem: () => JSON.stringify(["grok-build", "codex"]) }).slice(0, 2)).toEqual(["grok-build", "codex"]);
   });
 
-  it("drops an offline global agent that never had a CLI account", () => {
+  it("keeps an offline global agent that never had a CLI account", () => {
     const now = new Date("2026-12-31T12:00:00Z");
     const agent = {
       id: "ag-old",
@@ -941,12 +943,35 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
       budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
     } as unknown as AgentInfo;
     const grouped = groupAccountsByRunnerAndCli([], [{ id: "id-old", agent, members: [agent], spaces: ["s1"] } as unknown as AgentInSpaces], [], now);
-    expect(grouped.allRows).toEqual([]);
-    expect(grouped.unattached).toEqual([]);
+    expect(grouped.allRows.map((row) => row.name)).toEqual(["old-no-account"]);
+    expect(grouped.unattached.map((row) => row.name)).toEqual(["old-no-account"]);
     expect(grouped.removed).toEqual([]);
   });
 
-  it("drops a revoked agent that never had a CLI account, and hides conversation agents", () => {
+  it("keeps archived global CLIs findable even without an account record", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const agent = {
+      id: "ag-archived",
+      identityId: "id-archived",
+      spaceId: "s1",
+      ownerUserId: "u1",
+      name: "archived-cli",
+      kind: "claude-code" as const,
+      scope: "global" as const,
+      status: "offline" as const,
+      archived: true,
+      paused: true,
+      quota: null,
+      plan: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+    } as unknown as AgentInfo;
+    const grouped = groupAccountsByRunnerAndCli([], [{ id: "id-archived", agent, members: [agent], spaces: ["s1"] } as unknown as AgentInSpaces], [], now);
+    expect(grouped.allRows).toEqual([]);
+    expect(grouped.unattached).toEqual([]);
+    expect(grouped.removed.map((row) => row.name)).toEqual(["archived-cli"]);
+  });
+
+  it("keeps a revoked agent that never had a CLI account, and hides conversation agents", () => {
     const now = new Date("2026-12-31T12:00:00Z");
     const mkAgent = (id: string, name: string, extra: Partial<AgentInfo> = {}): AgentInSpaces => {
       const a = {
@@ -983,7 +1008,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     );
     expect(grouped.allRows.map((row) => row.name)).toEqual([]);
     expect(grouped.unattached).toEqual([]);
-    expect(grouped.removed).toEqual([]);
+    expect(grouped.removed.map((row) => row.name)).toEqual(["old-no-account"]);
   });
 
   it("keeps one row when two runner accounts share the same CLI fingerprint", () => {
@@ -1121,6 +1146,38 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
         now,
       ).blocked,
     ).toBe(false);
+  });
+
+  it("names the model pool of a plan window so an exhausted pool is identifiable", () => {
+    expect(quotaModelLayer("Gemini Models")).toBe("Gemini");
+    expect(quotaModelLayer("Claude and GPT models")).toBe("Claude / GPT");
+    expect(quotaModelLayer("opus")).toBe("Opus");
+    expect(quotaModelLayer("GPT-5.3-Codex-Spark")).toBe("GPT-5.3-Codex-Spark");
+    expect(quotaModelLayer("Pro+")).toBe("");
+    expect(quotaModelLayer("pay-as-you-go")).toBe("");
+    expect(quotaModelLayer("")).toBe("");
+  });
+
+  it("keeps CLI edit, terminal access, chat agents and disconnected accounts on one page, with MCP on one row", () => {
+    const quota = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/QuotaView.tsx"), "utf8");
+    const page = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
+    const runner = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/RunnerControlSection.tsx"), "utf8");
+    const connect = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/ConnectAgents.tsx"), "utf8");
+    expect(connect).toContain("data-mcp-access");
+    expect(quota).toContain("McpAccessRow");
+    expect(quota).toContain("data-terminal-access");
+    expect(quota).toContain("data-chat-agents");
+    expect(quota).toContain("data-chat-agents-empty");
+    expect(quota).toContain("data-archived-cli");
+    expect(quota).toContain("data-disconnected-accounts");
+    expect(quota).toContain("data-cli-edit-modal");
+    expect(page).not.toContain("agents.team.global");
+    expect(runner).toContain("data-runner-log-slot");
+    expect(runner).toContain("data-quota-model");
+    expect(runner).toContain("data-workdir-paths");
+    expect(runner).toContain("checkoutDirs");
+    expect(runner).toContain("visibleCli");
+    expect(quota).toContain("visibleCli");
   });
 
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {
