@@ -781,8 +781,18 @@ it("shows thinking then folded tool records one after another, with thoughts out
   expect(burstsForSteps(groupProcessBursts(tools), 2).map((list) => list.map((burst) => burst.map((use) => use.id)))).toEqual([[["said-1", "a", "b"]], [["said-2", "c"]]]);
   const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
   expect(live).toContain("再核对测试");
-  expect(live).not.toContain("先看仓库");
+  expect(live).toContain("先看仓库");
   expect(live).toContain('data-chat-process-item="run_command"');
+  expect(live).not.toContain("data-chat-doing");
+  expect(live).not.toContain("data-chat-progress");
+  const collapsed = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: false }));
+  expect(collapsed).toContain("data-chat-doing");
+  expect(collapsed).not.toContain("再核对测试");
+  expect(collapsed).not.toContain("先看仓库");
+  const commentary = renderToStaticMarkup(createElement(ChatProcessLog, { tools: tools.slice(0, -1), active: true, defaultOpen: false }));
+  expect(commentary).toContain("data-chat-progress");
+  expect(commentary).toContain("再核对测试");
+  expect(commentary).not.toContain("data-chat-doing");
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
   expect(html).toContain("data-chat-thinking-outside");
   expect(html).toContain("data-chat-tool-group");
@@ -814,7 +824,7 @@ it("keeps the step checklist free of an expand arrow", () => {
   ];
   const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
   expect(live).toContain("再核对测试");
-  expect(live).not.toContain("先看仓库");
+  expect(live).toContain("先看仓库");
   expect(live).toContain("data-step-list");
   expect(live).not.toContain("data-step-interactions-toggle");
   expect(live).not.toContain("data-step-interactions=");
@@ -856,9 +866,12 @@ it("folds the whole process once the reply is out", () => {
   expect(done).not.toContain("data-chat-process-list");
   expect(done).not.toContain("先看仓库");
   expect(done).not.toContain('data-chat-process-item="Read"');
+  expect(done).toContain("data-chat-doing");
+  expect(done).toContain("ToolLog.tsx");
   expect(done).toContain("data-chat-summary-counts");
   const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
   expect(opened).toContain("data-chat-process-list");
+  expect(opened).not.toContain("data-chat-doing");
   expect(opened).toContain("先看仓库");
   expect(opened).toContain('data-chat-process-item="Read"');
 });
@@ -1037,6 +1050,7 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(unsupported).not.toContain('type="range"');
     expect(unsupported).not.toContain("data-context-compact-button");
     expect(unsupported).toMatch(/100[,.]?000/);
+    expect(render(ChatContextRing, false, null, 200000)).toContain("<circle");
   });
 
   it("recalculates auto-compact when switching modes", () => {

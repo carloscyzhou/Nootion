@@ -791,7 +791,8 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html).toContain(t("agents.tools.title") + " 3");
   expect(html).toContain("data-task-thinking-outside");
   expect(html).toContain("Verifying tests");
-  expect(html).not.toContain("Inspecting layout details");
+  expect(html).toContain("Inspecting layout details");
+  expect(html).not.toContain("data-latest-interactions");
   expect(html).toContain('data-tool-row="run_command"');
   expect(html).toContain("h-7");
   expect(html).not.toContain('data-tool-row="Plan"');
@@ -805,6 +806,7 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   );
   expect(folded).not.toContain("data-tool-log-container");
   expect(folded).not.toContain("Inspecting layout details");
+  expect(folded).toContain('data-tool-row="run_command"');
   expect(folded).not.toContain("data-tool-group");
   const opened = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: doneTask, defaultOpen: true }) })),
@@ -820,10 +822,11 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
     activity: { at, toolCalls: 3, filesChanged: 1, tools },
   });
   const steppedHtml = renderToStaticMarkup(
-    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1 }) })),
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1, defaultOpen: false }) })),
   );
   expect(steppedHtml).toContain("data-latest-interactions");
-  expect(steppedHtml).toContain("Verifying tests");
+  expect(steppedHtml).toContain('data-tool-row="run_command"');
+  expect(steppedHtml).not.toContain("Verifying tests");
   expect(steppedHtml).not.toContain("Inspecting layout details");
   expect(steppedHtml).toContain("data-step-list");
   expect(steppedHtml).not.toContain("data-step-interactions-toggle");

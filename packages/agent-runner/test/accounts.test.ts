@@ -607,7 +607,10 @@ describe("API key login", () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
     vi.stubGlobal("fetch", fetchMock);
     const run = vi.fn(async (_bin: string, args: string[]) => {
-      if (args[0] === "auth") return { ok: true, status: 0, error: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) };
+      if (args[0] === "auth") return {
+        ok: true, status: 0, error: "CLI warning",
+        output: JSON.stringify({ loggedIn: true, authMethod: "api_key", configDirectory: "a".repeat(500) }, null, 2),
+      };
       return { ok: false, status: 1, error: "Not logged in" };
     });
     await expect(loginAccountWithApiKey("claude-code", home, { HOME: home, NOOTION_CLI_CONFIG_DIR: home }, "sk-ant-test", run, "/bin/claude")).resolves.toMatchObject({
