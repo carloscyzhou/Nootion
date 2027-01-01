@@ -499,6 +499,8 @@ export interface AgentChatMessagesResponse {
   latestSeq: number | null;
   nextBeforeSeq: number | null;
   nextAfterSeq: number | null;
+  /** Partial-reference mode used for this read, when asked. */
+  ref?: ChatMentionMode;
 }
 
 export const agentChatQueryInput = z.object({
@@ -518,6 +520,19 @@ export const agentChatMessagesQueryInput = z.object({
     .union([z.boolean(), z.enum(["0", "1", "true", "false"])])
     .optional()
     .transform((v) => (v === undefined ? true : v === true || v === "1" || v === "true")),
+  /** Partial history: summary only, recent turns, or picked message ids. */
+  ref: z.enum(CHAT_MENTION_MODES).optional(),
+  turns: z.coerce.number().int().min(1).max(CHAT_MENTION_MAX_TURNS).optional(),
+  messageIds: z
+    .string()
+    .trim()
+    .max(800)
+    .optional()
+    .transform((v) => {
+      if (!v) return undefined;
+      const ids = [...new Set(v.split(",").map((s) => s.trim()).filter((s) => /^[\w-]+$/.test(s)))].slice(0, CHAT_MENTION_MAX_MESSAGES);
+      return ids.length ? ids : undefined;
+    }),
 });
 export type AgentChatMessagesQueryInput = z.infer<typeof agentChatMessagesQueryInput>;
 

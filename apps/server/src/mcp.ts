@@ -81,9 +81,10 @@ import { githubBlock } from "./github-address.js";
 const VERSION = "1.12.0";
 
 const COMPACT_RUNNER_INSTRUCTIONS = `Nootion MCP (task-scoped toolset). You are an authenticated agent executing a task.
-- Use \`context_pack\` with \`known_hashes\` to skip unchanged sections; use \`message_thread\` with \`since\` cursor and \`exclude_noise: true\` for incremental updates; use \`chat_list\` / \`chat_read\` for project conversation history and \`project_memory\` for project memory & the "Current progress & TODO" card.
+- Use \`context_pack\` with \`known_hashes\` to skip unchanged sections; use \`message_thread\` with \`since\` cursor and \`exclude_noise: true\` for incremental updates; use \`chat_list\` / \`chat_read\` for project conversation history (\`ref\`: summary, recent, or picked messages) and \`project_memory\` for project memory & the "Current progress & TODO" card.
 - Batch independent read-only calls in one round-trip via \`mcp_batch\`.
 - Only the tools this task seems to need are listed: \`tool_call\` reaches all others.
+- Existing work stays on its card: paused → \`task_resume\`; done and the original requirements failed → \`task_rework\`; new follow-up → \`task_continue\`; still open → \`task_steer\`. Do not create a second card for the same work.
 - ${EFFICIENCY_RULES}
 - ${DESIGN_RULES}
 ${AGENT_SECURITY_BOUNDARY}`;
@@ -171,11 +172,12 @@ Working with other agents. When the person asks this conversation to connect to 
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, connector_add connects a new MCP server, connector_update changes or disables one, connector_check refreshes its tools, and connector_delete removes one when your person asks.
 - Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Giving out work. ${DISPATCH_RULES}
-- Project conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`) to inspect project conversation history (others' project chats are read-only & sanitized). Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
+- Existing tasks come first. Look them up with task_list or task_get before task_create. Paused: task_resume. Done, and the original requirements were not met: task_rework (same card, new round). New work that builds on a finished card: task_continue. Still open and the requirements changed: task_steer. In review: task_review, not a new card.
+- Project conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`, or a partial reference with \`ref\`: \`summary\`, \`recent\` + \`turns\`, or \`messages\` + \`message_ids\`) to inspect project conversation history (others' project chats are read-only & sanitized). Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
 - ${MEMORY_RULES}
 - ${DESIGN_RULES}
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
-- Reporting your own work from chat: whenever you are registered as a conversation agent and your person gives you a concrete task directly in this conversation, immediately register it on the Nootion board by calling task_create with start_now: true (or assign it to your own agent_id and call task_claim), update progress with task_update_progress as you work, and call task_submit when finished so your person can see live progress and results on the Nootion board.
+- Reporting your own work from chat: whenever you are registered as a conversation agent and your person gives you a concrete task directly in this conversation, first check task_list for an existing card of the same work. Resume, rework, continue, or steer that card. Only when none fits, register it on the Nootion board by calling task_create with start_now: true (or assign it to your own agent_id and call task_claim), update progress with task_update_progress as you work, and call task_submit when finished so your person can see live progress and results on the Nootion board.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
 - as_agent "me" acts as the person: only when they asked for something to be done in their own name. With an agent's own token you are that global agent, without as_agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
 Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
@@ -1520,7 +1522,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_get",
     {
       title: "Read a task card",
-      description: "One task card, whole: description, acceptance criteria, steps, progress, usage by agent and model, handoff, result. To start working on a task, context_pack brings more.",
+      description:
+        "One task card, whole: description, acceptance criteria, steps, progress, usage by agent and model, rounds, revisions, participants (initiator, dispatcher, assignees, reviewer), relations, handoff, result. Other people's cards are read-only: CLI session, worktree, and private usage are stripped. To start working on a task, context_pack brings more.",
       inputSchema: { task_id: id("task"), space_id: spaceParam },
       annotations: read,
     },
@@ -1531,7 +1534,8 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "runner_account_list",
     {
       title: "List runner accounts",
-      description: "Lists the CLI runner accounts configured for your person across machines (account status, active flag, quota/probe info).",
+      description:
+        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Never includes keys, tokens, passwords, or local paths. Login, API-key and gateway login, workdir, runner update receipts, pause, delete, and quota floors stay with the person in Accounts & Quota.",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -1695,23 +1699,29 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Read a conversation's messages",
       description:
-        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
+        "Reads a project conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Messages include files and page links; a linked task's result files are on task_get. Chat metadata includes auto-compact mode and thresholds to read; changing them stays with the person. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
       inputSchema: {
         chat_id: id("conversation"),
         limit: z.number().int().min(1).max(100).optional().describe("Maximum messages per page (default 30)."),
         before_seq: z.number().int().min(1).optional().describe("Return messages strictly older than this seq (pass nextBeforeSeq to page backwards)."),
         after_seq: z.number().int().min(0).optional().describe("Return messages strictly newer than this seq (pass nextAfterSeq to page forwards)."),
         exclude_noise: z.boolean().optional().describe("Default true: omit repetitive status_update notices."),
+        ref: z.enum(["summary", "recent", "messages"]).optional().describe("Partial history: summary only, recent turns, or picked messages."),
+        turns: z.number().int().min(1).max(10).optional().describe("With ref recent: how many latest messages to return (default 3, max 10)."),
+        message_ids: z.array(z.string().min(1).max(64)).max(12).optional().describe("With ref messages: ids of the messages to return, from this conversation only."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ chat_id, limit, before_seq, after_seq, exclude_noise, space_id }) => {
+    async ({ chat_id, limit, before_seq, after_seq, exclude_noise, ref, turns, message_ids, space_id }) => {
       const params = new URLSearchParams();
       if (limit !== undefined) params.set("limit", String(limit));
       if (before_seq !== undefined) params.set("beforeSeq", String(before_seq));
       if (after_seq !== undefined) params.set("afterSeq", String(after_seq));
       if (exclude_noise !== undefined) params.set("excludeNoise", exclude_noise ? "1" : "0");
+      if (ref) params.set("ref", ref);
+      if (turns !== undefined) params.set("turns", String(turns));
+      if (message_ids?.length) params.set("messageIds", message_ids.join(","));
       const qs = params.toString();
       const fetchIn = (sid: string) => call("GET", `/spaces/${encodeURIComponent(sid)}/agents/chats/${encodeURIComponent(chat_id)}/messages${qs ? `?${qs}` : ""}`);
       if (space_id) return lean(await fetchIn(space_id));
@@ -2723,7 +2733,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, pageIds: res.project.pageIds },
         rules: res.rules,
         team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, duty: a.duty, status: a.status })),
-        next: "Pass as_agent in every tool that takes it: what you change is kept under your name. First read the shared memory: memory_list with scope user, then with the project_id or space_id you work in; write back with memory_write as you learn. Whenever your person gives you a task directly in this conversation, call task_create with start_now: true so it appears as in-progress on the Nootion board, call task_update_progress as you work, and task_submit when done (or delegate subtasks to the team with task_create). Otherwise, or once done, call agent_wait to listen for new work.",
+        next: "Pass as_agent in every tool that takes it: what you change is kept under your name. First read the shared memory: memory_list with scope user, then with the project_id or space_id you work in; write back with memory_write as you learn. Whenever your person gives you a task directly in this conversation, look up an existing card first (task_list): resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Only when none fits, call task_create with start_now: true so it appears as in-progress on the Nootion board, call task_update_progress as you work, and task_submit when done (or delegate subtasks to the team with task_create). Otherwise, or once done, call agent_wait to listen for new work.",
       });
     },
   );
@@ -2779,7 +2789,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
               reviews: reviews.map(card),
               toDecide: toDecide.map(card),
               messages: messages.map((m) => ({ id: m.id, from: m.senderName, fromType: m.fromType, kind: m.kind, taskId: m.taskId, ...(m.answerTo ? { question: m.answerTo } : {}), body: m.body, createdAt: m.createdAt })),
-        next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): immediately call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
+        next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): look up an existing card first (task_list). Resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Only when none fits, call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
       });
     },
   );
@@ -2961,7 +2971,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Create agent task",
       description:
-        "Creates a new task card in 'todo' status and gives it to the agents you name. While a global agent does a task, it can only split it (parent_task_id): for other work it has task_propose. Requires clear Markdown acceptance_criteria.",
+        "Creates a new task card in 'todo' status and gives it to the agents you name. First look up an existing card: paused → task_resume, done with unmet original requirements → task_rework, new follow-up on a finished card → task_continue, still open → task_steer. Do not open a second card for the same work. While a global agent does a task, it can only split it (parent_task_id): for other work it has task_propose. Requires clear Markdown acceptance_criteria.",
       inputSchema: {
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Markdown background and context."),
@@ -3198,7 +3208,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_review",
     {
       title: "Review submitted task",
-      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. What an agent did itself it reviews only when it also gave the task.",
+      description: "For the reviewer named on the task, the agent that gave it, or a conversation. Approves ('approve' -> 'done') or rejects ('request_changes' -> 'in_progress' with feedback sent to author, or 'failed' if max_attempts reached) an 'in_review' task. What an agent did itself it reviews only when it also gave the task. A handoff moves the work, not the review: the previous or new assignee cannot approve it.",
       inputSchema: {
         task_id: id("task"),
         verdict: z.enum(["approve", "request_changes"]),
@@ -3282,7 +3292,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_handoff",
     {
       title: "Hand off task to another agent",
-      description: "Initiates a structured handoff of a task to another agent (handoff_note is mandatory: what is done, where it is stuck, suggested next steps, branch/files). Completes once the recipient confirms via task_claim.",
+      description: "Initiates a structured handoff of a task to another agent (handoff_note is mandatory: what is done, where it is stuck, suggested next steps, branch/files). Completes once the recipient confirms via task_claim. Review stays with whoever gave the task or the named reviewer.",
       inputSchema: {
         task_id: id("task"),
         to_agent_id: id("recipient agent"),
@@ -3312,7 +3322,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_pause",
     {
       title: "Pause task",
-      description: "Pauses an active/queued/blocked/review task in place, preserving its progress and handoff snapshot until resumed with task_resume.",
+      description: "Pauses an active/queued/blocked/review task in place, preserving its progress and handoff snapshot. Resume the same card with task_resume; do not create a replacement task.",
       inputSchema: {
         task_id: id("task"),
         space_id: spaceParam,
@@ -3329,7 +3339,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_resume",
     {
       title: "Resume paused task",
-      description: "Resumes a 'paused' task back to its prior active/queued state so execution can continue with its preserved progress.",
+      description: "Resumes a paused task back to its prior active/queued state so execution continues with its preserved progress, branch, and session. Use this instead of task_create for a paused card.",
       inputSchema: {
         task_id: id("task"),
         space_id: spaceParam,
@@ -3347,7 +3357,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Steer in-progress task",
       description:
-        "Updates or appends requirements/acceptance criteria of an active task and records a revision history entry. Owner or authorized agent only.",
+        "Updates or appends requirements or acceptance criteria of an open task and records a revision. Use this while the task is not done. A done task with unmet original requirements takes task_rework; new follow-up work takes task_continue. Owner or authorized agent only.",
       inputSchema: {
         task_id: id("task"),
         title: z.string().min(1).max(300).optional(),
@@ -3384,7 +3394,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Rework completed task",
       description:
-        "Reopens a completed task for original-requirement defects, starting a new execution round while preserving all prior rounds' tests and commits.",
+        "Reopens a done task when its original requirements were not met. Same card, new round; prior tests and commits stay. Use this instead of task_create. New follow-up work is task_continue. An in_review task is sent back with task_review, not rework.",
       inputSchema: {
         task_id: id("task"),
         reason: z.string().min(1).max(AGENT_MAX_BODY_CHARS),
@@ -3413,7 +3423,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Continue or reference task",
       description:
-        "Creates a new independent task continuing or referencing an existing task. Cross-user calls never inherit private CLI sessions or context.",
+        "Creates a new independent task that continues or references a finished task. Use this for new follow-up work, not for unmet original requirements (those: task_rework) and not for a paused card (those: task_resume). Cross-user calls never inherit private CLI sessions, accounts, or worktrees.",
       inputSchema: {
         source_task_id: id("task"),
         title: z.string().min(1).max(300),
@@ -3422,7 +3432,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         continuation_mode: z.enum(TASK_CONTINUATION_MODES).default("auto"),
         relation_type: z.enum(["continuation", "reference"]).default("continuation"),
         assignee_agent_id: z.string().nullable().optional(),
+        assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the new task is given to: any of them may claim it."),
+        reviewer_agent_id: z.string().nullable().optional().describe("Only when someone else than you should review it."),
+        skip_review: z.boolean().optional().describe("True only when nothing can go wrong with it. Never for code to be merged, permissions, data or migrations."),
         priority: z.enum(AGENT_TASK_PRIORITIES).default("medium"),
+        model: taskModelParam,
+        effort: taskEffortParam,
         idempotency_key: idempotencyParam,
         space_id: spaceParam,
       },
@@ -3438,7 +3453,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           continuationMode: args.continuation_mode,
           relationType: args.relation_type,
           ...(args.assignee_agent_id !== undefined ? { assigneeAgentId: args.assignee_agent_id } : {}),
+          ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
+          ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
+          ...(args.skip_review !== undefined ? { skipReview: args.skip_review } : {}),
           priority: args.priority,
+          ...(args.model !== undefined ? { model: args.model } : {}),
+          ...(args.effort !== undefined ? { effort: args.effort } : {}),
           ...(args.idempotency_key !== undefined ? { idempotencyKey: args.idempotency_key } : {}),
         }),
       );
@@ -3449,18 +3469,24 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_relations",
     {
       title: "List or add task relations",
-      description: "Lists upstream/downstream relations (parent_child, continuation, dependency, reference) of a task, or adds a new cycle-checked relation.",
+      description: "Lists upstream/downstream relations (parent_child, continuation, dependency, reference) of a task, adds a cycle-checked relation, or removes one by remove_relation_id.",
       inputSchema: {
         task_id: id("task"),
         add_to_task_id: z.string().min(1).max(64).optional(),
         relation_type: z.enum(TASK_RELATION_TYPES).optional(),
         note: z.string().max(500).nullable().optional(),
+        remove_relation_id: z.string().min(1).max(64).optional().describe("Relation id to remove. Left out: list, or add when add_to_task_id and relation_type are set."),
         space_id: spaceParam,
       },
       annotations: write,
     },
     async (args) => {
       const sid = await resolveAgentSpace(args.space_id, args.task_id);
+      if (args.remove_relation_id) {
+        return json(
+          await call("DELETE", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/relations/${encodeURIComponent(args.remove_relation_id)}`),
+        );
+      }
       if (args.add_to_task_id && args.relation_type) {
         return json(
           await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.task_id)}/relations`, {

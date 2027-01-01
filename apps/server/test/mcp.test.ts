@@ -400,6 +400,10 @@ describe("OAuth", () => {
     for (const expected of [
       "task_pause",
       "task_resume",
+      "task_steer",
+      "task_rework",
+      "task_continue",
+      "task_relations",
       "task_tools",
       "task_files",
       "task_file",
@@ -460,6 +464,7 @@ describe("OAuth", () => {
 
     const accountsRes = (await call(client, "runner_account_list", { space_id: personal })).json();
     expect(Array.isArray(accountsRes.accounts)).toBe(true);
+    expect(JSON.stringify(accountsRes)).not.toMatch(/ntr_|nta_|nt_|api[_-]?key|password|secret/i);
 
     // One card whole, what a proposal may say, and usage told apart.
     const proposed = (
@@ -470,6 +475,216 @@ describe("OAuth", () => {
     const used = { tokens_delta: 30, input_tokens_delta: 20, output_tokens_delta: 10, usage_model: "m-1" };
     expect((await call(client, "task_update_progress", { as_agent, task_id: mine.id, progress_note: "Half", ...used })).error).toBe(false);
     expect(JSON.stringify((await call(client, "task_get", { task_id: mine.id })).json().task)).toMatch(/"model":"m-1"/);
+  });
+
+  it("reworks, continues and resumes existing tasks instead of opening duplicates, and keeps review and session permissions", async () => {
+    const client = await connect(await token([personal], false));
+    const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Director", space_id: personal })).json();
+    const created = (
+      await call(client, "task_create", {
+        as_agent,
+        title: "Ship export",
+        acceptance_criteria: "- CSV works",
+        skip_review: true,
+        start_now: true,
+        space_id: personal,
+      })
+    ).json().task;
+    const open = (
+      await call(client, "task_create", {
+        as_agent,
+        title: "Still open",
+        acceptance_criteria: "- later",
+        skip_review: true,
+        start_now: true,
+        space_id: personal,
+      })
+    ).json().task;
+    const reworkOnOpen = await call(client, "task_rework", { as_agent, task_id: open.id, reason: "too soon", space_id: personal });
+    expect(reworkOnOpen.error).toBe(true);
+
+    expect((await call(client, "task_submit", { as_agent, task_id: created.id, result_summary: "CSV done", test_result: "1 passed", space_id: personal })).error).toBe(false);
+    expect((await call(client, "task_get", { task_id: created.id })).json().task.status).toBe("done");
+
+    const reworked = await call(client, "task_rework", { as_agent, task_id: created.id, reason: "CSV missing BOM", space_id: personal });
+    expect(reworked.error).toBe(false);
+    expect(reworked.json().task).toMatchObject({ status: "todo", reworkCount: 1, currentRound: 2 });
+
+    const again = (
+      await call(client, "task_create", {
+        as_agent,
+        title: "Ship export again",
+        acceptance_criteria: "- CSV works",
+        skip_review: true,
+        start_now: true,
+        space_id: personal,
+      })
+    ).json().task;
+    await call(client, "task_submit", { as_agent, task_id: again.id, result_summary: "done", space_id: personal });
+    const continued = (
+      await call(client, "task_continue", {
+        as_agent,
+        source_task_id: again.id,
+        title: "Add XLSX",
+        acceptance_criteria: "- XLSX works",
+        relation_type: "continuation",
+        space_id: personal,
+      })
+    ).json().task;
+    expect(continued.id).not.toBe(again.id);
+    const rels = (await call(client, "task_relations", { task_id: continued.id, space_id: personal })).json().relations;
+    expect(rels.some((r: { relationType: string }) => r.relationType === "continuation")).toBe(true);
+    const card = (await call(client, "task_get", { task_id: continued.id })).json();
+    expect(card.task.relations.some((r: { relationType: string }) => r.relationType === "continuation")).toBe(true);
+
+    const paused = (await call(client, "task_pause", { as_agent, task_id: continued.id, space_id: personal })).json().task;
+    expect(paused.status).toBe("paused");
+    expect((await call(client, "task_resume", { as_agent, task_id: continued.id, space_id: personal })).json().task.status).toBe("todo");
+
+    const worker = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "Worker", kind: "claude-code" })).json() as { token: string; agent: { id: string } };
+    const workerMcp = await connect(worker.token);
+    const stolen = await call(workerMcp, "task_rework", { task_id: again.id, reason: "not yours", space_id: personal });
+    expect(stolen.error).toBe(true);
+    expect(stolen.text).toMatch(/not_yours|Only the agent that gave/);
+
+    const teamClient = await connect(await token([team], false));
+    const { agent_id: teamAgent } = (await call(teamClient, "agent_register", { name: "TeamDir", space_id: team })).json();
+    const teamDone = (
+      await call(teamClient, "task_create", {
+        as_agent: teamAgent,
+        title: "Team export",
+        acceptance_criteria: "- CSV works",
+        skip_review: true,
+        start_now: true,
+        space_id: team,
+      })
+    ).json().task;
+    expect((await call(teamClient, "task_submit", { as_agent: teamAgent, task_id: teamDone.id, result_summary: "team done", space_id: team })).error).toBe(false);
+
+    const other = await inviteUser(app, boris, { email: "other@example.com", name: "Other", password: "password1234" });
+    const otherId = (await other.get("/api/auth/me")).json().user.id as string;
+    await boris.put(`/api/workspaces/${team}/members`, { userId: otherId, role: "editor" });
+    const otherToken = (await other.post("/api/tokens", { name: "Other", workspaceIds: [team], readOnly: false, expiresInDays: null })).json().token as string;
+    const otherMcp = await connect(otherToken);
+    const { agent_id: otherAgent } = (await call(otherMcp, "agent_register", { name: "OtherDir", space_id: team })).json();
+    const foreign = await call(otherMcp, "task_rework", { as_agent: otherAgent, task_id: teamDone.id, reason: "cross", space_id: team });
+    expect(foreign.error).toBe(true);
+    const foreignContinue = (
+      await call(otherMcp, "task_continue", {
+        as_agent: otherAgent,
+        source_task_id: teamDone.id,
+        title: "Other follow-up",
+        acceptance_criteria: "- noted",
+        continuation_mode: "reuse_session",
+        space_id: team,
+      })
+    ).json().task;
+    expect(foreignContinue.cliSessionId ?? null).toBeNull();
+    expect(foreignContinue.worktree ?? null).toBeNull();
+    const seen = (await call(otherMcp, "task_get", { task_id: teamDone.id, space_id: team })).json().task;
+    expect(seen.cliSessionId ?? null).toBeNull();
+    expect(seen.worktree ?? null).toBeNull();
+    expect(JSON.stringify(seen)).not.toMatch(/ntr_|nta_|api[_-]?key|password/i);
+  });
+
+  it("keeps review with the giver after handoff, rejects unauthorized review, and removes relations only for the director", async () => {
+    const client = await connect(await token([personal], false));
+    const { agent_id: director } = (await call(client, "agent_register", { name: "Director", space_id: personal })).json();
+    const workerA = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "WorkerA", kind: "claude-code" })).json() as {
+      token: string;
+      agent: { id: string };
+    };
+    const workerB = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "WorkerB", kind: "codex" })).json() as {
+      token: string;
+      agent: { id: string };
+    };
+    const outsider = (await boris.post(`/api/spaces/${personal}/agents/tokens`, { name: "Outsider", kind: "antigravity" })).json() as {
+      token: string;
+      agent: { id: string };
+    };
+    const mcpA = await connect(workerA.token);
+    const mcpB = await connect(workerB.token);
+    const mcpOut = await connect(outsider.token);
+
+    const task = (
+      await call(client, "task_create", {
+        as_agent: director,
+        title: "Handoff then review",
+        acceptance_criteria: "- done",
+        assignee_agent_id: workerA.agent.id,
+        space_id: personal,
+      })
+    ).json().task;
+    expect((await call(mcpA, "task_claim", { task_id: task.id, space_id: personal })).error).toBe(false);
+    const handed = (await call(mcpA, "task_handoff", {
+      task_id: task.id,
+      to_agent_id: workerB.agent.id,
+      handoff_note: "Parser done; B should finish the export.",
+      space_id: personal,
+    })).json().task;
+    expect(handed.pendingHandoffToAgentId).toBe(workerB.agent.id);
+    expect((await call(mcpOut, "task_handoff", {
+      task_id: task.id,
+      to_agent_id: outsider.agent.id,
+      handoff_note: "steal",
+      space_id: personal,
+    })).error).toBe(true);
+    expect((await call(mcpB, "task_claim", { task_id: task.id, space_id: personal })).json().task.assigneeAgentId).toBe(workerB.agent.id);
+    expect((await call(mcpB, "task_submit", { task_id: task.id, result_summary: "export done", space_id: personal })).error).toBe(false);
+
+    const after = (await call(client, "task_get", { task_id: task.id, space_id: personal })).json().task;
+    expect(after.status).toBe("in_review");
+    expect(after.createdById).toBe(director);
+
+    const stolenA = await call(mcpA, "task_review", { task_id: task.id, verdict: "approve", comment: "mine now", space_id: personal });
+    expect(stolenA.error).toBe(true);
+    expect(stolenA.text).toMatch(/self_review_forbidden|reviewer_required|not_yours/);
+    const stolenB = await call(mcpB, "task_review", { task_id: task.id, verdict: "approve", comment: "I did it", space_id: personal });
+    expect(stolenB.error).toBe(true);
+    expect(stolenB.text).toMatch(/self_review_forbidden|reviewer_required/);
+    const stolenOut = await call(mcpOut, "task_review", { task_id: task.id, verdict: "approve", comment: "ok", space_id: personal });
+    expect(stolenOut.error).toBe(true);
+    expect(stolenOut.text).toMatch(/self_review_forbidden|reviewer_required|not_yours/);
+
+    const approved = await call(client, "task_review", {
+      as_agent: director,
+      task_id: task.id,
+      verdict: "approve",
+      comment: "handoff kept review with the giver",
+      space_id: personal,
+    });
+    expect(approved.error).toBe(false);
+    expect(approved.json().task.status).toBe("done");
+
+    const left = (
+      await call(client, "task_create", { as_agent: director, title: "Left", acceptance_criteria: "- a", space_id: personal })
+    ).json().task;
+    const right = (
+      await call(client, "task_create", { as_agent: director, title: "Right", acceptance_criteria: "- b", space_id: personal })
+    ).json().task;
+    const added = (
+      await call(client, "task_relations", {
+        as_agent: director,
+        task_id: left.id,
+        add_to_task_id: right.id,
+        relation_type: "reference",
+        space_id: personal,
+      })
+    ).json().relation;
+    expect(added.id).toBeTruthy();
+    const denied = await call(mcpA, "task_relations", { task_id: left.id, remove_relation_id: added.id, space_id: personal });
+    expect(denied.error).toBe(true);
+    expect(denied.text).toMatch(/not_yours|Only the agent that gave/);
+    expect((await call(client, "task_relations", { task_id: left.id, space_id: personal })).json().relations.some((r: { id: string }) => r.id === added.id)).toBe(true);
+    const removed = await call(client, "task_relations", {
+      as_agent: director,
+      task_id: left.id,
+      remove_relation_id: added.id,
+      space_id: personal,
+    });
+    expect(removed.error).toBe(false);
+    expect(removed.json()).toMatchObject({ ok: true });
+    expect((await call(client, "task_relations", { task_id: left.id, space_id: personal })).json().relations.some((r: { id: string }) => r.id === added.id)).toBe(false);
   });
 });
 
