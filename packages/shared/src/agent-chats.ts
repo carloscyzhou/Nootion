@@ -320,19 +320,64 @@ export const CHAT_COMPACT = "/compact";
 /** Prefix for system messages that automatically wake up the originating chat agent when a dispatched task blocks or completes. */
 export const CHAT_WAKEUP_PREFIX = "wake-";
 
+type ChatTurnFields = Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" | "replyToId"> & {
+  interrupt?: boolean;
+  interruptAfterSeq?: number | null;
+};
+
 /**
- * The messages of a person (or automatic task wakeups) that still get an answer, oldest first: an answer settles its
- * question and all before it. That a message was received, or a static receipt, is no answer.
+ * The messages of a person (or automatic task wakeups) that still get an answer, oldest first.
+ * An answer settles its question and all before it, except queued messages that an interrupt jumped over.
+ * That a message was received, or a static receipt, is no answer.
+ *
+ * @param messages Thread messages, any order.
+ * @returns Unanswered human messages and task wakeups, oldest first.
  */
-export function unanswered<T extends Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" | "replyToId">>(messages: T[]): T[] {
+export function unanswered<T extends ChatTurnFields>(messages: T[]): T[] {
   const seqOf = new Map(messages.map((m) => [m.id, m.seq]));
-  const settled = Math.max(
-    0,
-    ...messages
-      .filter((m) => m.fromType === "agent" && m.kind !== "status_update" && !m.id.startsWith("rcpt-") && !m.id.startsWith(CHAT_WAKEUP_PREFIX))
-      .map((m) => (m.replyToId ? (seqOf.get(m.replyToId) ?? 0) : m.seq)),
-  );
-  return messages.filter((m) => (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) && m.seq > settled).sort((a, b) => a.seq - b.seq);
+  const byId = new Map(messages.map((m) => [m.id, m]));
+  const replies = messages
+    .filter((m) => m.fromType === "agent" && m.kind !== "status_update" && !m.id.startsWith("rcpt-") && !m.id.startsWith(CHAT_WAKEUP_PREFIX))
+    .sort((a, b) => a.seq - b.seq);
+  let settled = 0;
+  const held = new Set<number>();
+  for (const reply of replies) {
+    const targetSeq = reply.replyToId ? (seqOf.get(reply.replyToId) ?? 0) : reply.seq;
+    const target = reply.replyToId ? byId.get(reply.replyToId) : undefined;
+    if (target?.interrupt && target.interruptAfterSeq != null) {
+      for (const m of messages) {
+        if ((m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) && m.seq > target.interruptAfterSeq && m.seq < targetSeq) held.add(m.seq);
+      }
+    } else {
+      for (const seq of [...held]) if (seq <= targetSeq) held.delete(seq);
+    }
+    settled = Math.max(settled, targetSeq);
+  }
+  return messages
+    .filter((m) => (m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)) && (m.seq > settled || held.has(m.seq)))
+    .sort((a, b) => a.seq - b.seq);
+}
+
+/**
+ * The message being answered, and those that wait their turn.
+ * An interrupt is answered now; messages queued behind the jumped turn stay in the queue.
+ *
+ * @param messages Thread messages.
+ * @param liveReplyToId Live activity reply target, if any.
+ * @returns Current message and the queue behind it.
+ */
+export function chatTurnOf<T extends ChatTurnFields>(messages: T[], liveReplyToId?: string): { now: T | undefined; queued: T[] } {
+  const open = unanswered(messages);
+  const jump = [...open].reverse().find((m) => m.interrupt && m.interruptAfterSeq != null);
+  if (jump) {
+    const live = liveReplyToId ? open.find((m) => m.id === liveReplyToId) : undefined;
+    const now = live?.id === jump.id ? live : jump;
+    return { now, queued: open.filter((m) => m.id !== now.id && m.seq > jump.interruptAfterSeq!) };
+  }
+  const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
+  const liveAt = liveReplyToId ? open.findIndex((m) => m.id === liveReplyToId) : -1;
+  const active = liveAt >= from ? liveAt : from;
+  return { now: open[active], queued: open.slice(active + 1) };
 }
 
 const id = z.string().trim().min(1).max(64);

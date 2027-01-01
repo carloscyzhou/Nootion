@@ -53,6 +53,7 @@ describe("a conversation", () => {
     expect(inTurn([a, b, answer("ra", 3, "a"), c]).map((m) => m.id)).toEqual(["a", "ra", "b", "c"]);
     expect(turnOf([a, b, answer("ra", 3, "a"), c])).toEqual({ now: b, queued: [c] });
     expect(turnOf([a, b, message("d", 5, { interrupt: true })]).now?.id).toBe("d");
+    expect(turnOf([a, b, message("d", 5, { interrupt: true, interruptAfterSeq: 1 })])).toEqual({ now: message("d", 5, { interrupt: true, interruptAfterSeq: 1 }), queued: [b] });
     expect(turnOf([a, answer("ra", 3, "a")])).toEqual({ now: undefined, queued: [] });
 
     // Multi-message status badges & reply attribution
@@ -67,12 +68,19 @@ describe("a conversation", () => {
     expect(nextState.human.get("b")).toMatchObject({ status: "processing" });
     expect(nextState.human.get("c")).toMatchObject({ status: "queued", queuePosition: 1 });
 
-    // Interrupt message marks earlier unanswered messages as merged (never interrupted) and marks itself direct
+    // Interrupt without a jumped-turn marker still absorbs earlier unanswered messages
     const d = message("d", 5, { interrupt: true });
     const interruptState = messageStates([a, b, d]);
     expect(interruptState.human.get("a")).toMatchObject({ status: "merged" });
     expect(interruptState.human.get("b")).toMatchObject({ status: "merged" });
     expect(interruptState.human.get("d")).toMatchObject({ status: "processing", direct: true, mergedCount: 2 });
+
+    // Direct send jumps the queue: the current turn is merged, queued messages stay waiting
+    const jumped = message("d", 5, { interrupt: true, interruptAfterSeq: 1 });
+    const jumpState = messageStates([a, b, jumped]);
+    expect(jumpState.human.get("a")).toMatchObject({ status: "merged" });
+    expect(jumpState.human.get("b")).toMatchObject({ status: "queued", queuePosition: 1 });
+    expect(jumpState.human.get("d")).toMatchObject({ status: "processing", direct: true, mergedCount: 1 });
 
     // Completed interrupt reply attributes all settled messages without marking prior ones interrupted
     const doneInterrupt = messageStates([a, b, d, answer("rd", 6, "d")]);
@@ -80,6 +88,11 @@ describe("a conversation", () => {
     expect(doneInterrupt.human.get("b")).toMatchObject({ status: "merged" });
     expect(doneInterrupt.human.get("d")).toMatchObject({ status: "done", direct: true });
     expect(doneInterrupt.reply.get("rd")).toMatchObject({ settledCount: 3 });
+
+    const doneJump = messageStates([a, b, jumped, answer("rd", 6, "d")]);
+    expect(doneJump.human.get("a")).toMatchObject({ status: "merged" });
+    expect(doneJump.human.get("b")).toMatchObject({ status: "processing" });
+    expect(doneJump.human.get("d")).toMatchObject({ status: "done", direct: true });
   });
 
   it("parses compact task completion receipts and deduplicates optimistic messages", () => {

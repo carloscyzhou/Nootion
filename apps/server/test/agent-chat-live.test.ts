@@ -127,7 +127,8 @@ it("answers one after the other, or stops at once for a message that interrupts;
   const { chat, say, read, me } = await begin(async ({ prompt, signal, onProgress }) => {
     if (naming(prompt)) return result("名字");
     onProgress?.({ tokens: 9, inputTokens: 7, outputTokens: 2, model: "claude-opus-5-6" });
-    const last = ["slow one", "waits", "stop that"].filter((x) => prompt!.includes(x)).at(-1)!;
+    const turn = prompt!.split("## Current turn (address every request below)").at(-1) ?? prompt!;
+    const last = ["slow one", "waits", "stop that"].filter((x) => turn.includes(x)).at(-1)!;
     asked.push(last);
     if (asked.length === 1)
       await new Promise<void>((done, fail) => {
@@ -147,11 +148,16 @@ it("answers one after the other, or stops at once for a message that interrupts;
 
   const last = await say("stop that", { mode: "interrupt" });
   expect(last.interrupt).toBe(true);
-  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+  expect(last.interruptAfterSeq).toBe(slow.seq);
+  await soon(async () => expect(asked).toContain("stop that"));
   release();
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
   const answers = (await read()).messages.filter((m) => m.fromType === "agent");
-  // Those before it are part of what the one answer is about.
-  expect(answers.map((m) => [m.replyToId, m.body])).toEqual([[last.id, "did: stop that"]]);
+  // The interrupt is answered first; the queued message stays and is answered after.
+  expect(answers.map((m) => [m.replyToId, m.body])).toEqual([
+    [last.id, "did: stop that"],
+    [expect.any(String), "did: waits"],
+  ]);
   expect(answers.some((m) => m.replyToId === slow.id)).toBe(false);
   await soon(async () => expect(await me()).toMatchObject({ status: "online", runningTaskIds: [] }));
   // What the stopped one took counts too.

@@ -51,9 +51,11 @@ function formatReferencedChats(refs: AgentChatContext["referencedChats"]): strin
 
 /**
  * Of the messages that wait, oldest first, those answered in one go: all a person said in a row. A command, or word of a
- * task that ended, is a turn of its own.
+ * task that ended, is a turn of its own. An interrupt is answered alone; queued messages wait for the next turn.
  */
-export function takenTogether<T extends { id: string; fromType: string; body: string }>(waiting: T[]): T[] {
+export function takenTogether<T extends { id: string; fromType: string; body: string; interrupt?: boolean; message?: { interrupt?: boolean } }>(waiting: T[]): T[] {
+  const jumped = [...waiting].reverse().find((m) => m.interrupt || m.message?.interrupt);
+  if (jumped) return [jumped];
   const alone = (m: T) => m.fromType !== "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX) || m.body.trim() === CHAT_COMPACT;
   const end = waiting.findIndex(alone);
   return end < 0 ? waiting : waiting.slice(0, Math.max(end, 1));

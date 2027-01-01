@@ -1735,6 +1735,8 @@ export const agentMessages = sqliteTable(
     readBy: text("read_by", { mode: "json" }).$type<string[]>().notNull().default([]),
     activity: text("activity", { mode: "json" }).$type<AgentToolUse[] | null>(),
     interrupt: integer("interrupt", { mode: "boolean" }).notNull().default(false),
+    /** Seq of the turn this interrupt jumped; queued messages after it stay unanswered. */
+    interruptAfterSeq: integer("interrupt_after_seq"),
     createdAt: createdAt(),
   },
   (t) => [

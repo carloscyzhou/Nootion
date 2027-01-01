@@ -30,6 +30,7 @@ import {
   t,
   tIn,
   unanswered,
+  chatTurnOf,
   usedUp,
   type AgentChatActions,
   type AgentChatActivity,
@@ -401,7 +402,7 @@ export function createAgentChats(app: FastifyInstance) {
     unanswered(
       db
         // Not whole rows: what was done for an answer is long, and this is asked for every conversation of a list.
-        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId })
+        .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq })
         .from(agentMessages)
         .where(eq(agentMessages.threadId, threadOf(id)))
         .orderBy(desc(agentMessages.seq))
@@ -1489,6 +1490,7 @@ export function createAgentChats(app: FastifyInstance) {
           readBy: m.readBy,
           activity: m.activity ?? undefined,
           interrupt: m.interrupt || undefined,
+          interruptAfterSeq: m.interruptAfterSeq ?? undefined,
           createdAt: m.createdAt.toISOString(),
         };
       });
@@ -1605,10 +1607,18 @@ export function createAgentChats(app: FastifyInstance) {
           }
         }
         // One that waits its turn leaves what is being done for the one before it.
+        const liveReplyToId = liveActivity.get(id)?.replyToId;
         if (!busy || mode === "interrupt" || replaceId) {
           liveActivity.delete(id);
           unresponsiveState.delete(id);
         }
+        const interruptNow = mode === "interrupt" && busy;
+        const interruptAfterSeq = interruptNow
+          ? (chatTurnOf(
+              db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all(),
+              liveReplyToId,
+            ).now?.seq ?? null)
+          : null;
         let replacedTitle: string | null = null;
         if (replaceId) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
@@ -1633,7 +1643,7 @@ export function createAgentChats(app: FastifyInstance) {
           { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body, fileIds, mentions: [], syncToPage: false },
           now,
           // What is said over again needs no answer any more.
-          { threadId: threadOf(id), interrupt: (mode === "interrupt" || !!replaceId) && busy },
+          { threadId: threadOf(id), interrupt: (mode === "interrupt" || !!replaceId) && busy, interruptAfterSeq },
         );
         db.update(agentChats)
           .set({ updatedAt: now, ...(!chat.title || chat.title === replacedTitle ? { title: firstTitle(body) } : {}) })
@@ -1820,7 +1830,8 @@ export function createAgentChats(app: FastifyInstance) {
         .slice(0, 6)
         .map(({ threadId, first }) => ({ to: first.recipientName ?? first.toAgentId!, threadId, question: first.body.slice(0, 100) }));
       const open = unanswered(said);
-      const pending = open.slice(open.reduce((at, m, i) => m.interrupt ? i : at, 0));
+      const turn = chatTurnOf(said, liveActivity.get(id)?.replyToId);
+      const pending = turn.now?.interrupt && turn.now.interruptAfterSeq != null ? [turn.now, ...turn.queued] : open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
       const live = liveActivity.get(id);
       const tools = live?.tools.length && pending.some((m) => m.id === live.replyToId)
         ? live.tools : pending.find((m) => m.activity?.length)?.activity;
@@ -2246,7 +2257,7 @@ export function createAgentChats(app: FastifyInstance) {
         .map((r) => r.chat);
       for (const chat of activeChats) {
         const recent = db
-          .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, createdAt: agentMessages.createdAt })
+          .select({ id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType, kind: agentMessages.kind, replyToId: agentMessages.replyToId, interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq, createdAt: agentMessages.createdAt })
           .from(agentMessages)
           .where(eq(agentMessages.threadId, threadOf(chat.id)))
           .orderBy(desc(agentMessages.seq))
@@ -2259,8 +2270,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
         const agent = chat.agentId ? collab.listAgents(chat.spaceId, { viewer: { userId: chat.ownerUserId, all: false }, now }).find((a) => a.id === chat.agentId) : undefined;
         if (agent && (agent.paused || quotaOut(agent.quota))) continue;
-        const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
-        const active = open[from]!;
+        const active = chatTurnOf(recent).now ?? open[0]!;
         const live = liveActivity.get(chat.id);
         const liveMatches = Boolean(live && (!live.replyToId || open.some((m) => m.id === live.replyToId)));
         const liveProgressMs = liveMatches && live?.progressAt ? Date.parse(live.progressAt) : 0;
@@ -2310,9 +2320,7 @@ export function createAgentChats(app: FastifyInstance) {
       const open = unanswered(all);
       if (!open.length) return { chat: toInfo(chat), paused: false };
       const live = liveActivity.get(id);
-      const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
-      const liveAt = live?.replyToId ? open.findIndex((m) => m.id === live.replyToId) : -1;
-      const active = open[liveAt >= from ? liveAt : from]!;
+      const active = chatTurnOf(all, live?.replyToId).now ?? open[0]!;
       const lastOpen = open.at(-1)!;
       const owner = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get();
       const locale = (owner?.locale ?? "zh") as Locale;
@@ -2365,12 +2373,8 @@ export function createAgentChats(app: FastifyInstance) {
     manageQueue(caller: AgentCaller, spaceId: string, id: string, input: AgentChatQueueInput, now = new Date()): { ok: true; message?: AgentMessageInfo } {
       const chat = own(caller, spaceId, id);
       const all = db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all();
-      const open = unanswered(all);
       const live = liveActivity.get(id);
-      const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
-      const liveAt = live?.replyToId ? open.findIndex((m) => m.id === live.replyToId) : -1;
-      const activeIdx = liveAt >= from ? liveAt : from;
-      const queued = open.slice(activeIdx + 1).filter((m) => m.fromType === "human");
+      const queued = chatTurnOf(all, live?.replyToId).queued.filter((m) => m.fromType === "human");
       const idx = queued.findIndex((m) => m.id === input.messageId);
       if (idx < 0) throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
       const target = queued[idx]!;
@@ -2394,6 +2398,7 @@ export function createAgentChats(app: FastifyInstance) {
       }
       // promote: withdraw old queued row and re-post as immediate interrupting message so runner preempts right away.
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
+      const interruptAfterSeq = chatTurnOf(all, live?.replyToId).now?.seq ?? null;
       liveActivity.delete(id);
       unresponsiveState.delete(id);
       const promoted = db.transaction(() => {
@@ -2403,11 +2408,12 @@ export function createAgentChats(app: FastifyInstance) {
           spaceId,
           { toAgentId: chat.agentId!, projectId: chat.projectId, kind: "message", body: target.body, fileIds: target.fileIds, mentions: [], syncToPage: false },
           now,
-          { threadId: threadOf(id), interrupt: true },
+          { threadId: threadOf(id), interrupt: true, interruptAfterSeq },
         );
         db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, id)).run();
         return message;
       });
+      app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, message: promoted };
     },
 

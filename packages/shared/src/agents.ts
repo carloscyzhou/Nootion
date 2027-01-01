@@ -1365,6 +1365,8 @@ export interface AgentMessageInfo {
   activity?: AgentToolUse[] | null;
   /** In a conversation: what is being answered there is stopped for it. */
   interrupt?: boolean;
+  /** Seq of the turn this interrupt jumped; later queued messages stay in the queue. */
+  interruptAfterSeq?: number | null;
   createdAt: string;
 }
 

@@ -403,6 +403,7 @@ describe("messages that waited", () => {
     const [compact, wake] = [said("m3", "/compact"), said("wake-4", "done", "system")];
     const ids = (list: { id: string }[]) => takenTogether(list as never).map((m) => m.id);
     expect(ids([a, b])).toEqual(["m1", "m2"]);
+    expect(takenTogether([{ ...a, interrupt: true }, b]).map((m) => m.id)).toEqual(["m1"]);
     expect(ids([a, b, compact, wake])).toEqual(["m1", "m2"]);
     expect(ids([compact, a])).toEqual(["m3"]);
     expect(ids([wake, a])).toEqual(["wake-4"]);

@@ -51,6 +51,7 @@ import {
   quotaOut,
   t,
   unanswered,
+  chatTurnOf,
   type AgentChatActivity,
   type AgentChatAutoCompactInfo,
   type AgentChatInfo,
@@ -323,6 +324,7 @@ export function mergeOptimisticMessages(
       answerTo: null,
       readBy: [],
       interrupt: opt.mode === "interrupt",
+      interruptAfterSeq: opt.mode === "interrupt" ? (chatTurnOf(serverMessages).now?.seq ?? null) : undefined,
       createdAt: opt.createdAt,
     });
   }
@@ -336,16 +338,12 @@ export function inTurn(messages: AgentMessageInfo[]): AgentMessageInfo[] {
   return [...messages].sort((a, b) => place(a) - place(b) || a.seq - b.seq);
 }
 
-/** Of what still gets an answer: the message being answered, and those that wait their turn. One that interrupted leaves none before it. */
+/** Of what still gets an answer: the message being answered, and those that wait their turn. An interrupt jumps the queue. */
 export function turnOf(
   messages: AgentMessageInfo[],
   liveReplyToId?: string,
 ): { now: AgentMessageInfo | undefined; queued: AgentMessageInfo[] } {
-  const open = unanswered(messages);
-  const from = open.reduce((at, m, i) => (m.interrupt ? i : at), 0);
-  const liveAt = liveReplyToId ? open.findIndex((m) => m.id === liveReplyToId) : -1;
-  const active = liveAt >= from ? liveAt : from;
-  return { now: open[active], queued: open.slice(active + 1) };
+  return chatTurnOf(messages, liveReplyToId);
 }
 
 export type HumanMessageStatus = "processing" | "queued" | "done" | "merged" | "interrupted";
@@ -374,8 +372,7 @@ export function messageStates(
   const open = unanswered(bySeq);
   const { now, queued } = turnOf(bySeq, liveReplyToId);
   const openIds = new Set(open.map((m) => m.id));
-  const nowIdx = now ? open.findIndex((m) => m.id === now.id) : -1;
-  const mergedOpenCount = nowIdx > 0 ? nowIdx : 0;
+  const mergedOpenCount = now ? open.filter((m) => m.id !== now.id && !queued.some((q) => q.id === m.id)).length : 0;
 
   let pending: AgentMessageInfo[] = [];
   for (const m of bySeq) {
@@ -406,11 +403,10 @@ export function messageStates(
     if (m.fromType !== "human") continue;
     if (now && m.id === now.id) {
       human.set(m.id, { status: "processing", direct: Boolean(m.interrupt), ...(mergedOpenCount > 0 ? { mergedCount: mergedOpenCount } : {}) });
-    } else if (nowIdx >= 0 && i < nowIdx) {
-      human.set(m.id, { status: "merged", direct: Boolean(m.interrupt) });
     } else {
       const pos = queued.findIndex((q) => q.id === m.id);
-      human.set(m.id, { status: "queued", queuePosition: pos >= 0 ? pos + 1 : i + 1, direct: Boolean(m.interrupt) });
+      if (pos >= 0) human.set(m.id, { status: "queued", queuePosition: pos + 1, direct: Boolean(m.interrupt) });
+      else human.set(m.id, { status: "merged", direct: Boolean(m.interrupt) });
     }
   }
   return { human, reply };
@@ -1594,6 +1590,44 @@ function Conversation({
     mutationFn: ({ path, method = "POST", body }: { path: string; method?: string; body?: unknown }) =>
       api<{ ok: true; message?: AgentMessageInfo }>(spacePath(spaceId, path), { method, body: body ?? {} }),
   });
+  /** Apply queue edits on the cached conversation at once, then confirm with the server. */
+  const runQueueAction = (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => {
+    if (!chat) return;
+    const key = ["agents", spaceId, "chat", chat.id] as const;
+    void qc.cancelQueries({ queryKey: key, exact: true });
+    qc.setQueryData<Read>(key, (now) => {
+      if (!now) return now;
+      if (body.action === "remove") {
+        const next = now.messages.filter((m) => m.id !== body.messageId);
+        return { ...now, messages: next, chat: { ...now.chat, waiting: unanswered(next).length > 0 } };
+      }
+      if (body.action === "promote") {
+        const turn = turnOf(now.messages, now.liveActivity?.replyToId);
+        return {
+          ...now,
+          liveActivity: null,
+          messages: now.messages.map((m) => (m.id === body.messageId ? { ...m, interrupt: true, interruptAfterSeq: turn.now?.seq ?? null } : m)),
+        };
+      }
+      return now;
+    });
+    queueAct.mutate(
+      { path: `/chats/${chat.id}/queue`, method: "POST", body },
+      {
+        onSuccess: (res) => {
+          if (body.action === "promote" && res.message) {
+            qc.setQueryData<Read>(key, (now) => {
+              if (!now) return now;
+              const kept = now.messages.filter((m) => m.id !== body.messageId && m.id !== res.message!.id);
+              return { ...now, messages: [...kept, res.message!], liveActivity: null };
+            });
+          }
+          void qc.invalidateQueries({ queryKey: key, exact: true });
+        },
+        onError: () => void qc.invalidateQueries({ queryKey: key, exact: true }),
+      },
+    );
+  };
   const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId };
   const ready =
     !!agent &&
@@ -1719,8 +1753,8 @@ function Conversation({
         qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) => {
           if (!now) return now;
           const exists = now.messages.some((m) => m.id === res.message.id);
-          const nextMessages = exists ? now.messages : [...now.messages, res.message];
-          return { ...now, messages: nextMessages, chat: { ...now.chat, waiting: true, updatedAt: res.message.createdAt } };
+          const nextMessages = exists ? now.messages.map((m) => (m.id === res.message.id ? res.message : m)) : [...now.messages, res.message];
+          return { ...now, messages: nextMessages, liveActivity: sendInterrupt ? null : now.liveActivity, chat: { ...now.chat, waiting: true, updatedAt: res.message.createdAt } };
         });
         keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
       } catch (err) {
@@ -2352,12 +2386,7 @@ function Conversation({
                     busy={queueAct.isPending}
                     room={AGENT_MAX_FILES - files.items.length}
                     onRecall={(m) => void recall(m)}
-                    onAction={(body) =>
-                      queueAct.mutate(
-                        { path: `/chats/${chat.id}/queue`, method: "POST", body },
-                        { onSuccess: () => void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chat", chat.id], exact: true }) },
-                      )
-                    }
+                    onAction={runQueueAction}
                   />
                 )}
                 <MessageBox

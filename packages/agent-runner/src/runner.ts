@@ -1267,7 +1267,7 @@ export class AgentRunner {
     }
   }
 
-  /** Answers it at once: what is being answered in its conversation is stopped, and what waited there is part of what was said before it. */
+  /** Answers it at once: what is being answered in its conversation is stopped, and queued messages stay for the next turn. */
   private interruptChat(spaceId: string, message: AgentMessageInfo): void {
     for (let i = this.toAnswer.length - 1; i >= 0; i--) if (this.toAnswer[i]!.message.threadId === message.threadId) this.toAnswer.splice(i, 1);
     this.toAnswer.unshift({ spaceId, message });
@@ -1536,7 +1536,7 @@ export class AgentRunner {
     mine.sort((a, b) => a.seq - b.seq);
     const still = () => {
       const byId = new Map(mine.map((m) => [m.id, m]));
-      return ctx.messages.flatMap((said) => (byId.has(said.id) && (!ctx.pendingIds || ctx.pendingIds.includes(said.id)) ? [{ ...said, message: byId.get(said.id)! }] : []));
+      return ctx.messages.flatMap((said) => (byId.has(said.id) && (!ctx.pendingIds || ctx.pendingIds.includes(said.id)) ? [{ ...said, interrupt: byId.get(said.id)!.interrupt, message: byId.get(said.id)! }] : []));
     };
     let batch = takenTogether(still());
     const slot = this.slots.get(message.threadId);

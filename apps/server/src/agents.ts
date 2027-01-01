@@ -114,6 +114,7 @@ import {
   isKnownKind,
   isChatWork,
   unanswered,
+  chatTurnOf,
 } from "@nootion/shared";
 import { addUsage, usageList, usedIn } from "./agent-usage.js";
 import {
@@ -1214,6 +1215,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       readBy: row.readBy,
       ...(row.activity?.length ? { activity: row.activity } : {}),
       ...(row.interrupt ? { interrupt: true } : {}),
+      ...(row.interruptAfterSeq != null ? { interruptAfterSeq: row.interruptAfterSeq } : {}),
       createdAt: row.createdAt.toISOString(),
     };
   }
@@ -6830,7 +6832,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return shared.length === 1 ? shared[0]! : null;
   }
 
-  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread, interrupt = false }: { threadPrefix?: string; threadId?: string; interrupt?: boolean } = {}): AgentMessageInfo {
+  function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread, interrupt = false, interruptAfterSeq = null }: { threadPrefix?: string; threadId?: string; interrupt?: boolean; interruptAfterSeq?: number | null } = {}): AgentMessageInfo {
     if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
     const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
     if (caller.type === "human" && !input.projectId && !input.taskId && !inThread && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
@@ -7007,6 +7009,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           mentions,
           round: talked + (talks ? 1 : 0),
           interrupt,
+          interruptAfterSeq: interrupt ? interruptAfterSeq : null,
           ...(asks
             ? {
                 question: {
@@ -7279,8 +7282,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }
       const seen = new Set(messages.map((m) => m.id));
       for (const group of grouped.values()) {
-        const open = unanswered(group);
-        for (const row of open.slice(open.reduce((at, m, i) => m.interrupt ? i : at, 0))) {
+        const turn = chatTurnOf(group);
+        for (const row of [...(turn.now ? [turn.now] : []), ...turn.queued]) {
           if (row.toAgentId !== caller.agentId || !row.readBy.includes(readerKey) || seen.has(row.id)) continue;
           recoveredIds.push(row.id);
           messages.push(toMessageInfo(row, names));
