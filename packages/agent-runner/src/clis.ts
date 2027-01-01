@@ -262,6 +262,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
   },
   "grok-build": {
     binary: "grok",
+    resumeAnswer: flag("--resume"),
     tune: { model: flag("--model"), effort: flag("--reasoning-effort") },
     efforts: LEVELS,
     models: { args: ["models"], read: modelsListed },

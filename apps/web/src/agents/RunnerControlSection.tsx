@@ -68,7 +68,7 @@ import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
-import { cliOrderIndex, hasSavedCliOrder, readCliOrder, reorderDisplayedCliKinds, rowQuotaLeft, shiftDisplayedCliKind, writeCliOrder } from "./cliOrder";
+import { visibleCli, cliOrderIndex, hasSavedCliOrder, readCliOrder, reorderDisplayedCliKinds, rowQuotaLeft, shiftDisplayedCliKind, writeCliOrder } from "./cliOrder";
 
 export type QuotaHealth = "ok" | "low" | "out" | "offline";
 
@@ -521,7 +521,7 @@ export function RunnerControlSection({
       )}
       {runners.map((runner) => {
         const online = runner.status === "online";
-        const tools = normalizedTools(runner);
+        const tools = normalizedTools(runner).filter((tool) => visibleCli(tool.kind));
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
         const activeCmd = visibleRunnerCommand(runnerCmds, online ? runner.lastSeenAt : null);
         const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
@@ -535,7 +535,7 @@ export function RunnerControlSection({
         const workdirSummary = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot || t("agents.runner.workdirMissing");
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
-        const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
+        const extraKinds = [...cliAccountsMap.keys()].filter((k) => visibleCli(k) && !(AGENT_CLI_KINDS as readonly string[]).includes(k));
         const byVendor = (a: RunnerCliToolInfo, b: RunnerCliToolInfo) => cliOrderIndex(a.kind, cliOrder) - cliOrderIndex(b.kind, cliOrder);
         const connectedTools = tools.filter((tool) => (cliAccountsMap.get(tool.kind) ?? []).some((row) => !row.account?.deletedAt)).sort(byVendor);
         const idleTools = tools.filter((tool) => !connectedTools.includes(tool)).sort(byVendor);

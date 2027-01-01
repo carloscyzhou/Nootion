@@ -1,5 +1,6 @@
 import { useMemo, useState } from "react";
-import { AGENT_CLI_KINDS, t, type AgentCliKind, type RunnerAccountInfo } from "@nootion/shared";
+import { visibleCliKinds, visibleCli } from "./cliOrder";
+import { t, type AgentCliKind, type RunnerAccountInfo } from "@nootion/shared";
 import { Check, LoaderCircle, RefreshCw } from "lucide-react";
 import { AgentMark, CopyLine, inputClass, kindName, Segments, Switch } from "./parts";
 import { Section } from "./Split";
@@ -122,7 +123,7 @@ export function buildRunnerCommand(input: BuildRunnerCommandInput): string {
 
 /** Guided web builder for runner CLI commands (login/add accounts, manage accounts, runner controls). */
 export function RunnerGuide({
-  accounts = [],
+  accounts: registered = [],
   pairingCode = null,
   pairingLoading = false,
   onRefreshPairing,
@@ -140,12 +141,13 @@ export function RunnerGuide({
   onWindowsChange?: (windows: boolean) => void;
   compact?: boolean;
 }) {
+  const accounts = registered.filter((a) => visibleCli(a.kind));
   const [mode, setMode] = useState<RunnerGuideMode>(defaultMode);
   const [internalWindows, setInternalWindows] = useState(detectWindows);
   const windows = controlledWindows ?? internalWindows;
   const setWindows = onWindowsChange ?? setInternalWindows;
 
-  const [kind, setKind] = useState<AgentCliKind>("claude-code");
+  const [kind, setKind] = useState<AgentCliKind>("codex");
   const [connectNow, setConnectNow] = useState(true);
   const [autoStart, setAutoStart] = useState(true);
 
@@ -211,7 +213,7 @@ export function RunnerGuide({
         <div className="space-y-4">
           <Section title={t("agents.guide.cli")}>
             <div className="grid grid-cols-2 gap-2 sm:grid-cols-3" role="radiogroup" aria-label={t("agents.guide.cli")}>
-              {AGENT_CLI_KINDS.map((k) => {
+              {visibleCliKinds.map((k) => {
                 const active = kind === k;
                 return (
                   <button
@@ -290,7 +292,7 @@ export function RunnerGuide({
                 <span className="block text-xs font-medium text-dim">{t("agents.guide.targetAccount")}</span>
                 <input
                   value={targetAccount}
-                  placeholder={accounts[0]?.accountId ?? "claude-code-work"}
+                  placeholder={accounts[0]?.accountId ?? "codex-work"}
                   onChange={(e) => setTargetAccount(e.target.value)}
                   className={inputClass}
                   data-guide-target-account

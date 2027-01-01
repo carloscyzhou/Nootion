@@ -1191,9 +1191,9 @@ export function createAgentChats(app: FastifyInstance) {
       }
       const isPeer = chat.ownerUserId !== caller.userId;
       const shared = isPeer ? sharedNames(spaceId, caller.userId) : null;
-      const ownAgentNames = isPeer
-        ? shared!.agentNames
-        : new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
+      const ownAgents = isPeer ? [] : db.select({ id: agents.id, name: agents.name, kind: agents.kind }).from(agents).where(eq(agents.spaceId, spaceId)).all();
+      const ownAgentNames = shared?.agentNames ?? new Map(ownAgents.map((a) => [a.id, a.name]));
+      const driver = ownAgents.find((a) => a.id === chat.agentId)?.kind === "codex" ? "codex" : "cli";
       const userNames = isPeer
         ? shared!.userNames
         : new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
@@ -1269,7 +1269,7 @@ export function createAgentChats(app: FastifyInstance) {
         .all();
       const agentsList = chatAgentLabels(chat, agentSenderRows, ownAgentNames);
       return {
-        chat: { ...base, agents: agentsList },
+        chat: { ...base, agents: agentsList, ...(isPeer ? {} : { compactionDriver: driver }) },
         messages,
         total,
         hasMore: page.hasMore,
@@ -2011,7 +2011,7 @@ export function createAgentChats(app: FastifyInstance) {
     },
 
     /** What was said up to a message, in short: kept with the conversation, whoever goes on with it. */
-    summarize(caller: AgentCaller, spaceId: string, id: string, { summary, seq }: z.output<typeof agentChatSummaryInput>): AgentChatInfo {
+    summarize(caller: AgentCaller, spaceId: string, id: string, { summary, seq, handoff }: z.output<typeof agentChatSummaryInput>): AgentChatInfo {
       const chat = answered(caller, spaceId, id);
       // Said over again meanwhile, or summed up further by another answer.
       const there = db.select({ id: agentMessages.id }).from(agentMessages).where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.seq, seq))).get();
@@ -2020,7 +2020,7 @@ export function createAgentChats(app: FastifyInstance) {
       if (unanswered(turnFields(id)).some((m) => m.seq <= seq)) throw new HttpError(409, "conflict", "Cannot summarize a pending message.");
       const updated = db
         .update(agentChats)
-        .set({ summary, summarizedSeq: seq, contextTokens: 0, contextLimit: resolveModelContextLimit(chat.agentId, chat.model) })
+        .set({ summary, summarizedSeq: seq, ...(handoff ? {} : { contextTokens: 0, contextLimit: resolveModelContextLimit(chat.agentId, chat.model) }) })
         .where(eq(agentChats.id, id))
         .returning()
         .get();

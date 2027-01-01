@@ -4099,6 +4099,7 @@ export const de: Catalogue = {
   "agents.chat.context.unknownLimit": "Limit unbekannt",
   "agents.chat.context.chars": "{current} / {max} Zeichen",
   "agents.chat.context.tokens": "{current} / {max} Token",
+  "agents.chat.context.cliOnly": "CLI-gesteuert. Manuelle Komprimierung nicht verfügbar",
   "agents.chat.context.compactNow": "Jetzt komprimieren",
   "agents.chat.context.approachingAutoCompact": "Limit fast erreicht ({percent} %); die nächste Runde wird automatisch komprimiert",
   "agents.chat.context.modeAuto": "Auto",

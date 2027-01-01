@@ -4070,6 +4070,7 @@ export const en = {
   "agents.chat.context.unknownLimit": "Limit unknown",
   "agents.chat.context.chars": "{current} / {max} chars",
   "agents.chat.context.tokens": "{current} / {max} tokens",
+  "agents.chat.context.cliOnly": "CLI managed. Manual compaction unavailable",
   "agents.chat.context.compactNow": "Compact now",
   "agents.chat.context.approachingAutoCompact": "Approaching the limit ({percent}%); the next turn will auto-compact",
   "agents.chat.context.modeAuto": "Auto",

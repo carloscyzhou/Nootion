@@ -1,3 +1,4 @@
+import { visibleCliKinds, visibleCli } from "../src/agents/cliOrder";
 import { describe, expect, it } from "vitest";
 import { buildRunnerCommand, pairingCodeFromCommand, predictedAccountId, type BuildRunnerCommandInput } from "../src/agents/RunnerGuide";
 
@@ -17,6 +18,11 @@ const base: BuildRunnerCommandInput = {
 };
 
 describe("RunnerGuide command builder", () => {
+  it("offers only maintained providers while preserving legacy command generation", () => {
+    expect(visibleCliKinds).toEqual(["codex", "grok-build", "antigravity"]);
+    expect(visibleCli("claude-code")).toBe(false);
+    expect(visibleCli("gemini-cli")).toBe(false);
+  });
   it("extracts pairing code from connect command", () => {
     expect(pairingCodeFromCommand("curl -fsSL https://nootion.example.com/api/agents/connect/ABCDEFGHJKLMNPQRSTUV | sh")).toBe("ABCDEFGHJKLMNPQRSTUV");
     expect(pairingCodeFromCommand("curl -fsSL https://example.com | sh")).toBeNull();

@@ -4095,6 +4095,7 @@ export const es: Catalogue = {
   "agents.chat.context.unknownLimit": "Límite desconocido",
   "agents.chat.context.chars": "{current} / {max} caracteres",
   "agents.chat.context.tokens": "{current} / {max} tokens",
+  "agents.chat.context.cliOnly": "Gestionado por la CLI. Compresión manual no disponible",
   "agents.chat.context.compactNow": "Compactar ahora",
   "agents.chat.context.approachingAutoCompact": "Límite a punto de alcanzarse ({percent} %); el siguiente turno se compactará solo",
   "agents.chat.context.modeAuto": "Auto",

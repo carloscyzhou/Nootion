@@ -4007,6 +4007,7 @@ export const zh: Catalogue = {
   "agents.chat.context.unknownLimit": "上限未知",
   "agents.chat.context.chars": "{current} / {max} 字符",
   "agents.chat.context.tokens": "{current} / {max} Token",
+  "agents.chat.context.cliOnly": "由 CLI 管理，暂不支持主动压缩",
   "agents.chat.context.compactNow": "立即压缩",
   "agents.chat.context.approachingAutoCompact": "即将达到限额（已达 {percent}%），下一轮将自动压缩",
   "agents.chat.context.modeAuto": "自动",

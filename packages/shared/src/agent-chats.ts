@@ -288,6 +288,8 @@ export interface AgentChatInfo {
   contextTokens?: number | null;
   /** Model context window limit in tokens (CLI contextWindow / local model metadata / known table; null when unknown). */
   contextLimit?: number | null;
+  /** Available on the owner’s chat_read response. Native commands also require a live local thread. */
+  compactionDriver?: "codex" | "cli";
   /** Persisted Nootion auto-compact mode (`auto` | `custom` | `off`). */
   autoCompactMode?: ChatAutoCompactMode;
   /** Persisted custom Nootion auto-compact threshold (used when `autoCompactMode === "custom"`). */
@@ -438,7 +440,7 @@ export const agentChatRecallInput = z.object({
 });
 export type AgentChatRecallInput = z.infer<typeof agentChatRecallInput>;
 
-export const agentChatSummaryInput = z.object({ summary: z.string().trim().min(1).max(12_000), seq: z.number().int().min(0) });
+export const agentChatSummaryInput = z.object({ handoff: z.boolean().optional(), summary: z.string().trim().min(1).max(12_000), seq: z.number().int().min(0) });
 
 /** What an agent can do with its answer, besides saying something (CHAT_ACTIONS). */
 export const agentChatActionsInput = z.object({

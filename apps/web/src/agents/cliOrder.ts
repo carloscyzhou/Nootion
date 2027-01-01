@@ -3,7 +3,10 @@ import { AGENT_CLI_KINDS, isApiKeyAccountLabel, leastLeft, modelVendorKind, type
 /** localStorage key for the vendor / CLI order chosen on Accounts & Quota. */
 export const CLI_ORDER_KEY = "nootion-cli-order";
 
-/** Default vendor order: the built-in CLI list. */
+/** Limit new UI choices without changing registered accounts or persisted order. */
+export const visibleCliKinds: readonly AgentCliKind[] = ["codex", "grok-build", "antigravity"];
+export const visibleCli = (kind: string) => visibleCliKinds.some((k) => k === kind);
+
 export const DEFAULT_CLI_ORDER: AgentCliKind[] = [...AGENT_CLI_KINDS];
 
 /**

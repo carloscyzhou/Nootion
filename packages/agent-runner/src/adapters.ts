@@ -311,7 +311,7 @@ export function extractSessionId(stdout: string, stderr = ""): string | undefine
   }
   const combined = `${stdout}\n${stderr}`;
   const m =
-    /"(?:session_id|sessionId|thread_id)"\s*:\s*"([A-Za-z0-9_-]{8,128})"/.exec(combined) ??
+    /"(?:session_id|sessionId|thread_id|conversation_id)"\s*:\s*"([A-Za-z0-9_-]{8,128})"/.exec(combined) ??
     /\bsession\s+id\s*[:=]\s*([A-Za-z0-9_-]{8,128})\b/i.exec(combined);
   return m?.[1];
 }
@@ -732,7 +732,7 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
   });
   const resumable = input.fullAccess ? canResume(input.kind) || canResumeAnswer(input.kind) : canResumeAnswer(input.kind);
   const rawSessionId = extractSessionId(stdout, stderr);
-  const sessionId = resumable ? rawSessionId : undefined;
+  const sessionId = resumable ? rawSessionId ?? input.sessionId : undefined;
   const resolved = resolveCliContext(input.kind, stdout, {
     sessionId: rawSessionId ?? input.sessionId,
     fallbackModel: input.tune?.model,

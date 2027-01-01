@@ -924,6 +924,7 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
         ...(ctx > 0 ? { contextTokens: ctx } : {}),
         ...(limit ? { contextLimit: limit } : {}),
       });
+      return; // The generic usage parser would overwrite the latest context with cumulative input.
     }
     if (event.usage && typeof event.usage === "object") {
       const u = readUsage(event.usage);

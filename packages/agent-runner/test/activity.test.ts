@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { readCodexSessionContext } from "../src/account.js";
 import { resolveCliContext } from "../src/adapters.js";
 import { asOneAnswer, effectiveContextWindow, lineReader, readContextLimit, readContextTokens, toolEventsIn, toolsIn, watchRun, watchStream, watchToolStream, type RunProgress, type ToolActivityUpdate } from "../src/activity.js";
@@ -96,6 +96,7 @@ describe("what a command line does", () => {
       lines(begun, { type: "item.completed", item: { type: "agent_message", text: "Looking" } }, { type: "item.completed", item: { type: "agent_message", text: "ok" } }, { type: "turn.completed", usage: { input_tokens: 100, cached_input_tokens: 60, output_tokens: 7, total_tokens: 107 } }),
     );
     expect(parseCliUsageAndOutput(done)).toMatchObject({ text: "ok", tokensUsed: 47, inputTokens: 40, outputTokens: 7 });
+    expect(extractSessionId(lines({ conversation_id: "agy-12345678" }, { type: "result" }))).toBe("agy-12345678");
     expect(extractSessionId(done)).toBe("t-12345678");
     expect(JSON.parse(asOneAnswer(lines(begun, { type: "turn.failed", error: { message: "You've hit your usage limit" } })))).toMatchObject([{ is_error: true, result: "You've hit your usage limit" }]);
     expect(JSON.parse(asOneAnswer(lines({ event: "result", result: { status: "ERROR", error: "Quota" } })))).toMatchObject([{ is_error: true, result: "Quota" }]);
@@ -960,6 +961,7 @@ describe("real-time activity flush throttling and serialization", () => {
     const port = (server.address() as { port: number }).port;
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-runner-ac-"));
     try {
+      const compacted: string[] = [];
       const resumedSessions: (string | undefined)[] = [];
       const runner = new AgentRunner({
         baseUrl: `http://127.0.0.1:${port}`,
@@ -967,8 +969,9 @@ describe("real-time activity flush throttling and serialization", () => {
         kind: "codex",
         repoDir: tmpDir,
         dataDir: tmpDir,
+        compactCodex: async (id) => { compacted.push(id); },
         answerer: async (input) => {
-          resumedSessions.push(input.sessionId);
+          if (!input.prompt?.includes("Sum up a conversation")) resumedSessions.push(input.sessionId);
           return {
             text: input.prompt?.includes("Sum up a conversation") ? "Condensed summary." : "Reply ok.",
             tokensUsed: 1200,
@@ -1055,19 +1058,23 @@ describe("real-time activity flush throttling and serialization", () => {
       expect(calls.some((c) => c.url.endsWith("/summary"))).toBe(false);
       expect(resumedSessions.at(-1)).toBe("sess-gpt6-1");
 
-      // 3. Manual /compact STILL works when autoCompactMode="off", posts /summary, resets context, and clears session for the next turn
+      // Manual compaction stays on the original thread even with automatic triggers off.
       history.push(
         { id: "m10", seq: replySeq - 1, fromType: "human", senderName: "Carlos", body: "next step" },
         { id: "r2", seq: replySeq, fromType: "agent", senderName: "codex", body: "Reply ok." },
       );
       await runTurn({ autoCompactMode: "off", contextTokens: 250_000 }, { id: "m11", seq: replySeq + 1, body: "/compact" });
-      expect(calls.some((c) => c.url.endsWith("/summary"))).toBe(true);
+      expect(compacted).toEqual(["sess-gpt6-1"]);
+      expect(calls.some((c) => c.url.endsWith("/summary"))).toBe(false);
       const resetHb = calls.filter((c) => c.url.endsWith("/heartbeat")).at(-1);
-      expect(resetHb?.body).toMatchObject({ chatId: "c1", contextTokens: 0, contextLimit: 258_400 });
+      expect(resetHb?.body).toMatchObject({ chatId: "c1", contextTokens: null });
 
-      // 4. Subsequent turn after /compact starts a fresh session (no stale sessionId reused)
-      await runTurn({ autoCompactMode: "off", summary: "Condensed summary.", summarizedSeq: replySeq, contextTokens: 0 }, { id: "m12", seq: replySeq + 2, body: "fresh question" });
-      expect(resumedSessions.at(-1)).toBeUndefined();
+      await runTurn({ contextTokens: 220_000 }, { id: "m12", seq: replySeq + 2, body: "continue" });
+      expect(compacted).toEqual(["sess-gpt6-1", "sess-gpt6-1"]);
+      expect(resumedSessions.at(-1)).toBe("sess-gpt6-1");
+      await vi.waitFor(() => expect(calls.find((c) => c.url.endsWith("/summary"))?.body).toMatchObject({
+        handoff: true, seq: 2, summary: expect.stringContaining("m1"),
+      }));
     } finally {
       server.close();
       fs.rmSync(tmpDir, { recursive: true, force: true });

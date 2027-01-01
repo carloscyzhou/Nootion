@@ -1,3 +1,4 @@
+import { visibleCli } from "./cliOrder";
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -200,8 +201,8 @@ export function AgentsPage() {
       {
         spaceId: w.id,
         name: workspaceName(w),
-        agents: team.agents.filter((a) => !a.revokedAt && a.ownerUserId === userId),
-        others: team.agents.filter((a) => !a.revokedAt && a.ownerUserId !== userId),
+        agents: team.agents.filter((a) => visibleCli(a.kind) && !a.revokedAt && a.ownerUserId === userId),
+        others: team.agents.filter((a) => visibleCli(a.kind) && !a.revokedAt && a.ownerUserId !== userId),
         showOthers: false,
         allAgents: team.agents,
         tasks: work,

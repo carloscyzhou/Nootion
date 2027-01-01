@@ -801,6 +801,8 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
     return res.json();
   };
 
+  const own = await call(token, url(`/chats/${chat.id}/messages?ref=summary`));
+  expect(own.chat.compactionDriver).toBe("cli");
   // Initial state (backward-compatible default): mode="auto", no reported context yet, autoCompact at 0
   expect((await read()).chat).toMatchObject({
     contextTokens: null,
@@ -940,7 +942,11 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   expect(blocked.statusCode).toBe(409);
   const answer = async (replyToId: string) =>
     (await call(token, url("/messages"), { replyToId, body: "done" })).message.seq;
-  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: await answer(m7.id) });
+  const answerSeq = await answer(m7.id);
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 12_000, contextLimit: 200_000 });
+  const handoff = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Handoff", seq: m7.seq, handoff: true });
+  expect(handoff.chat.contextTokens).toBe(12_000);
+  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: answerSeq });
   expect(summaryRes.chat).toMatchObject({
     contextTokens: 0,
     contextLimit: null,

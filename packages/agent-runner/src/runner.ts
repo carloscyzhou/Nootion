@@ -44,7 +44,8 @@ import {
 import type { PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress, type ChatSession } from "./chat.js";
+import { compactCodex } from "./native-compact.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, type ChatSession } from "./chat.js";
 import { canAnswer, readLocalCodexModelContextLimit } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
@@ -125,6 +126,7 @@ export interface AgentRunnerConfig {
   executor?: AgentExecutor;
   /** Answers messages (defaults to the same CLI, reading only). */
   answerer?: AgentAnswerer;
+  compactCodex?: typeof compactCodex;
   /** Sees whether the plan is there again, throwing QuotaError only on confirmed auth/quota errors; ProbeUnknownError or other errors default to unknown (non-blocking). */
   probe?: () => Promise<AgentQuotaProbe | void>;
   /** How long to wait before looking again whether the plan is there; for tests. */
@@ -360,6 +362,7 @@ export class AgentRunner {
   /** Last tool of the current turn, named on the failure card. */
   private lastTurnTool = "";
   private lastSkillSync = 0;
+  private readonly updatingHandoffs = new Set<string>();
 
   constructor(private readonly config: AgentRunnerConfig) {
     this.baseUrl = config.baseUrl.replace(/\/+$/, "");
@@ -1851,14 +1854,30 @@ export class AgentRunner {
       contextLimit: effectiveChatLimit,
     });
     const prefix = before.filter((m) => m.seq < boundary);
-    const compress = compact
-      ? prefix.length ? { older: prefix, recent: [] } : null
-      : toCompress(prefix, { ...ctx.chat, contextLimit: effectiveChatLimit });
-    if (compact && !compress) return void (await reply(say("还没有可压缩的内容。", "There is nothing to sum up yet.")));
-    const summarize = async ({ older, recent }: NonNullable<typeof compress>) => {
+    const native = this.config.kind === "codex";
+    const due = effectiveChatLimit != null && (ctx.chat.contextTokens ?? 0) <= effectiveChatLimit && autoCompactEval.unit === "tokens" && autoCompactEval.threshold != null &&
+      (ctx.chat.contextTokens ?? 0) >= autoCompactEval.threshold;
+    if (compact && (!native || !session)) {
+      return void (await reply(say("当前 CLI 或会话不支持立即压缩。", "Native compaction unavailable for this session.")));
+    }
+    if (session && native && (compact || due)) {
+      try {
+        await (this.config.compactCodex ?? compactCodex)(session.id, cwd, signal, tune.model || undefined);
+        await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: null }).catch(() => {});
+      } catch (err) {
+        signal.throwIfAborted();
+        this.log("warn", `Native compaction failed: ${short((err as Error).message)}`);
+        if (compact) return void (await reply(say("Codex 未确认压缩完成，已保留原会话。", "Compaction unconfirmed. Original session retained.")));
+      }
+      if (compact) {
+        return void (await reply(say("Codex 已压缩原会话。", "Codex compacted the current session.")));
+      }
+    }
+    const handoff = replaySummary(prefix);
+    const summarize = async ({ older, recent }: NonNullable<typeof handoff>, background = false) => {
       const light = lightModel(me.tuning);
       try {
-        let summary = ctx.chat.summary;
+        let summary = ctx.chat.summary.replace(/^chat_read message_ids: .*$/gm, "").trim();
         for (const part of summaryParts(older)) {
           signal.throwIfAborted();
           const result = await ask(buildSummaryPrompt(summary, part), light ? modelToRun(me.tuning, light.id, "low") : tune);
@@ -1866,26 +1885,24 @@ export class AgentRunner {
           summary = result.text.slice(0, 12_000);
         }
         signal.throwIfAborted();
-        await this.api("POST", `${chatUrl}/summary`, { summary, seq: older.at(-1)!.seq });
-        this.setTaskSession(this.config.kind, sessionKey, "null");
-        if (compact) {
-          await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: 0, contextLimit: effectiveChatLimit }).catch(() => {});
-          return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
-        }
+        const sources = older.filter((m) => m.fromType === "human").map((m) => m.id);
+        const previous = ctx.chat.summary.split("\n").filter((line) => line.startsWith("chat_read message_ids: "))
+          .flatMap((line) => line.slice("chat_read message_ids: ".length).split(", "));
+        const ids = [...new Set([...previous, ...sources])].slice(-36);
+        const index: string[] = [];
+        for (let i = 0; i < ids.length; i += 12) index.push("chat_read message_ids: " + ids.slice(i, i + 12).join(", "));
+        const indexed = [summary.slice(0, 9500), ...index].join("\n");
+        await this.api("POST", `${chatUrl}/summary`, { summary: indexed.slice(0, 12000), seq: older.at(-1)!.seq, handoff: true });
+        if (background) return;
         ctx = await read();
         before = [...recent, ...before.filter((m) => m.seq >= boundary)];
       } catch (err) {
-        if (err instanceof QuotaError || signal.aborted || compact) throw err;
+        if (err instanceof QuotaError || signal.aborted) throw err;
         this.log("warn", `Couldn't sum up the conversation: ${(err as Error).message}`);
-        before = lastThatFit(before, autoCompactEval.thresholdChars);
+        if (!background) before = lastThatFit(before, autoCompactEval.thresholdChars);
       }
     };
-    if (compress) {
-      session = null;
-      await summarize(compress);
-      if (compact) return;
-    }
-
+    let maintainHandoff = false;
     const sentFiles = batch.flatMap((m, i) => (m.files ?? []).map((file) => ({ file, from: batch.length > 1 ? `message ${i + 1}` : "the message" })));
     const folder = sentFiles.length ? filesFolder(cwd, message.id) : null;
     let text: string;
@@ -1901,10 +1918,9 @@ export class AgentRunner {
           this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
         }
       }
-      if (!said && !compress) {
-        const replay = replaySummary(prefix, ctx.chat.autoCompactMode);
-        if (replay) await summarize(replay);
-      }
+      const resumed = Boolean(said);
+      if (!resumed && handoff) await summarize(handoff);
+      maintainHandoff = resumed && Boolean(handoff);
       said ??= await ask(
         buildChatPrompt(ctx, {
           name: me.name,
@@ -1966,6 +1982,12 @@ export class AgentRunner {
     await flushChatActivity(true, sent?.message?.id);
     // Its own answer it knows.
     if (session && sent?.message) this.setTaskSession(this.config.kind, sessionKey, JSON.stringify({ ...session, seq: sent.message.seq }));
+    if (maintainHandoff && handoff && !this.updatingHandoffs.has(sessionKey)) {
+      this.updatingHandoffs.add(sessionKey);
+      void summarize(handoff, true)
+        .catch(() => this.log("warn", "Handoff summary deferred"))
+        .finally(() => this.updatingHandoffs.delete(sessionKey));
+    }
     this.log("info", `Answered ${message.senderName}: ${short(said)}`);
     if (ctx.chat.summary || before.some((m) => m.fromType === "agent") || now.id.startsWith(CHAT_WAKEUP_PREFIX)) return;
     // The first answer: what it is about is known now. Nobody waits for the name.

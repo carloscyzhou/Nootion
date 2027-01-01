@@ -24,14 +24,14 @@ describe("what was said in a conversation", () => {
     expect(lastThatFit(few).map((m) => m.id)).toEqual(["m1", "m2"]);
   });
 
-  it("rebuilds a long session in ordered batches and keeps six recent messages", () => {
-    const history = said(Array(12).fill(9000));
+  it("rebuilds a long session in ordered batches and keeps ten recent messages", () => {
+    const history = said(Array(16).fill(9000));
     expect(replaySummary(history, "off")).toBeNull();
-    expect(replaySummary(history.slice(-6), "auto")).toBeNull();
+    expect(replaySummary(history.slice(-10), "auto")).toBeNull();
     const { older, recent } = replaySummary(history, "auto")!;
     expect(summaryParts(older).map((part) => part.length)).toEqual([2, 2, 2]);
     expect([...summaryParts(older).flat(), ...recent]).toEqual(history);
-    expect(recent).toEqual(history.slice(-6));
+    expect(recent).toEqual(history.slice(-10));
   });
 
   it("unifies auto, custom, and off auto-compact rules across window sizes, token/char units, and message-count boundaries", () => {
@@ -306,6 +306,9 @@ describe("persistent conversation session reuse", () => {
     );
     expect(buildChatInvocation("antigravity", "/tmp/repo", fullTurn1, undefined, session.id).args).toEqual(
       expect.arrayContaining(["--dangerously-skip-permissions", "--conversation", session.id]),
+    );
+    expect(buildChatInvocation("grok-build", "/tmp/repo", fullTurn1, undefined, session.id).args).toEqual(
+      expect.arrayContaining(["--resume", session.id]),
     );
     const fullTurn2WithoutReuse = buildChatPrompt(ctx, {
       name: "lead",

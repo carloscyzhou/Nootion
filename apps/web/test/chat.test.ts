@@ -3,16 +3,14 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { capChatTrace, computeChatAutoCompact, evaluateChatAutoCompact, lastTools, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { capChatTrace, evaluateChatAutoCompact, lastTools, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
   buildChatSlashCommands,
   ChatApprovals,
-  ChatAutoCompactBanner,
   ChatBackupPanel,
   ChatBackupPopover,
-  ChatContextPopoverBody,
   ChatContextRing,
   ChatOwnerAvatar,
   ChatQuotaNotice,
@@ -186,6 +184,7 @@ describe("a conversation", () => {
     // Existing chat keeps revoked agent visible instead of showing blank
     expect(resolveChatAgent("a3", [a1, a2, revoked], [a1, a2], false)?.id).toBe("a3");
     // New chat falls back to active team agent
+    expect(resolveChatAgent("a2", [a1, a2], [a1], true)?.id).toBe("a1");
     expect(resolveChatAgent("a3", [a1, a2, revoked], [a1, a2], true)?.id).toBe("a1");
 
     expect(
@@ -973,222 +972,16 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(markHtml).toContain('title="claude-macmini"');
   });
 
-  it("renders fixed-height context window ring with warn/bad tones, unknown-limit display, popover details, and floating auto-compact banner", () => {
-    const noop = () => {};
-    // Normal state (25%)
-    const normalHtml = renderToStaticMarkup(
-      createElement(ChatContextRing, {
-        contextTokens: 50_000,
-        contextLimit: 200_000,
-        autoCompact: computeChatAutoCompact(4_800),
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(normalHtml).toContain('data-chat-context-ring="normal"');
-    expect(normalHtml).toContain("h-7");
-    expect(normalHtml).toContain("tabular-nums");
-    expect(normalHtml).toContain("25%");
-    expect(normalHtml).toContain("50K / 200K (25%)");
-
-    // Warn state (>= 80%)
-    const warnHtml = renderToStaticMarkup(
-      createElement(ChatContextRing, {
-        contextTokens: 165_000,
-        contextLimit: 200_000,
-        autoCompact: computeChatAutoCompact(10_000),
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(warnHtml).toContain('data-chat-context-ring="warn"');
-    expect(warnHtml).toContain("text-warn");
-    expect(warnHtml).toContain("83%");
-
-    // Bad state (>= 95%)
-    const badHtml = renderToStaticMarkup(
-      createElement(ChatContextRing, {
-        contextTokens: 192_000,
-        contextLimit: 200_000,
-        autoCompact: computeChatAutoCompact(10_000),
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(badHtml).toContain('data-chat-context-ring="bad"');
-    expect(badHtml).toContain("text-bad");
-    expect(badHtml).toContain("96%");
-
-    // Unknown model limit: shows used token count without fake percent
-    const unknownHtml = renderToStaticMarkup(
-      createElement(ChatContextRing, {
-        contextTokens: 18_500,
-        contextLimit: null,
-        autoCompact: computeChatAutoCompact(2_000),
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(unknownHtml).toContain("18.5K");
-    expect(unknownHtml).toContain('data-context-percent=""');
-
-    // Occupancy larger than the known window is leftover cumulative usage, not the current fill.
-    const leftoverHtml = renderToStaticMarkup(
-      createElement(ChatContextRing, {
-        contextTokens: 4_430_000,
-        contextLimit: 500_000,
-        autoCompact: computeChatAutoCompact(2_000),
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(leftoverHtml).toContain("500K");
-    expect(leftoverHtml).not.toContain("4.43M");
-
-    // Popover body displays model context, Nootion auto-compact settings (auto/off), CLI native distinction, and one-click compact
-    const autoTokenCompact = evaluateChatAutoCompact({
-      mode: "auto",
-      chars: 25_400,
-      messageCount: 10,
-      contextTokens: 48_000,
-      contextLimit: 258_400,
-    });
-    const popHtml = renderToStaticMarkup(
-      createElement(ChatContextPopoverBody, {
-        modelValue: "48K / 258.4K (19%)",
-        compactHint: "Auto 75% of window · alerts at ≥80%",
-        contextPct: 19,
-        contextBarTone: "bg-accent",
-        autoCompact: autoTokenCompact,
-        config: { autoCompactMode: "auto", autoCompactThreshold: null, autoCompactUnit: "chars" },
-        contextLimit: 258_400,
-        canEditConfig: true,
-        onChangeConfig: noop,
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(popHtml).toContain("data-chat-context-popover");
-    expect(popHtml).toContain("48K / 258.4K (19%)");
-    expect(popHtml).not.toContain("48K / 193.8K tokens (25%)");
-    expect(popHtml.match(/transition-\[width\]/g)).toHaveLength(1);
-    const chars = evaluateChatAutoCompact({ mode: "custom", customUnit: "chars", customThreshold: 194000,
-      contextTokens: 56700, contextLimit: 258400, chars: 402, messageCount: 5 });
-    const charHtml = renderToStaticMarkup(createElement(ChatContextPopoverBody, {
-      modelValue: "56.7K / 258.4K (22%)", contextPct: 22,
-      contextBarTone: "bg-accent", autoCompact: chars, canEditConfig: true, onChangeConfig: noop,
-      canCompact: true, onCompact: noop,
-    }));
-    expect(charHtml).toContain("56.7K / 258.4K (22%)");
-    expect(charHtml).not.toContain("Uncompressed text");
-    expect(charHtml).not.toContain("402");
-    expect(charHtml).not.toContain('value="194000"');
-    expect(charHtml).not.toContain("Chars");
-    expect(charHtml).not.toContain("(0%)");
-    expect(popHtml).toContain("data-context-autocompact-settings");
-    expect(popHtml).toContain('data-autocompact-mode="auto"');
-    expect(popHtml).not.toContain('data-autocompact-mode="custom"');
-    expect(popHtml).toContain('data-context-limit-row="" aria-hidden="false"');
-    expect(popHtml).toContain('value="193.8"');
-    expect(popHtml).toContain('data-autocompact-mode="off"');
-    expect(popHtml).not.toContain("data-context-cli-note");
-    expect(popHtml).toContain("data-context-compact-button");
-    expect(popHtml).toContain("data-context-compact-hint");
-
-    // Saved thresholds remain editable under Auto
-    const customPopHtml = renderToStaticMarkup(
-      createElement(ChatContextPopoverBody, {
-        modelValue: "48K / 258.4K (19%)",
-        contextPct: 19,
-        contextBarTone: "bg-accent",
-        config: { autoCompactMode: "custom", autoCompactThreshold: 120_000, autoCompactUnit: "tokens" },
-        contextLimit: 258_400,
-        canEditConfig: true,
-        onChangeConfig: noop,
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(customPopHtml).toContain('aria-pressed="true" data-autocompact-mode="auto"');
-    expect(customPopHtml).toContain('value="120"');
-    expect(customPopHtml).toContain("data-autocompact-threshold-input");
-    expect(customPopHtml).not.toContain('data-autocompact-unit="tokens"');
-    expect(customPopHtml).not.toContain('data-autocompact-unit="chars"');
-    expect(customPopHtml).not.toContain("data-autocompact-apply");
-    expect(customPopHtml).toContain("data-reset-limit");
-
-    // Off mode keeps manual compact button enabled and clearly notes CLI native compaction is unaffected
-    const offCompact = evaluateChatAutoCompact({
-      mode: "off",
-      chars: 60_000,
-      messageCount: 20,
-      contextTokens: 200_000,
-      contextLimit: 258_400,
-    });
-    const offPopHtml = renderToStaticMarkup(
-      createElement(ChatContextPopoverBody, {
-        modelValue: "200K / 258.4K (77%)",
-        contextPct: 77,
-        contextBarTone: "bg-accent",
-        autoCompact: offCompact,
-        config: { autoCompactMode: "off", autoCompactThreshold: null, autoCompactUnit: "chars" },
-        canEditConfig: true,
-        onChangeConfig: noop,
-        canCompact: true,
-        onCompact: noop,
-      }),
-    );
-    expect(offPopHtml).toContain("Off");
-    expect(offPopHtml).toContain('data-context-limit-row="" aria-hidden="true"');
-    expect(offPopHtml).not.toContain("data-context-cli-note");
-    expect(offPopHtml).toContain("data-context-compact-button");
-    expect(offPopHtml).not.toContain('disabled="" data-context-compact-button');
-
-    // Floating auto-compact banner hidden when off, when <=6 messages, or below 80%; visible at >= 80% with absolute positioning (zero CLS)
-    expect(
-      renderToStaticMarkup(
-        createElement(ChatAutoCompactBanner, {
-          autoCompact: offCompact,
-          canCompact: true,
-          onCompact: noop,
-          onDismiss: noop,
-        }),
-      ),
-    ).toBe("");
-    expect(
-      renderToStaticMarkup(
-        createElement(ChatAutoCompactBanner, {
-          autoCompact: evaluateChatAutoCompact({ mode: "auto", chars: 25_400, messageCount: 4, contextTokens: 200_000, contextLimit: 258_400 }),
-          canCompact: true,
-          onCompact: noop,
-          onDismiss: noop,
-        }),
-      ),
-    ).toBe("");
-    expect(
-      renderToStaticMarkup(
-        createElement(ChatAutoCompactBanner, {
-          autoCompact: computeChatAutoCompact(18_000),
-          canCompact: true,
-          onCompact: noop,
-          onDismiss: noop,
-        }),
-      ),
-    ).toBe("");
-    const bannerHtml = renderToStaticMarkup(
-      createElement(ChatAutoCompactBanner, {
-        autoCompact: computeChatAutoCompact(20_400),
-        canCompact: true,
-        onCompact: noop,
-        onDismiss: noop,
-      }),
-    );
-    expect(bannerHtml).toContain("data-chat-autocompact-banner");
-    expect(bannerHtml).toContain("absolute right-0 bottom-full left-0");
-    expect(bannerHtml).toContain("85%");
-    expect(bannerHtml).toContain("auto-compact");
-    expect(bannerHtml).not.toContain("data-chat-autocompact-action");
-
+  it("shows a single native threshold and rejects stale or unsupported context controls", () => {
+    const bar = (native: boolean, contextTokens: number, contextLimit: number | null) =>
+      renderToStaticMarkup(createElement(ChatContextRing, { native, contextTokens, contextLimit, canCompact: true,
+        canEditConfig: true, onChangeConfig: () => {}, onCompact: () => {} }));
+    expect(bar(true, 46000, 100000)).toContain("46%");
+    expect(bar(true, 46000, 100000)).toContain('value="75"');
+    expect(bar(true, 101000, 100000)).not.toContain("100%");
+    expect(bar(true, 100, null)).not.toContain('type="range"');
+    expect(bar(false, 100, 100000)).not.toContain('type="range"');
+    expect(bar(false, 100, 100000)).toContain("disabled");
     // Optimistic applyChatTune recalculates autoCompact immediately when switching modes
     const tunedChat: AgentChatInfo = {
       id: "c-ac",

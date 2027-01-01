@@ -4098,6 +4098,7 @@ export const fr: Messages = {
   "agents.chat.context.unknownLimit": "Limite inconnue",
   "agents.chat.context.chars": "{current} / {max} car.",
   "agents.chat.context.tokens": "{current} / {max} tokens",
+  "agents.chat.context.cliOnly": "Géré par la CLI. Compression manuelle indisponible",
   "agents.chat.context.compactNow": "Compresser",
   "agents.chat.context.approachingAutoCompact": "Limite bientôt atteinte ({percent} %) ; le prochain tour sera compressé automatiquement",
   "agents.chat.context.modeAuto": "Auto",
