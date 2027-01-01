@@ -172,16 +172,17 @@ describe("when a task last gave a sign of itself", () => {
   const now = new Date(at(10)).getTime();
   const seen = (min: number) => ({ at: at(min), toolCalls: 3, filesChanged: 1, tools: [] });
 
-  it("is a word of its agent or what its command line did, whichever came last", () => {
-    expect(lastSign({ updatedAt: at(1), activity: null })).toBe(at(1));
-    expect(lastSign({ updatedAt: at(1), activity: seen(8) })).toBe(at(8));
-    expect(lastSign({ updatedAt: at(9), activity: seen(8) })).toBe(at(9));
-    expect(lastSign({ updatedAt: at(1), activity: { ...seen(2), heartbeatAt: at(8) } })).toBe(at(8));
+  it("uses the latest task report and leaves unreported tasks without a report time", () => {
+    const edited = { updatedAt: at(9), activity: seen(8) };
+    expect(lastSign({ activity: null })).toBeNull();
+    expect(lastSign(edited)).toBe(at(8));
+    expect(lastSign({ activity: { ...seen(2), heartbeatAt: at(8) } })).toBe(at(8));
   });
 
-  it("is a warning after more than five minutes", () => {
-    expect(isStalled({ updatedAt: at(4), activity: null }, now)).toBe(true);
-    expect(isStalled({ updatedAt: at(5), activity: null }, now)).toBe(false);
+  it("warns after five minutes without a report, measured from claim until the first report", () => {
+    expect(isStalled({ updatedAt: at(9), claimedAt: at(4), activity: null }, now)).toBe(true);
+    expect(isStalled({ updatedAt: at(5), activity: null }, now)).toBe(true);
+    expect(isStalled({ updatedAt: at(9), activity: seen(3) }, now)).toBe(true);
     expect(isStalled({ updatedAt: at(1), activity: seen(6) }, now)).toBe(false);
     expect(isStalled({ updatedAt: at(1), activity: { ...seen(2), heartbeatAt: at(8) } }, now)).toBe(false);
   });

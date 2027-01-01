@@ -289,8 +289,9 @@ export function LastSign({ task, className = "" }: { task: AgentTaskInfo; classN
   useClock();
   const stalled = isStalled(task);
   const { activity } = task;
+  const reportedAt = lastSign(task);
   const said = [
-    t("agents.lastUpdate", { time: agoText(lastSign(task)) }),
+    reportedAt ? t("agents.lastUpdate", { time: agoText(reportedAt) }) : t("agents.noReport"),
     activity && t("agents.activity.tools", { count: activity.toolCalls }),
     activity?.filesChanged != null && t("agents.activity.files", { count: activity.filesChanged }),
   ]

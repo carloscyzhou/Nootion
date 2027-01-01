@@ -356,18 +356,6 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
         </div>
       )}
 
-      {/* Rework / execution rounds on the original task */}
-      {hasRounds && rounds.length > 0 && (
-        <div className="space-y-2 p-4 @3xl:p-5" data-collab-rounds>
-          <h3 className="text-xs font-semibold text-dim">{t("agents.collab.rounds")}</h3>
-          <ol className="space-y-1.5">
-            {rounds.map((r) => (
-              <CollabRound key={r.round} round={r} current={r.round === (task.currentRound ?? rounds.length)} fallback={t(`agents.status.${task.status}`)} />
-            ))}
-          </ol>
-        </div>
-      )}
-
       {/* Rolled-up overall progress + Independent Subtask Split Tree (ONLY when actual child tasks exist) */}
       {subtasks.length > 0 && (
         <>
@@ -439,52 +427,6 @@ function ParticipantGroup({ label, people, dataRole }: { label: string; people: 
         )}
       </dd>
     </div>
-  );
-}
-
-/** One execution round. Click to read the full summary, review, tests, and commits. */
-function CollabRound({
-  round,
-  current,
-  fallback,
-}: {
-  round: NonNullable<AgentTaskInfo["rounds"]>[number];
-  current: boolean;
-  fallback: string;
-}) {
-  const [open, setOpen] = useState(false);
-  return (
-    <li className="rounded-lg bg-canvas ring-1 ring-line">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="flex h-9 w-full min-w-0 items-center gap-2 px-3 text-left text-xs outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-        data-collab-round={round.round}
-      >
-        <ChevronRight size={14} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
-        <Badge variant={current ? "good" : "neutral"} className="shrink-0 tabular-nums">
-          R{round.round}
-        </Badge>
-        <span className="min-w-0 flex-1 truncate text-ink" title={round.resultSummary ?? undefined}>
-          {round.resultSummary || fallback}
-        </span>
-        {round.reviewDecision && <Badge className="shrink-0">{round.reviewDecision}</Badge>}
-      </button>
-      {open && (
-        <div className="space-y-1.5 border-t border-line px-3 py-2 text-xs text-dim" data-collab-round-detail={round.round}>
-          {round.agentName && <p className="text-ink">{round.agentName}</p>}
-          {round.resultSummary && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p>}
-          {round.reviewComment && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.reviewComment}</p>}
-          {round.testResult && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.testResult}</p>}
-          {round.commits.map((commit) => (
-            <p key={commit.id} className="truncate" title={commit.title}>
-              {commit.id.slice(0, 8)} {commit.title}
-            </p>
-          ))}
-        </div>
-      )}
-    </li>
   );
 }
 

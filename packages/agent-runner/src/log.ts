@@ -88,18 +88,27 @@ export function formatFailureCard(opts: {
   logFile: string;
   lastTool?: string;
 }): string {
-  const reason = classifyTurnFailure(opts.detail);
+  const html = opts.detail.search(/<!DOCTYPE\s+html\b|<html[\s>]/i);
+  const httpStatus = html < 0 ? undefined : (
+    opts.detail.slice(0, html).match(/\b(?:HTTP(?:\/\d(?:\.\d)?)?\s+|status(?: code)?[ :]+)([45]\d{2})\b/i)?.[1] ??
+    opts.detail.slice(html).match(/<title[^>]*>\s*([45]\d{2})\b/i)?.[1]
+  );
+  const detail = html < 0 ? opts.detail : httpStatus
+    ? say(`服务返回 HTTP ${httpStatus}`, `The service returned HTTP ${httpStatus}`)
+    : say("服务返回了 HTML 错误页", "The service returned an HTML error page");
+  const reason = html < 0 ? classifyTurnFailure(detail) : "http";
   const reasonText = {
     approval: say("无人值守时工具在等审批，整轮被取消", "A tool asked for approval and nobody could approve, so the turn was cancelled"),
     timeout: say("Runner 等到上限后停止了这一轮", "The runner stopped the turn after its time limit"),
     signed_out: say("这个 CLI 账号没有登录", "This CLI account is not signed in"),
     output: say("CLI 输出格式和 Runner 解析对不上", "The CLI output format did not match what the runner parses"),
+    http: say("请求收到上游服务错误", "The request received an upstream service error"),
     cli: say("命令行没有正常结束", "The command line did not finish normally"),
   }[reason];
   const logLink = `[${opts.logFile}](${opts.logFile})`;
   const toolLine = opts.lastTool ? say(`最后工具：${opts.lastTool}`, `Last tool: ${opts.lastTool}`) : "";
   const lines = [
-    say(`执行失败：${opts.detail || "命令行没有正常运行"}`, `Execution failed: ${opts.detail || "the command line did not run properly"}`),
+    say(`执行失败：${detail || "命令行没有正常运行"}`, `Execution failed: ${detail || "the command line did not run properly"}`),
     say(`CLI：${opts.kind}`, `CLI: ${opts.kind}`),
     say(`原因：${reasonText}`, `Reason: ${reasonText}`),
     toolLine,
