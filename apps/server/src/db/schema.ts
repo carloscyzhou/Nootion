@@ -1312,6 +1312,8 @@ export const agentIdentities = sqliteTable(
     // The spaces it was kept or taken out of: never let in by itself.
     exceptSpaceIds: text("except_space_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     revokedAt: integer("revoked_at", { mode: "timestamp_ms" }),
+    /** Hidden from the removed-agent list after a thorough delete. History stays on the identity. */
+    purgedAt: integer("purged_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
   },
   (t) => [
@@ -1373,6 +1375,8 @@ export const runnerAccounts = sqliteTable(
     plan: text("plan", { mode: "json" }).$type<AgentPlan>(),
     lastHeartbeatAt: integer("last_heartbeat_at", { mode: "timestamp_ms" }),
     deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
+    /** Hidden from the removed-agent list after a thorough delete. The row stays so a later login can merge. */
+    purgedAt: integer("purged_at", { mode: "timestamp_ms" }),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()

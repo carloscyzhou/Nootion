@@ -357,4 +357,41 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     const removed = accounts.find((account) => account.fingerprint === "revokedrename0001");
     expect(removed?.agentName || removed?.label).toBe("freed-name");
   });
+
+  it("permanently hides a removed account without dropping the agent record", async () => {
+    const created = await createAgent("purge-cli", "claude-code");
+    const sync = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${created.token}` },
+      payload: {
+        accountId: "purge-cli",
+        label: "Purge CLI",
+        kind: "claude-code",
+        machine: "mac-mini",
+        agentId: created.agent.id,
+        enabled: true,
+        state: "online",
+        maskedHandle: "claude-code · pu***e@example.com",
+        fingerprint: "purgefingerprint01",
+      },
+    });
+    expect(sync.statusCode).toBe(200);
+    const live = (await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { id: string; fingerprint: string | null }[];
+    const row = live.find((account) => account.fingerprint === "purgefingerprint01");
+    expect(row?.id).toBeTruthy();
+    expect((await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${row!.id}/action`, { action: "stop" })).statusCode).toBe(200);
+    expect((await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${row!.id}/action`, { action: "delete", clearLocalConfig: false })).statusCode).toBe(200);
+    const listed = (await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { id: string; fingerprint: string | null; deletedAt: string | null }[];
+    const removed = listed.find((account) => account.fingerprint === "purgefingerprint01");
+    expect(removed?.deletedAt).toBeTruthy();
+
+    const purged = await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${removed!.id}/action`, { action: "purge" });
+    expect(purged.statusCode).toBe(200);
+    const after = (await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { fingerprint: string | null }[];
+    expect(after.some((account) => account.fingerprint === "purgefingerprint01")).toBe(false);
+
+    const kept = (await admin.get(`/api/spaces/${spaceId}/agents?includeRevoked=1`)).json().agents as { id: string; name: string }[];
+    expect(kept.find((agent) => agent.id === created.agent.id)?.name).toBe("purge-cli");
+  });
 });

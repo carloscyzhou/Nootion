@@ -2169,7 +2169,7 @@ export type SpaceAgentSettingsInput = z.infer<typeof spaceAgentSettingsInput>;
 export const RUNNER_ACCOUNT_STATES = ["online", "busy", "paused", "stopped", "offline"] as const;
 export type RunnerAccountState = (typeof RUNNER_ACCOUNT_STATES)[number];
 
-export const RUNNER_ACCOUNT_ACTIONS = ["start", "stop", "restart", "delete"] as const;
+export const RUNNER_ACCOUNT_ACTIONS = ["start", "stop", "restart", "delete", "purge"] as const;
 export type RunnerAccountAction = (typeof RUNNER_ACCOUNT_ACTIONS)[number];
 
 export const RUNNER_ACCOUNT_DESIRED_ACTIONS = ["pause", "resume", "restart", "delete"] as const;

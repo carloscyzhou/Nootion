@@ -103,6 +103,7 @@ export function createRunnerControl(app: FastifyInstance) {
   const { db } = app;
   const binds = new Map<string, PendingBind>();
   const waiters = new Map<string, Set<() => void>>();
+  const runnerBoots = new Map<string, string>();
   let stopped = false;
 
   const forgetOldBinds = (now: number) => {
@@ -394,6 +395,8 @@ export function createRunnerControl(app: FastifyInstance) {
     now = Date.now(),
   ): { runner: PersonalRunnerInfo; commands: RunnerCommandInfo[] } {
     const nowDate = new Date(now);
+    const seenMs = runner.lastSeenAt ? runner.lastSeenAt.getTime() : 0;
+    const wasOffline = runner.status !== "online" || seenMs <= 0 || now - seenMs >= RUNNER_ONLINE_WINDOW_MS;
     const patch: Partial<typeof personalRunners.$inferInsert> = {
       status: "online",
       lastSeenAt: nowDate,
@@ -406,8 +409,38 @@ export function createRunnerControl(app: FastifyInstance) {
     if (input.cliTools) patch.cliTools = sanitizeCliTools(input.cliTools);
     if (input.workspaceConfig !== undefined) patch.workspaceConfig = sanitizeWorkspaceConfig(input.workspaceConfig);
     db.update(personalRunners).set(patch).where(eq(personalRunners.id, runner.id)).run();
+    const boot = input.bootedAt?.trim() || "";
+    const previousBoot = runnerBoots.get(runner.id);
+    if (boot) runnerBoots.set(runner.id, boot);
+    if (wasOffline || (boot && previousBoot && previousBoot !== boot)) settleRestartCommands(runner.id, nowDate);
     const fresh = db.select().from(personalRunners).where(eq(personalRunners.id, runner.id)).get()!;
     return { runner: toRunnerInfo(fresh, now), commands: pendingForRunner(runner.id) };
+  }
+
+  /** Marks a restart or update finished once the runner is back, so the page does not keep a spinner. */
+  function settleRestartCommands(runnerId: string, nowDate: Date) {
+    const open = db
+      .select()
+      .from(runnerCommands)
+      .where(
+        and(
+          eq(runnerCommands.runnerId, runnerId),
+          inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
+          eq(runnerCommands.status, "running"),
+        ),
+      )
+      .all();
+    for (const row of open) {
+      db.update(runnerCommands)
+        .set({
+          status: "succeeded",
+          progress: row.type === "runner_update" ? "Runner is back after update" : "Runner is back after restart",
+          finishedAt: nowDate,
+          updatedAt: nowDate,
+        })
+        .where(eq(runnerCommands.id, row.id))
+        .run();
+    }
   }
 
   async function pollCommands(
@@ -561,6 +594,7 @@ export function createRunnerControl(app: FastifyInstance) {
           state: "offline",
           desiredAction: null,
           deletedAt: null,
+          purgedAt: null,
           clearOnDelete: false,
           maskedHandle: sanitizedHandle ?? existingAcct.maskedHandle,
           fingerprint: input.fingerprint?.trim() || existingAcct.fingerprint,
@@ -614,6 +648,24 @@ export function createRunnerControl(app: FastifyInstance) {
       .orderBy(desc(personalRunners.lastSeenAt), desc(personalRunners.createdAt))
       .all();
     const runnerIds = rows.map((r) => r.id);
+    for (const row of rows) {
+      const info = toRunnerInfo(row, now);
+      if (info.status !== "online") continue;
+      const staleBefore = new Date(now - 180_000);
+      const stale = db
+        .select()
+        .from(runnerCommands)
+        .where(
+          and(
+            eq(runnerCommands.runnerId, row.id),
+            inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
+            inArray(runnerCommands.status, ["running"]),
+          ),
+        )
+        .all()
+        .filter((cmd) => cmd.updatedAt.getTime() <= staleBefore.getTime());
+      if (stale.length) settleRestartCommands(row.id, new Date(now));
+    }
     const cmds = runnerIds.length
       ? db
           .select()

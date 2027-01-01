@@ -195,6 +195,8 @@ export const runnerHeartbeatInput = z.object({
   runnerVersion: z.string().trim().max(64).optional(),
   cliTools: z.array(runnerCliToolSchema).max(20).optional(),
   workspaceConfig: runnerWorkspaceConfigSchema.nullable().optional(),
+  /** Process start time, so a restart can close a command the old process left running. */
+  bootedAt: z.string().trim().max(40).optional(),
 });
 export type RunnerHeartbeatInput = z.infer<typeof runnerHeartbeatInput>;
 

@@ -191,12 +191,7 @@ export function groupAccountsByRunnerAndCli(
   for (const row of allRows) {
     const conversation = row.shown?.scope === "conversation";
     const hasAccount = Boolean(row.account || row.shown?.plan?.account?.fingerprint || row.shown?.sharedAccount?.fingerprint);
-    if (conversation) {
-      // Sub-agents are temporary. Inactive conversation agents stay findable under removed agents.
-      if (row.shown?.parentAgentId) continue;
-      if (row.shown?.revokedAt || row.shown?.archived || row.shown?.status === "offline") removed.push(row);
-      continue;
-    }
+    if (conversation) continue;
     // Global agents without a CLI account are dropped once they are gone. A live login still waiting for its fingerprint stays.
     if (!hasAccount && row.shown?.scope === "global" && (row.shown.revokedAt || row.shown.archived || row.shown.status === "offline")) continue;
     kept.push(row);
@@ -229,6 +224,20 @@ export function groupAccountsByRunnerAndCli(
   sortRows(kept);
 
   return { byRunner, unattached, removed, allRows: kept };
+}
+
+/** True when the server is serving a different runner build than this computer is running. */
+export function runnerNeedsUpdate(serverVersion: string, localVersion: string | null | undefined): boolean {
+  return Boolean(serverVersion && localVersion && serverVersion !== localVersion);
+}
+
+/** The command the runner card should show: one still in flight, or a failure. Finished work stays off the card. */
+export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[]): RunnerCommandInfo | null {
+  return (
+    commands.find((command) => command.status === "waiting_callback" || command.status === "running" || command.status === "pending") ??
+    commands.find((command) => command.status === "failed") ??
+    null
+  );
 }
 
 const RUNNER_HEADER = "flex h-16 min-w-0 items-center gap-3 px-4 @3xl:px-5";
@@ -398,10 +407,8 @@ export function RunnerControlSection({
         const online = runner.status === "online";
         const tools = normalizedTools(runner);
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
-        const activeCmd =
-          runnerCmds.find((c) => c.status === "waiting_callback" || c.status === "running" || c.status === "pending") ??
-          runnerCmds[0] ??
-          null;
+        const activeCmd = visibleRunnerCommand(runnerCmds);
+        const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
         const busy = dispatch.isPending;
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
@@ -454,6 +461,11 @@ export function RunnerControlSection({
                     </span>
                   )}
                   {runner.lastSeenAt && <Ago at={runner.lastSeenAt} />}
+                  {updateAvailable && (
+                    <span className="shrink-0 text-accent" data-runner-update-hint={runner.id}>
+                      {t("agents.runner.updateAvailable")}
+                    </span>
+                  )}
                 </div>
               </div>
               <div className="flex shrink-0 items-center gap-1">
@@ -470,11 +482,12 @@ export function RunnerControlSection({
                   <SquarePen size={16} />
                 </IconButton>
                 <IconButton
-                  label={t("agents.runner.update")}
+                  label={updateAvailable ? t("agents.runner.updateAvailable") : t("agents.runner.update")}
                   disabled={!online || busy}
                   onClick={() => setUpdating(runner)}
-                  className="size-8"
+                  className={`size-8 ${updateAvailable ? "text-accent" : ""}`}
                   data-runner-update={runner.id}
+                  data-runner-update-available={updateAvailable ? runner.id : undefined}
                 >
                   <ArrowUpCircle size={16} />
                 </IconButton>
@@ -994,7 +1007,21 @@ export function RunnerAccountBlock({
           {!indented && <AgentMark kind={r.kind} size={24} agent={shown ?? undefined} />}
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-center gap-1.5 @3xl:gap-2">
-              {r.entry ? (
+              {onRename && shown && !renaming ? (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => {
+                    setNameDraft(r.name);
+                    setRenaming(true);
+                  }}
+                  className="min-w-0 truncate text-sm font-semibold text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                  title={t("agents.accounts.rename")}
+                  data-account-rename={r.key}
+                >
+                  {r.name}
+                </button>
+              ) : r.entry ? (
                 <button
                   type="button"
                   onClick={() => onOpenAgent(r.key)}
@@ -1007,20 +1034,6 @@ export function RunnerAccountBlock({
                 <span className="min-w-0 truncate text-sm font-semibold text-ink" title={r.name}>
                   {r.name}
                 </span>
-              )}
-              {onRename && shown && !renaming && (
-                <IconButton
-                  label={t("agents.accounts.rename")}
-                  disabled={busy}
-                  onClick={() => {
-                    setNameDraft(r.name);
-                    setRenaming(true);
-                  }}
-                  className="size-8 rounded-lg"
-                  data-account-rename={r.key}
-                >
-                  <SquarePen size={16} />
-                </IconButton>
               )}
               <Badge variant={badge.variant}>{t(badge.label)}</Badge>
               {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}

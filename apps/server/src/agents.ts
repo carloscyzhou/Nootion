@@ -1961,6 +1961,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .set({
               ...hashed,
               revokedAt: null,
+              purgedAt: null,
               ...(input.computerId ? { computerId: input.computerId } : {}),
               ...(fp ? { accountFingerprint: fp } : {}),
             })
@@ -8480,6 +8481,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           state: nextDesired === "pause" ? "paused" : input.state,
           desiredAction: nextDesired,
           deletedAt: null,
+          purgedAt: null,
           clearOnDelete: false,
           maskedHandle: sanitizedHandle ?? existing.maskedHandle,
           fingerprint: input.fingerprint ?? existing.fingerprint,
@@ -8598,6 +8600,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       // Old runners synced failed, unpaired logins as stopped accounts. Allow later sync to fill them in.
       .filter((row) => {
         // Removed records without a signed-in account are not kept: later logins all report an account.
+        if (row.purgedAt) return false;
         if (row.deletedAt && !row.maskedHandle && !row.plan?.account?.label) return false;
         return Boolean(row.deletedAt || row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
       });
@@ -8744,7 +8747,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!isBuiltInCli(ident.kind)) continue;
       const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
       const handle = ident.plan?.account?.label ?? null;
-      // Agents that never showed a signed-in account stay off this list. Conversation agents are shown separately.
+      // Agents that never showed a signed-in account stay off this list. Thoroughly deleted records stay hidden.
+      if (ident.purgedAt) continue;
       if (!handle) continue;
       if (fp && shownFingerprints.has(`${ident.kind}:${fp}`)) continue;
       const member = db.select().from(agents).where(eq(agents.identityId, ident.id)).orderBy(asc(agents.createdAt)).get();
@@ -8779,6 +8783,69 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     return results.sort((a, b) => (a.environment === b.environment ? a.label.localeCompare(b.label) : a.environment === "host" ? -1 : 1));
+  }
+
+  /**
+   * Hides a removed CLI record from the account list. Agent rows, conversations and tasks stay.
+   */
+  function purgeRemovedAccount(
+    spaceId: string,
+    actorUserId: string,
+    accountRowId: string,
+    row: typeof runnerAccounts.$inferSelect | null,
+    now: Date,
+  ): { account: RunnerAccountInfo } {
+    if (accountRowId.startsWith("revoked-identity:")) {
+      const identId = accountRowId.slice("revoked-identity:".length);
+      const ident = db.select().from(agentIdentities).where(eq(agentIdentities.id, identId)).get();
+      if (!ident || ident.ownerUserId !== actorUserId) throw notFound();
+      db.update(agentIdentities).set({ purgedAt: now }).where(eq(agentIdentities.id, ident.id)).run();
+      const members = db.select({ id: agents.id }).from(agents).where(eq(agents.identityId, ident.id)).all();
+      if (members.length) {
+        db.update(runnerAccounts)
+          .set({ purgedAt: now, updatedAt: now })
+          .where(and(eq(runnerAccounts.ownerUserId, actorUserId), inArray(runnerAccounts.agentId, members.map((member) => member.id))))
+          .run();
+      }
+      const member = db.select().from(agents).where(eq(agents.identityId, ident.id)).orderBy(asc(agents.createdAt)).get();
+      notifySpaceUi(spaceId);
+      return {
+        account: {
+          id: accountRowId,
+          accountId: `revoked-${ident.kind}`,
+          ownerUserId: actorUserId,
+          label: member?.name ?? ident.name,
+          kind: ident.kind,
+          environment: "host",
+          machine: "",
+          runnerId: ident.runnerId ?? null,
+          agentId: member?.id ?? null,
+          identityId: ident.id,
+          agentName: member?.name ?? ident.name,
+          enabled: false,
+          state: "stopped",
+          desiredAction: null,
+          maskedHandle: ident.plan?.account?.label ?? null,
+          fingerprint: ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null,
+          quota: null,
+          plan: ident.plan ?? null,
+          lastHeartbeatAt: member?.lastHeartbeatAt ? member.lastHeartbeatAt.toISOString() : null,
+          deletedAt: (ident.revokedAt ?? now).toISOString(),
+          createdAt: ident.createdAt.toISOString(),
+          updatedAt: now.toISOString(),
+        },
+      };
+    }
+    if (!row || !row.deletedAt) throw new HttpError(404, "not_found", "Runner account not found.");
+    if (row.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can manage this runner account.");
+    db.update(runnerAccounts).set({ purgedAt: now, updatedAt: now }).where(eq(runnerAccounts.id, row.id)).run();
+    if (row.agentId) {
+      const linked = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, row.agentId)).get();
+      if (linked) db.update(agentIdentities).set({ purgedAt: now }).where(eq(agentIdentities.id, linked.identityId)).run();
+    }
+    notifySpaceUi(spaceId);
+    const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;
+    return { account: toRunnerAccountInfo(updated) };
   }
 
   function actOnRunnerAccount(
@@ -8835,6 +8902,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
           row = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, newId)).get();
         }
       }
+    }
+    if (input.action === "purge") {
+      return purgeRemovedAccount(spaceId, actorUserId, accountRowId, row ?? null, now);
     }
     if (!row || row.deletedAt) throw new HttpError(404, "not_found", "Runner account not found.");
     if (row.ownerUserId !== actorUserId) throw notYours("Only the account owner can manage this runner account.");

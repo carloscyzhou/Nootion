@@ -1,8 +1,8 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, SquarePen, Trash2 } from "lucide-react";
+import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import {
-  estimateTaskTokens,
+  dateTimeFormat,
   LOW,
   type MessageKey,
   sortPlanWindows,
@@ -34,7 +34,6 @@ import {
   quotaWindowKind,
   quotaWindowPeriod,
   quotaWindowScopeLabel,
-  StatusText,
 } from "./parts";
 import { leftText, Limit, whyNoPlan } from "./PlanUsage";
 import {
@@ -49,7 +48,7 @@ import {
   type QuotaHealth,
   type UnifiedAccountRow,
 } from "./RunnerControlSection";
-import { fmtTokens, UsageTable, usageText, usageToday } from "./Usage";
+import { fmtTokens, UsageTable, usageToday } from "./Usage";
 
 export const healthOf = healthOfAgent;
 
@@ -67,9 +66,6 @@ const COLUMN = "mx-auto max-w-5xl space-y-10";
 const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-4";
 const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @3xl:px-5";
 const AGENT_ROW = "flex h-16 w-full items-center gap-2.5 px-3 @3xl:gap-4 @3xl:px-5";
-const TASK_ROW =
-  "grid h-12 w-full grid-cols-[minmax(0,1fr)_7.5rem] items-center gap-x-3 px-4 @3xl:grid-cols-[minmax(0,1fr)_4.5rem_5.5rem_7.5rem_8.5rem_1rem] @3xl:px-5";
-const HOVER = "text-left transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
 const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";
 
 /** How many rows there were last time, so that what stands there while it loads is as tall as what comes. */
@@ -107,12 +103,11 @@ const pausedOf = (r: Pick<Row, "shown" | "account">) => !!r.shown?.paused || (!!
  */
 export function QuotaView({
   team,
-  tasks,
   spaces,
   onOpenAgent,
 }: {
   team: AgentInSpaces[];
-  tasks: AgentTaskInfo[];
+  tasks?: AgentTaskInfo[];
   spaces: AgentSpace[];
   onOpenAgent: (identityId: string) => void;
   /** Kept optional for caller compatibility; Runner binding is handled directly here. */
@@ -127,6 +122,7 @@ export function QuotaView({
   const [removing, setRemoving] = useState<AgentInfo | null>(null);
   const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
+  const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
 
   const runnersQuery = usePersonalRunners();
   const personalRunners = runnersQuery.data?.runners ?? [];
@@ -146,13 +142,14 @@ export function QuotaView({
   };
 
   const act = useMutation({
-    mutationFn: (vars: { id: string; action: "start" | "stop" | "restart" | "delete"; clearLocalConfig?: boolean }) =>
+    mutationFn: (vars: { id: string; action: "start" | "stop" | "restart" | "delete" | "purge"; clearLocalConfig?: boolean }) =>
       api<{ account: RunnerAccountInfo }>(spacePath(spaceId!, `/runner-accounts/${vars.id}/action`), {
         method: "POST",
         body: { action: vars.action, ...(vars.clearLocalConfig !== undefined ? { clearLocalConfig: vars.clearLocalConfig } : {}) },
       }),
     onSuccess: () => {
       setDeleting(null);
+      setPurging(null);
       setClearConfig(false);
       invalidateAccounts();
     },
@@ -205,49 +202,16 @@ export function QuotaView({
 
   const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
   const rows = grouped.allRows;
-  /** Removed CLI records that once showed a signed-in account. Fingerprint-only leftovers stay hidden. */
+  /** Removed CLI records that once showed a signed-in account. Conversation agents stay off this list. */
   const disconnected = accounts.filter((account) => account.deletedAt && Boolean(account.maskedHandle || account.plan?.account?.label));
-  const seenConversations = new Set(grouped.removed.map((row) => row.key));
-  const removedConversations = [
-    ...grouped.removed,
-    ...spaces
-      .flatMap((space) => space.allAgents)
-      .filter(
-        (agent) =>
-          agent.scope === "conversation" &&
-          !agent.parentAgentId &&
-          agent.ownerUserId === userId &&
-          (agent.revokedAt || agent.archived || agent.status === "offline") &&
-          !seenConversations.has(agent.identityId),
-      )
-      .map((agent) => ({
-        key: agent.identityId,
-        name: agent.name,
-        kind: agent.kind,
-        shown: agent,
-        entry: null,
-        account: null,
-        runnerId: null,
-        machine: "",
-        tokens: agent.budget.tokensUsedToday,
-        health: "offline" as const,
-        threshold: agent.dispatchQuotaThreshold ?? { enabled: false, minRemainingPercent: 15 },
-        thresholdReached: false,
-      })),
-  ].filter((row) => !disconnected.some((account) => account.identityId === row.shown?.identityId));
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
   // Only what is online, not paused, not limited, and not held by its own threshold counts as available.
   const availableCount = rows.filter((r) => r.health === "ok" && !pausedOf(r) && !r.thresholdReached).length;
   const limitedCount = rows.filter((r) => r.health === "low" || r.health === "out" || r.thresholdReached).length;
 
-  const topTasks = [...tasks]
-    .filter((x) => x.tokensUsed > 0 || x.status === "in_progress" || x.status === "claimed")
-    .sort((a, b) => b.tokensUsed - a.tokensUsed || (a.status === "in_progress" ? -1 : 1))
-    .slice(0, 10);
-
   const global = team.filter((a) => a.agent.scope !== "conversation");
-  const [agentsCount, tasksCount] = [rows.length, topTasks.length];
+  const [agentsCount, tasksCount] = [rows.length, 0];
   useEffect(() => {
     try {
       localStorage.setItem(ROWS_KEY, JSON.stringify({ plans: 0, bare: 0, agents: agentsCount, tasks: tasksCount }));
@@ -340,7 +304,7 @@ export function QuotaView({
           </Section>
         )}
 
-        {(disconnected.length > 0 || removedConversations.length > 0) && (
+        {disconnected.length > 0 && (
           <Section title={t("agents.quota.disconnected")}>
             <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
               <button
@@ -352,109 +316,74 @@ export function QuotaView({
               >
                 <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${disconnectedOpen ? "rotate-90" : ""}`} />
                 <span className="min-w-0 flex-1 truncate">{t("agents.quota.disconnected")}</span>
-                <span className="shrink-0 text-xs text-dim tabular-nums">
-                  {disconnected.length + removedConversations.length}
-                </span>
+                <span className="shrink-0 text-xs text-dim tabular-nums">{disconnected.length}</span>
               </button>
               {disconnectedOpen && (
                 <ul className="divide-y divide-line border-t border-line">
                   {disconnected.map((account) => {
                     const agent = account.agentId ? spaces.flatMap((space) => space.allAgents).find((item) => item.id === account.agentId) : null;
                     const shownName = agent?.name || account.agentName || account.label;
+                    const lastUsed = account.lastHeartbeatAt || account.deletedAt || account.updatedAt;
+                    const renameRow = agent
+                      ? {
+                          key: agent.identityId,
+                          name: agent.name,
+                          kind: agent.kind,
+                          shown: agent,
+                          entry: null,
+                          account,
+                          runnerId: account.runnerId ?? null,
+                          machine: account.machine,
+                          tokens: 0,
+                          health: "offline" as const,
+                          threshold: agent.dispatchQuotaThreshold ?? { enabled: false, minRemainingPercent: 15 },
+                          thresholdReached: false,
+                        }
+                      : null;
                     return (
                       <li key={account.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-disconnected-account={account.id}>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-ink" title={shownName}>
-                            {shownName}
-                          </p>
-                          <p className="truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
-                            {account.maskedHandle || account.kind}
+                          {renameRow && agent?.ownerUserId === userId ? (
+                            <RemovedRename
+                              name={shownName}
+                              busy={renameAccount.isPending}
+                              onRename={(name) => saveRename(renameRow, name)}
+                            />
+                          ) : (
+                            <p className="truncate text-sm font-medium text-ink" title={shownName}>
+                              {shownName}
+                            </p>
+                          )}
+                          <p className="flex min-w-0 items-center gap-2 truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
+                            <span className="truncate">{account.maskedHandle || account.kind}</span>
+                            {lastUsed && (
+                              <span className="shrink-0 tabular-nums">
+                                {t("agents.quota.lastUsed", { date: dateTimeFormat({ dateStyle: "medium" }).format(new Date(lastUsed)) })}
+                              </span>
+                            )}
                           </p>
                         </div>
-                        {agent && agent.ownerUserId === userId && (
-                          <RemovedRename
-                            name={agent.name}
-                            busy={renameAccount.isPending}
-                            onRename={(name) =>
-                              saveRename(
-                                {
-                                  key: agent.identityId,
-                                  name: agent.name,
-                                  kind: agent.kind,
-                                  shown: agent,
-                                  entry: null,
-                                  account,
-                                  runnerId: account.runnerId ?? null,
-                                  machine: account.machine,
-                                  tokens: 0,
-                                  health: "offline",
-                                  threshold: agent.dispatchQuotaThreshold ?? { enabled: false, minRemainingPercent: 15 },
-                                  thresholdReached: false,
-                                },
-                                name,
-                              )
-                            }
-                          />
+                        {account.ownerUserId === userId && (
+                          <IconButton
+                            label={t("agents.quota.purge")}
+                            disabled={act.isPending}
+                            className="size-8"
+                            onClick={() => {
+                              act.reset();
+                              setPurging(account);
+                            }}
+                            data-removed-purge={account.id}
+                          >
+                            <Trash2 size={15} />
+                          </IconButton>
                         )}
                       </li>
                     );
                   })}
-                  {removedConversations.map((row) => (
-                    <li key={row.key} className="flex h-14 min-w-0 items-center gap-3 px-4" data-removed-conversation={row.key}>
-                      <div className="min-w-0 flex-1">
-                        <p className="truncate text-sm font-medium text-ink" title={row.name}>
-                          {row.name}
-                        </p>
-                        <p className="truncate text-xs text-dim">{t("agents.quota.conversationAgent")}</p>
-                      </div>
-                      {row.shown && row.shown.ownerUserId === userId && (
-                        <RemovedRename name={row.name} busy={renameAccount.isPending} onRename={(name) => saveRename(row, name)} />
-                      )}
-                    </li>
-                  ))}
                 </ul>
               )}
-              <ErrorText error={renameAccount.error} />
+              <ErrorText error={renameAccount.error || act.error} />
             </div>
-          </Section>
-        )}
-
-        {topTasks.length > 0 && (
-          <Section title={t("agents.quota.panel.topTasks")}>
-            <ul className={`${cardClass} divide-y divide-line overflow-hidden`} data-quota-tasks>
-              {topTasks.map((task) => {
-                const est = estimateTaskTokens(task);
-                const over = !!(task.tokenBudget && (est ?? task.tokensUsed) > task.tokenBudget);
-                const estText = est !== null ? t("agents.quota.panel.estimated", { tokens: fmtTokens(est) }) : "";
-                const limitTip = [
-                  usageText(task.tokensUsed),
-                  estText,
-                  task.tokenBudget ? `${t("agents.task.budget")}: ${fmtTokens(task.tokenBudget)}` : "",
-                ]
-                  .filter(Boolean)
-                  .join("\n");
-                return (
-                  <li key={task.id}>
-                    <button type="button" onClick={() => spaces.find((s) => s.spaceId === task.spaceId)?.openTask(task.id)} className={`${TASK_ROW} ${HOVER}`}>
-                      <span className="min-w-0 truncate text-sm font-medium text-ink" title={task.title}>
-                        {task.title}
-                      </span>
-                      <StatusText status={task.status} className="truncate text-xs @max-3xl:hidden" />
-                      <span className="flex min-w-0 justify-end @max-3xl:hidden" data-task-over-slot>
-                        {over && <Badge variant="warn">{t("agents.quota.panel.overBudget")}</Badge>}
-                      </span>
-                      <span className="min-w-0 truncate text-right text-xs whitespace-nowrap text-dim tabular-nums @max-3xl:hidden" title={limitTip} data-task-estimate>
-                        {estText}
-                      </span>
-                      <span className="min-w-0 truncate text-right text-xs whitespace-nowrap text-dim tabular-nums" title={limitTip}>
-                        {usageText(task.tokensUsed)}
-                      </span>
-                      <ChevronRight size={16} className="shrink-0 text-dim @max-3xl:hidden" />
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
           </Section>
         )}
       </div>
@@ -482,6 +411,30 @@ export function QuotaView({
               </Button>
               <Button variant="danger" disabled={remove.isPending} onClick={() => remove.mutate(removing)} data-remove-agent-confirm>
                 {t("agents.accounts.removeAgent")}
+              </Button>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {purging && (
+        <Modal title={t("agents.quota.purge")} onClose={() => setPurging(null)}>
+          <div className="space-y-4">
+            <p className="text-sm text-ink [overflow-wrap:anywhere]">
+              {t("agents.quota.purgeConfirm", { name: purging.agentName || purging.label })}
+            </p>
+            <ErrorText error={act.error} />
+            <div className="flex justify-end gap-2">
+              <Button variant="plain" onClick={() => setPurging(null)}>
+                {t("common.cancel")}
+              </Button>
+              <Button
+                variant="danger"
+                disabled={act.isPending}
+                onClick={() => act.mutate({ id: purging.id, action: "purge" })}
+                data-removed-purge-confirm
+              >
+                {t("agents.quota.purge")}
               </Button>
             </div>
           </div>
@@ -736,24 +689,25 @@ function RowMain({
   );
 }
 
-/** Compact rename control for a removed agent, so a later login can reuse the old name. */
+/** Click the removed agent's name to rename it, so a later login can reuse the old name. */
 function RemovedRename({ name, busy, onRename }: { name: string; busy: boolean; onRename: (name: string) => void | Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(name);
   if (!editing) {
     return (
-      <IconButton
-        label={t("agents.accounts.rename")}
+      <button
+        type="button"
         disabled={busy}
-        className="size-8 rounded-lg"
+        className="block max-w-full truncate text-left text-sm font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+        title={t("agents.accounts.rename")}
         onClick={() => {
           setDraft(name);
           setEditing(true);
         }}
         data-removed-rename
       >
-        <SquarePen size={16} />
-      </IconButton>
+        {name}
+      </button>
     );
   }
   return (
@@ -878,7 +832,6 @@ function Metric({ label, value, bad }: { label: string; value: string; bad?: boo
 
 /** The panel while it loads: its titles as they will be, grey bars for what isn't known yet. */
 export function QuotaSkeleton() {
-  const [rows] = useState(lastRows);
   return (
     <div className={BODY}>
       <div className={COLUMN}>
@@ -901,24 +854,6 @@ export function QuotaSkeleton() {
         <Section title={t("agents.runner.section")}>
           <RunnerControlSkeleton />
         </Section>
-        {rows.tasks > 0 && (
-          <Section title={t("agents.quota.panel.topTasks")}>
-            <div className={`${cardClass} divide-y divide-line`}>
-              {Array.from({ length: rows.tasks }, (_, i) => (
-                <div key={i}>
-                  <div className={TASK_ROW}>
-                    <SkeletonBar className="h-3 w-1/2" />
-                    <SkeletonBar className="h-3 w-12 @max-3xl:hidden" />
-                    <span className="@max-3xl:hidden" />
-                    <SkeletonBar className="ml-auto h-3 w-16 @max-3xl:hidden" />
-                    <SkeletonBar className="ml-auto h-3 w-20" />
-                    <span className="@max-3xl:hidden" />
-                  </div>
-                </div>
-              ))}
-            </div>
-          </Section>
-        )}
       </div>
     </div>
   );

@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { groupAccountsByRunnerAndCli, RunnerAccountBlock, ThresholdModal } from "../src/agents/RunnerControlSection";
+import { groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -858,7 +858,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(grouped.removed).toEqual([]);
   });
 
-  it("drops a revoked agent that never had a CLI account, and keeps inactive conversation agents", () => {
+  it("drops a revoked agent that never had a CLI account, and hides conversation agents", () => {
     const now = new Date("2026-12-31T12:00:00Z");
     const mkAgent = (id: string, name: string, extra: Partial<AgentInfo> = {}): AgentInSpaces => {
       const a = {
@@ -895,7 +895,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     );
     expect(grouped.allRows.map((row) => row.name)).toEqual([]);
     expect(grouped.unattached).toEqual([]);
-    expect(grouped.removed.map((row) => row.name)).toEqual(["chat-helper"]);
+    expect(grouped.removed).toEqual([]);
   });
 
   it("keeps one row when two runner accounts share the same CLI fingerprint", () => {
@@ -925,6 +925,16 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const grouped = groupAccountsByRunnerAndCli(runners, team, accounts, now);
     expect(grouped.allRows).toHaveLength(1);
     expect(grouped.byRunner.get("r1")?.get("claude-code")).toHaveLength(1);
+  });
+
+  it("asks for an update only when the server and local runner versions differ, and hides finished runner commands", () => {
+    expect(runnerNeedsUpdate("aaa", "aaa")).toBe(false);
+    expect(runnerNeedsUpdate("aaa", "bbb")).toBe(true);
+    expect(runnerNeedsUpdate("", "bbb")).toBe(false);
+    const done = { id: "c1", runnerId: "r1", type: "runner_update", status: "succeeded", progress: "done" } as never;
+    const running = { id: "c2", runnerId: "r1", type: "runner_restart", status: "running", progress: "" } as never;
+    expect(visibleRunnerCommand([done])).toBeNull();
+    expect(visibleRunnerCommand([done, running])?.id).toBe("c2");
   });
 
   it("blocks a new dispatch only when the matching window is at or below its own floor", () => {
@@ -1096,7 +1106,8 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
       }),
     );
     expect(accountHtml).toContain("data-account-rename=\"id-1\"");
-    expect(accountHtml).toContain("Rename");
+    expect(accountHtml).toContain("carlos-2");
+    expect(accountHtml).not.toContain("Rename</");
 
     const modalHtml = renderToStaticMarkup(
       createElement(ThresholdModal, {

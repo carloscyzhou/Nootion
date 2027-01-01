@@ -689,4 +689,34 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(ownerRunners[0].workspaceConfig.defaultDir).toBe("/Users/owner/Work");
     expect((await teammate.get("/api/runner-control/runners")).json().runners).toEqual([]);
   });
+
+  it("closes a restart command once the runner comes back with a new boot time", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner("mac-restart");
+    const first = await app.inject({
+      method: "POST",
+      url: "/api/runner/heartbeat",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: { runnerVersion: "abc12345", bootedAt: "2027-01-01T00:00:00.000Z" },
+    });
+    expect(first.statusCode).toBe(200);
+    const cmd = await owner.post(`/api/runner-control/runners/${runnerId}/commands`, { type: "runner_restart" });
+    expect(cmd.statusCode).toBe(200);
+    const cmdId = cmd.json().command.id as string;
+    const running = await app.inject({
+      method: "POST",
+      url: `/api/runner/commands/${cmdId}/update`,
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: { status: "running", progress: "Restarting personal runner..." },
+    });
+    expect(running.statusCode).toBe(200);
+    const back = await app.inject({
+      method: "POST",
+      url: "/api/runner/heartbeat",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: { runnerVersion: "abc12345", bootedAt: "2027-01-01T00:01:00.000Z" },
+    });
+    expect(back.statusCode).toBe(200);
+    const listed = (await owner.get("/api/runner-control/runners")).json().commands as { id: string; status: string }[];
+    expect(listed.find((item) => item.id === cmdId)?.status).toBe("succeeded");
+  });
 });

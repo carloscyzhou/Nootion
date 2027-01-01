@@ -325,6 +325,8 @@ export class PersonalRunnerControl {
   private cliCheckTimer: NodeJS.Timeout | null = null;
   private pollAbort: AbortController | null = null;
   private lastCliTools: RunnerCliToolInfo[] = [];
+  /** When this process started, sent on every heartbeat so the server can close a restart the old process left open. */
+  private readonly bootedAt = new Date().toISOString();
 
   constructor(private readonly opts: PersonalRunnerControlOptions) {}
 
@@ -384,6 +386,7 @@ export class PersonalRunnerControl {
       arch: process.arch,
       runnerVersion,
       workspaceConfig,
+      bootedAt: this.bootedAt,
       ...(cliTools ? { cliTools } : {}),
     });
     if (res.status === 401) {
@@ -739,6 +742,7 @@ export class PersonalRunnerControl {
     }
 
     if (cmd.type === "runner_restart") {
+      await this.updateCommand(cmd.id, { status: "running", progress: "Restarting personal runner..." });
       await this.updateCommand(cmd.id, { status: "succeeded", progress: "Restarting personal runner..." });
       if (this.opts.onRestart) await this.opts.onRestart();
       else restartRunnerProcess();
@@ -793,6 +797,8 @@ export class PersonalRunnerControl {
       else stopService(this.opts.home);
       return;
     }
+
+    await this.updateCommand(cmd.id, { status: "failed", error: `Unsupported command "${cmd.type}".` });
   }
 
   private async handleLoginStart(cmd: RunnerCommandInfo): Promise<void> {
