@@ -459,7 +459,7 @@ export function createRunnerControl(app: FastifyInstance) {
           inArray(runnerCommands.type, ["runner_update", "runner_restart"]),
           or(
             eq(runnerCommands.status, "running"),
-            and(eq(runnerCommands.type, "runner_update"), eq(runnerCommands.status, "failed"),
+            and(eq(runnerCommands.status, "failed"),
               eq(runnerCommands.error, "Runner confirmation timed out")),
           ),
         ),
@@ -470,7 +470,8 @@ export function createRunnerControl(app: FastifyInstance) {
       if (typeof origin !== "string" || !(Date.parse(boot) > Date.parse(origin))) continue;
       const expected = row.result?.nextHash;
       // A delayed heartbeat can still prove that the exact staged build started.
-      if (row.status === "failed" && (!row.result?.bootedAt || typeof expected !== "string" || !expected)) continue;
+      if (row.status === "failed" && (!row.result?.bootedAt ||
+        (row.type === "runner_update" && (typeof expected !== "string" || !expected)))) continue;
       if (row.type === "runner_update" && typeof expected === "string" && expected && expected.slice(0, 12) !== version) continue;
       if (row.result?.staging === true) continue;
       db.update(runnerCommands)

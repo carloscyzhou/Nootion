@@ -713,6 +713,23 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(service.listForOwner(userId, now + 364_000).commands[0]?.status).toBe("failed");
   });
 
+  it("reconciles a late restart only with a new boot", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner();
+    const service = app.runnerControl;
+    const runner = service.authenticateRunner(runnerToken);
+    const userId = await owner.id();
+    const now = Date.now();
+    const cmd = service.enqueueCommand(userId, runnerId, { type: "runner_restart" }, now);
+    const bootedAt = new Date(now).toISOString();
+    service.updateCommandFromRunner(runner, cmd.id, { status: "running", result: { bootedAt } }, now);
+    const read = () => service.getCommandForOwner(userId, cmd.id);
+    service.heartbeat(runner, { bootedAt }, now + 181_000);
+    expect(read().status).toBe("failed");
+    const next = new Date(now + 182_000).toISOString();
+    service.heartbeat(runner, { bootedAt: next }, now + 183_000);
+    expect(read()).toMatchObject({ status: "succeeded", error: null });
+  });
+
   it("reconciles a late update only with a new boot on the expected build", async () => {
     const { runnerId, runnerToken } = await bindOwnerRunner();
     const service = app.runnerControl;

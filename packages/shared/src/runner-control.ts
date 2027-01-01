@@ -47,13 +47,12 @@ export function supportsGateway(kind: string): kind is (typeof gatewayKinds)[num
   return gatewayKinds.some((k) => k === kind);
 }
 
-/** Keep credentials out of URLs. Plain HTTP is only for a local relay. */
+/** Keep credentials out of URLs. */
 export function gatewayBaseUrl(kind: string, raw: unknown): string | null {
   if (!supportsGateway(kind) || typeof raw !== "string" || raw.length > 500 || /[?#\\\s]/.test(raw)) return null;
   try {
     const url = new URL(raw);
-    const local = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-    if (url.username || url.password || (url.protocol !== "https:" && !(local && url.protocol === "http:"))) return null;
+    if (!/^https?:\/\//i.test(raw) || url.username || url.password || !["https:", "http:"].includes(url.protocol)) return null;
     const base = url.href.replace(/\/+$/, "");
     if (kind === "codex") return url.pathname === "/" ? base + "/v1" : base;
     return base.replace(kind === "claude-code" ? /\/v1$/ : /\/v1beta$/, "");

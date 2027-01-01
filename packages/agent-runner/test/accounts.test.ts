@@ -508,10 +508,11 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
 
 describe("API key login", () => {
   it("rejects unsafe or unsupported gateways", () => {
-    for (const url of ["http://host.test", "https://key@host.test", "https://host.test/?key=secret", "file:///tmp", "https://host.test/#data"]) {
+    for (const url of ["ftp://host.test", "https://key@host.test", "https://host.test/?key=secret", "file:///tmp", "https://host.test/#data"]) {
       expect(gatewayBaseUrl("codex", url)).toBeNull();
     }
     expect(gatewayBaseUrl("grok-build", "https://host.test")).toBeNull();
+    expect(gatewayBaseUrl("codex", "http://host.test/v1")).toBe("http://host.test/v1");
     expect(gatewayBaseUrl("codex", "http://localhost:8080")).toBe("http://localhost:8080/v1");
   });
 

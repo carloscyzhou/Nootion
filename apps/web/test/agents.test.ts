@@ -1003,6 +1003,9 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const running = { id: "c2", runnerId: "r1", type: "runner_restart", status: "running", progress: "" } as never;
     const timeout = { id: "c0", runnerId: "r1", type: "runner_update", status: "failed" } as never;
     expect(keyLoginText({ type: "account_login_gateway", status: "pending" } as never)).not.toContain("account_login_gateway");
+    const expired = { type: "runner_update", status: "failed", error: "Runner confirmation timed out", createdAt: new Date(0).toISOString() } as never;
+    expect(visibleRunnerCommand([expired], new Date(181000).toISOString())).toBe(expired);
+    expect(visibleRunnerCommand([expired], new Date(361000).toISOString())).toBeNull();
     expect(visibleRunnerCommand([done, { type: "runner_restart", status: "failed", error: "Runner confirmation timed out" } as never])).toBeNull();
     expect(visibleRunnerCommand([timeout])?.id).toBe("c0");
     expect(visibleRunnerCommand([done, timeout])).toBeNull();

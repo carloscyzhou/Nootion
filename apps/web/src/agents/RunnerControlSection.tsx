@@ -239,10 +239,13 @@ export function runnerNeedsUpdate(serverVersion: string, localVersion: string | 
 }
 
 /** The command the runner card should show: one still in flight, or a failure. Finished work stays off the card. */
-export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[]): RunnerCommandInfo | null {
+export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[], lastSeenAt?: string | null): RunnerCommandInfo | null {
   return (
     commands.find((command) => command.status === "waiting_callback" || command.status === "running" || command.status === "pending") ??
     commands.find((command, index) => command.status === "failed" &&
+      // Keep the failure in history, but stop pinning it after fresh heartbeats.
+      !(lastSeenAt && command.error === "Runner confirmation timed out" &&
+        Date.parse(lastSeenAt) - Date.parse(command.createdAt) > 2 * runnerCommandTimeout(command.type, "running")) &&
       !commands.slice(0, index).some((newer) => newer.status === "succeeded" &&
         (newer.type === command.type || (command.error === "Runner confirmation timed out" &&
           (newer.type === "runner_update" || newer.type === "runner_restart"))))) ??
@@ -504,7 +507,7 @@ export function RunnerControlSection({
         const online = runner.status === "online";
         const tools = normalizedTools(runner);
         const runnerCmds = commands.filter((c) => c.runnerId === runner.id);
-        const activeCmd = visibleRunnerCommand(runnerCmds);
+        const activeCmd = visibleRunnerCommand(runnerCmds, online ? runner.lastSeenAt : null);
         const updateAvailable = runnerNeedsUpdate(servedRunnerVersion, runner.runnerVersion);
         const maintenance = runnerCmds.find(maintenanceInFlight);
         const maintenanceTimeout = !maintenance && activeCmd?.status === "failed" && activeCmd.error === "Runner confirmation timed out";
@@ -1986,6 +1989,7 @@ export function RemoteLoginModal({
   const keyLogin = cliSupportsKeyLogin(kind);
   const [baseUrl, setBaseUrl] = useState("");
   const custom = supportsGateway(kind) && Boolean(baseUrl.trim());
+  const insecureHttp = custom && /^http:/i.test(baseUrl.trim());
   const invalidUrl = custom && !gatewayBaseUrl(kind, baseUrl.trim());
 
   const startLogin = useMutation({
@@ -2167,8 +2171,8 @@ export function RemoteLoginModal({
                     className={`${inputClass} font-mono text-xs`}
                     data-remote-login-base-url
                   />
-                  <span className={`block h-8 text-xs ${invalidUrl ? "text-bad" : "text-dim"}`}>
-                    {t(invalidUrl ? "agents.runner.cli.gatewayInvalid" : "agents.runner.cli.gatewayHint")}
+                  <span className={`block h-8 text-xs ${invalidUrl ? "text-bad" : insecureHttp ? "text-warn" : "text-dim"}`}>
+                    {t(invalidUrl ? "agents.runner.cli.gatewayInvalid" : insecureHttp ? "agents.runner.cli.gatewayHttp" : "agents.runner.cli.gatewayHint")}
                   </span>
                 </label>
               )}
