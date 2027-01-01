@@ -1410,7 +1410,15 @@ export function createAgentChats(app: FastifyInstance) {
           .returning()
           .get();
         if (result.agentId && result.agentId !== chat.agentId) transferReviews(chat, result.agentId);
-        if (result.agentId && result.agentId !== chat.agentId) handOffIdleOpenMessages(result);
+        if (result.agentId && result.agentId !== chat.agentId) {
+          const previous = chat.agentId ? teamOf(chat.ownerUserId, spaceId).find((agent) => agent.id === chat.agentId) : undefined;
+          const exhausted = quotaOut(previous?.quota);
+          handOffIdleOpenMessages(result, exhausted);
+          if (exhausted) {
+            liveActivity.delete(id);
+            unresponsiveState.delete(id);
+          }
+        }
         return result;
       });
       if (compactChanged || modelChanged || agentChanged) {
@@ -1439,7 +1447,9 @@ export function createAgentChats(app: FastifyInstance) {
           if (effortChanged) {
             parts.push(`思考深度：${chat.effort || "默认"} → ${updated.effort || "默认"}`);
           }
-          const suffix = waiting(chat.id) ? "（当前回复完成后下一轮生效）" : "（下一轮生效）";
+          const previous = chat.agentId ? teamOf(chat.ownerUserId, spaceId).find((agent) => agent.id === chat.agentId) : undefined;
+          const exhaustedHandoff = agentChanged && quotaOut(previous?.quota);
+          const suffix = exhaustedHandoff ? "" : waiting(chat.id) ? "（当前回复完成后下一轮生效）" : "（下一轮生效）";
           db.insert(agentMessages)
             .values({
               id: `sw-${randomUUID()}`,

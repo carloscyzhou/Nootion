@@ -4090,6 +4090,7 @@ export const fr: Messages = {
   "agents.chat.noAgents": "Connecte un agent pour discuter",
   "agents.chat.placeholder": "Message à {name}",
   "agents.chat.waiting": "{name} répond",
+  "agents.chat.switching": "Passage à {name}",
   "agents.chat.away": "{name} est hors ligne et répondra à son retour",
   "agents.chat.retry": "Redemander",
   "agents.chat.edit": "Modifier",

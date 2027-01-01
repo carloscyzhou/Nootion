@@ -823,6 +823,7 @@ export function RunnerControlSection({
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
                           plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
+                          quota={cliAccounts.length > 0 && cliAccounts.every((row) => quotaOut(row.shown?.quota)) ? { state: "exhausted" } : null}
                           kind={tool.kind}
                         />
                       </div>
@@ -919,6 +920,7 @@ export function RunnerControlSection({
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
                           plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
+                          quota={cliAccounts.length > 0 && cliAccounts.every((row) => quotaOut(row.shown?.quota)) ? { state: "exhausted" } : null}
                           kind={kind}
                         />
                       </div>
@@ -1331,7 +1333,7 @@ export function RunnerAccountBlock({
       {windows.length > 0 ? (
         <ul className={LIMITS} data-account-limits={r.key}>
           {windows.map((w, i) => (
-            <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
+            <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} plan={plan} quota={shown?.quota} />
           ))}
         </ul>
       ) : why && (

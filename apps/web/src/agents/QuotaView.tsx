@@ -600,7 +600,7 @@ export function AgentRow({
           ) : (
             <ul className={LIMITS} data-row-limits>
               {sortPlanWindows(shownPlan?.windows ?? [], shown!.kind).map((w, i) => (
-                <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
+                <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} plan={shownPlan} quota={shown?.quota} />
               ))}
             </ul>
           )}

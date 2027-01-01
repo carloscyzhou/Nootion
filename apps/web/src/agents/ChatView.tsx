@@ -402,10 +402,24 @@ export function mergeOptimisticMessages(
   return { messages: merged, optimisticById };
 }
 
-/** Each answer right after what it answers, also when more was asked before it came. */
+/**
+ * Each answer right after what it answers, also when more was asked before it came.
+ * A later agent switch stays in front of the new agent's reply.
+ *
+ * @param messages Conversation messages in any order.
+ * @returns Messages ordered for display.
+ */
 export function inTurn(messages: AgentMessageInfo[]): AgentMessageInfo[] {
   const seqOf = new Map(messages.filter((m) => m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)).map((m) => [m.id, m.seq]));
-  const place = (m: AgentMessageInfo) => (m.fromType === "agent" && !isReceipt(m) && m.replyToId ? (seqOf.get(m.replyToId) ?? m.seq) : m.seq);
+  const switchSeqs = messages.filter(isSwitchNotice).map((m) => m.seq);
+  const place = (m: AgentMessageInfo) => {
+    if (m.fromType === "agent" && !isReceipt(m) && m.replyToId) {
+      const asked = seqOf.get(m.replyToId) ?? m.seq;
+      const intervening = switchSeqs.filter((seq) => seq > asked && seq < m.seq);
+      return intervening.length ? Math.max(...intervening) : asked;
+    }
+    return m.seq;
+  };
   return [...messages].sort((a, b) => place(a) - place(b) || a.seq - b.seq);
 }
 
@@ -1309,6 +1323,9 @@ function Conversation({
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
+  const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
+  const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
+  const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
   const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
@@ -1948,7 +1965,7 @@ function Conversation({
                   const opt = optimisticById.get(m.id);
                   const replyInfo = m.fromType === "agent" ? states.reply.get(m.id) : undefined;
                   const showReplyContext = Boolean(replyInfo && (replyInfo.settledCount > 1 || (replyInfo.target && prevTalk?.id !== replyInfo.target.id)));
-                  const liveTools = !liveReplyToId || liveReplyToId === m.id ? (read.data?.liveActivity?.tools ?? []) : [];
+                  const liveTools = !liveReplyToId || liveReplyToId === m.id || (m.id === liveAnchorId && liveReplyToId === answered?.id) ? (read.data?.liveActivity?.tools ?? []) : [];
                   return (
                     <Fragment key={m.id}>
                       {read.data?.chat.summary && i === messages.findIndex((x) => x.seq > read.data.chat.summarizedSeq) && (
@@ -1977,8 +1994,8 @@ function Conversation({
                       {m === lastTalk && !waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && m.fromType === "agent" && (
                         <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
                       )}
-                      {m === answered && answeringAgent && (
-                        <li className="space-y-1.5" role="status" data-chat-waiting={m.id}>
+                      {m.id === liveAnchorId && answeringAgent && answered && (
+                        <li className="space-y-1.5" role="status" data-chat-waiting={answered.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
                             <AgentMark kind={answeringAgent.kind} size={20} agent={answeringAgent} />
                             {answeringAgent.status === "offline" ? (
@@ -1986,9 +2003,9 @@ function Conversation({
                             ) : (
                               <span className="truncate font-medium text-ink">{answeringAgent.name}</span>
                             )}
-                            {(humanState?.mergedCount ?? 0) > 0 && (
+                            {(states.human.get(answered.id)?.mergedCount ?? 0) > 0 && (
                               <span className="truncate text-xs text-dim" data-chat-merging>
-                                {t("agents.chat.merging", { count: humanState!.mergedCount! })}
+                                {t("agents.chat.merging", { count: states.human.get(answered.id)!.mergedCount! })}
                               </span>
                             )}
                             {queued.length > 0 && (
@@ -1997,25 +2014,30 @@ function Conversation({
                               </span>
                             )}
                           </div>
-                          {quotaOut(answeringAgent.quota) ? (
+                          {handingOver ? (
+                            <p className="flex h-6 items-center gap-1.5 text-xs text-dim" data-chat-switching="">
+                              <Loader2 size={14} className="animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+                              {t("agents.chat.switching", { name: answeringAgent.name })}
+                            </p>
+                          ) : quotaOut(answeringAgent.quota) ? (
                             <>
                               <ChatQuotaNotice agent={answeringAgent} />
-                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={m.createdAt} />}
+                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={answered.createdAt} />}
                             </>
                           ) : (
                             answeringAgent.status !== "offline" && (
                               <ChatProcessLog
                                 tools={liveTools}
                                 active
-                                since={m.createdAt}
-                                claimed={answeringAgent.runningTaskIds.includes(m.threadId)}
-                                queuedBehind={!answeringAgent.runningTaskIds.includes(m.threadId) && answeringAgent.runningTaskIds.length > 0}
-                                updated={!liveReplyToId || liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
-                                heartbeat={!liveReplyToId || liveReplyToId === m.id ? read.data?.liveActivity?.heartbeatAt : undefined}
+                                since={answered.createdAt}
+                                claimed={answeringAgent.runningTaskIds.includes(answered.threadId)}
+                                queuedBehind={!answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0}
+                                updated={!liveReplyToId || liveReplyToId === answered.id ? read.data?.liveActivity?.at : undefined}
+                                heartbeat={!liveReplyToId || liveReplyToId === answered.id ? read.data?.liveActivity?.heartbeatAt : undefined}
                               />
                             )
                           )}
-                          <AgentTalks talks={mergedTalks[m.threadId.slice("chat:".length)] ?? NO_TALKS} />
+                          <AgentTalks talks={mergedTalks[answered.threadId.slice("chat:".length)] ?? NO_TALKS} />
                         </li>
                       )}
                     </Fragment>

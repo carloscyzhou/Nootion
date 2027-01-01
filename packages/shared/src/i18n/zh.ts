@@ -3999,6 +3999,7 @@ export const zh: Catalogue = {
   "agents.chat.noAgents": "连接一个 Agent 后即可对话",
   "agents.chat.placeholder": "发消息给 {name}",
   "agents.chat.waiting": "{name} 正在回复",
+  "agents.chat.switching": "正在交给 {name}",
   "agents.chat.away": "{name} 离线，上线后回复",
   "agents.chat.retry": "重试",
   "agents.chat.edit": "编辑",

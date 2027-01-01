@@ -1,9 +1,9 @@
-import { extraUsageCents, intlLocale, isApiKeyAccountLabel, LOW, leftOf, PLAN_TOLD_BY, planWithoutApiKeyWindows, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { extraUsageCents, intlLocale, isApiKeyAccountLabel, LOW, leftOf, PLAN_TOLD_BY, planWithoutApiKeyWindows, sortPlanWindows, t, type AgentInfo, type AgentPlan, type AgentPlanWindow, type AgentQuota } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
 import type { AgentInSpaces } from "./data";
-import { AgentMark, Ago, cardClass, clock, kindName, quotaText } from "./parts";
+import { AgentMark, Ago, cardClass, clock, kindName, quotaText, shownWindowLeft } from "./parts";
 
 const unit = (value: number, of: "minute" | "hour" | "day") =>
   new Intl.NumberFormat(intlLocale(), { style: "unit", unit: of, unitDisplay: "long" }).format(value);
@@ -134,7 +134,7 @@ export function PlanUsage({ agents }: { agents: AgentInSpaces[] }) {
               </div>
               <ul className={cells(windows.length)}>
                 {windows.map((w, i) => (
-                  <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} />
+                  <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} plan={agent.plan} quota={agent.quota} />
                 ))}
               </ul>
             </li>
@@ -195,8 +195,16 @@ export function resetSpan(at: string, now = new Date()): string | null {
   return parts.join(" ") || unit(1, "minute");
 }
 
-export function Limit({ window: w }: { window: AgentPlanWindow }) {
-  const { percent, begun } = leftOf(w);
+/**
+ * One plan window: remaining share, meter, and reset time.
+ *
+ * @param window Plan window to show.
+ * @param plan Full plan of the account, so an exhausted window can be shown as empty.
+ * @param quota Live quota state; exhausted accounts do not keep a leftover percent.
+ */
+export function Limit({ window: w, plan, quota }: { window: AgentPlanWindow; plan?: AgentPlan | null; quota?: Pick<AgentQuota, "state"> | null }) {
+  const { begun } = leftOf(w);
+  const percent = shownWindowLeft(w, plan, quota);
   const money = extraUsageCents(w);
   const name = windowName(w);
   const { length, name: of } = windowParts(w);

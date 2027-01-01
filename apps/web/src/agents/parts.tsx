@@ -370,6 +370,28 @@ export function limitingWindow(
   return { windows, lowest, percent };
 }
 
+/**
+ * Remaining percent shown for one plan window.
+ * An exhausted account reports 0 on the window that ran out, even if the CLI still says a leftover percent.
+ *
+ * @param window Plan window being displayed.
+ * @param plan Full plan, used to find the window that ran out.
+ * @param quota Live quota state of the account.
+ * @returns Remaining percent, or null when that window has no current reading.
+ */
+export function shownWindowLeft(
+  window: AgentPlanWindow,
+  plan?: AgentPlan | null,
+  quota?: Pick<AgentQuota, "state"> | null,
+): number | null {
+  const left = leftOf(window).percent;
+  if (left === null) return null;
+  if (!quotaOut(quota ?? null) || extraUsageCents(window)) return left;
+  const known = (plan?.windows ?? [window]).flatMap((item) => (extraUsageCents(item) ? [] : (leftOf(item).percent ?? [])));
+  const least = known.length ? Math.min(...known) : left;
+  return left <= least ? 0 : left;
+}
+
 export interface QuotaRingEntry {
   percent: number;
   kind: QuotaWindowKind | null;
@@ -380,7 +402,7 @@ export interface QuotaRingEntry {
 /** Pick representative short (e.g. 5h) and long (e.g. 7d) remaining windows in short-before-long order. */
 export function quotaRingWindows(
   plan?: AgentPlan | null,
-  quota?: AgentQuota | null,
+  quota?: Pick<AgentQuota, "state"> | null,
   kind?: AgentKind,
   model?: string,
 ): { windows: AgentPlanWindow[]; entries: QuotaRingEntry[]; lowest: AgentPlanWindow | null; percent: number | null } {
@@ -425,10 +447,11 @@ export function quotaRingWindows(
 }
 
 /** Multi-line localized breakdown of every plan window, clearly distinguishing short-term vs weekly quota. */
-export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: AgentQuota | null, fallbackPct?: number | null): string {
+export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: (Pick<AgentQuota, "state"> & Partial<AgentQuota>) | null, fallbackPct?: number | null): string {
   const lines = windows
     .map((w) => {
-      const { percent: left, begun } = leftOf(w);
+      const left = shownWindowLeft(w, { windows: [...windows], at: "" }, quota);
+      const { begun } = leftOf(w);
       const scope = quotaWindowScopeLabel(w.minutes);
       const period = quotaWindowPeriod(w.minutes);
       const scopeWithPeriod = scope && period ? `${scope} (${period})` : scope || period;
@@ -445,7 +468,7 @@ export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: 
       return `${label}: ${val}${reset}`;
     })
     .filter(Boolean);
-  return lines.length ? lines.join("\n") : quotaText(quota ?? null, false) || (fallbackPct != null ? `${fallbackPct}%` : "");
+  return lines.length ? lines.join("\n") : (quota && quota.reason != null && quota.since != null ? quotaText(quota as AgentQuota, false) : quotaOut(quota) ? t("agents.quota.exhausted") : "") || (fallbackPct != null ? `${fallbackPct}%` : "");
 }
 
 /**
@@ -481,7 +504,7 @@ export function QuotaRing({
   model,
 }: {
   plan?: AgentPlan | null;
-  quota?: AgentQuota | null;
+  quota?: Pick<AgentQuota, "state"> | null;
   kind?: AgentKind;
   model?: string;
 }) {

@@ -53,6 +53,8 @@ describe("a conversation", () => {
   it("puts each answer after its question, and tells what is answered now from what waits", () => {
     const [a, b, c] = [message("a", 1), message("b", 2), message("c", 4)];
     expect(inTurn([a, b, answer("ra", 3, "a"), c]).map((m) => m.id)).toEqual(["a", "ra", "b", "c"]);
+    const switchNotice = message("sw-1", 3, { fromType: "system", kind: "status_update" });
+    expect(inTurn([a, switchNotice, answer("ra", 4, "a")]).map((m) => m.id)).toEqual(["a", "sw-1", "ra"]);
     expect(turnOf([a, b, answer("ra", 3, "a"), c])).toEqual({ now: b, queued: [c] });
     expect(turnOf([a, b, message("d", 5, { interrupt: true })]).now?.id).toBe("d");
     expect(turnOf([a, b, message("d", 5, { interrupt: true, interruptAfterSeq: 1 })])).toEqual({ now: message("d", 5, { interrupt: true, interruptAfterSeq: 1 }), queued: [b] });

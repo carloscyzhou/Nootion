@@ -4062,6 +4062,7 @@ export const en = {
   "agents.chat.noAgents": "Connect an agent to chat",
   "agents.chat.placeholder": "Message {name}",
   "agents.chat.waiting": "{name} is answering",
+  "agents.chat.switching": "Handing over to {name}",
   "agents.chat.away": "{name} is offline and answers once it is back",
   "agents.chat.retry": "Ask again",
   "agents.chat.edit": "Edit",

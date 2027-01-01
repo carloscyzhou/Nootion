@@ -4087,6 +4087,7 @@ export const es: Catalogue = {
   "agents.chat.noAgents": "Conecta un agente para chatear",
   "agents.chat.placeholder": "Mensaje a {name}",
   "agents.chat.waiting": "{name} está respondiendo",
+  "agents.chat.switching": "Pasando a {name}",
   "agents.chat.away": "{name} está sin conexión y responderá al volver",
   "agents.chat.retry": "Preguntar de nuevo",
   "agents.chat.edit": "Editar",

@@ -145,6 +145,24 @@ describe("the plans of the agents", () => {
     };
     expect(quotaRingWindows(partialPlan, null, "claude-code").entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["7d:65"]);
   });
+
+  it("shows 0% left on the exhausted window even when the plan still reports 1%", () => {
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    const plan = {
+      at: future,
+      windows: [
+        { name: "", minutes: 300, usedPercent: 99, resetsAt: future },
+        { name: "", minutes: 10_080, usedPercent: 31, resetsAt: future },
+      ],
+    };
+    const quota = { state: "exhausted" as const, reason: "limit", since: future, resetsAt: future };
+    const html = renderToStaticMarkup(createElement(Limit, { window: plan.windows[0]!, plan, quota }));
+    expect(html).toContain("0% left");
+    expect(html).not.toContain("1% left");
+    const weekly = renderToStaticMarkup(createElement(Limit, { window: plan.windows[1]!, plan, quota }));
+    expect(weekly).toContain("69% left");
+    expect(quotaRingWindows(plan, quota, "codex").entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["5h:0", "7d:69"]);
+  });
 });
 
 describe("when a task last gave a sign of itself", () => {

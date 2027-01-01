@@ -4091,6 +4091,7 @@ export const de: Catalogue = {
   "agents.chat.noAgents": "Verbinde einen Agenten für Gespräche",
   "agents.chat.placeholder": "Nachricht an {name}",
   "agents.chat.waiting": "{name} antwortet",
+  "agents.chat.switching": "Übergabe an {name}",
   "agents.chat.away": "{name} ist offline und antwortet später",
   "agents.chat.retry": "Nochmal fragen",
   "agents.chat.edit": "Bearbeiten",
