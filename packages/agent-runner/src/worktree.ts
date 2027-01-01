@@ -199,6 +199,54 @@ function bringIn(dir: string, work: { head: string; all: string }, start: string
   git(dir, ["reset", "--quiet"]);
 }
 
+/** Reuse pnpm's external packages, but point workspace imports at this task's own source.
+ * A real node_modules directory per importer keeps caches and later installs local. */
+export function reuseDependencies(repo: string, tree: string) {
+  repo = fs.realpathSync(repo);
+  tree = fs.realpathSync(tree);
+  const store = path.join(repo, "node_modules", ".pnpm");
+  const installed = path.join(store, "lock.yaml");
+  const lock = path.join(repo, "pnpm-lock.yaml");
+  if (!fs.existsSync(lock) || !fs.existsSync(installed) || !fs.readFileSync(installed).equals(fs.readFileSync(lock))) return;
+  const manifests = (dir: string) => gitRaw(dir, ["ls-files", "-z", "--cached", "--others", "--exclude-standard", "--",
+    "package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", ":(glob)**/package.json", ":(glob)**/*.patch"])
+    .split("\0").filter(Boolean).sort();
+  const files = manifests(repo);
+  if (JSON.stringify(files) !== JSON.stringify(manifests(tree))) return;
+  if (files.some((file) => !fs.readFileSync(path.join(repo, file)).equals(fs.readFileSync(path.join(tree, file))))) return;
+  const packages = new Map(files.filter((f) => path.basename(f) === "package.json")
+    .map((f) => [fs.realpathSync(path.dirname(path.join(repo, f))), path.dirname(path.join(tree, f))]));
+  for (const [src, dest] of packages) {
+    const modules = path.join(src, "node_modules");
+    const target = path.join(dest, "node_modules");
+    if (!fs.existsSync(modules) || fs.lstatSync(target, { throwIfNoEntry: false })) continue;
+    if (!git(tree, ["check-ignore", "--", path.relative(tree, path.join(target, "probe"))])) continue;
+    // Build out of sight, then publish the entire set together.
+    const staging = fs.mkdtempSync(path.join(dest, ".nootion-deps-"));
+    try {
+      const link = (name: string) => {
+        const real = fs.realpathSync(path.join(modules, name));
+        const local = packages.get(real);
+        if (!local && !real.startsWith(store + path.sep)) return;
+        const file = path.join(staging, name);
+        const source = local ?? real;
+        fs.symlinkSync(process.platform === "win32" ? source : path.relative(path.dirname(file), source), file, process.platform === "win32" ? "junction" : "dir");
+      };
+      for (const name of fs.readdirSync(modules)) {
+        if (name === ".bin") {
+          fs.cpSync(path.join(modules, name), path.join(staging, name), { recursive: true, verbatimSymlinks: true });
+        } else if (name.startsWith("@")) {
+          fs.mkdirSync(path.join(staging, name));
+          for (const child of fs.readdirSync(path.join(modules, name))) link(path.join(name, child));
+        } else if (!name.startsWith(".")) link(name);
+      }
+      fs.renameSync(staging, target);
+    } finally {
+      fs.rmSync(staging, { recursive: true, force: true });
+    }
+  }
+}
+
 /**
  * Prepares an isolated git worktree and branch for a task (`agent/<agentName>/task-<shortId>`),
  * preventing concurrent agents from colliding on the same working tree or pushing to main (§2, §7.5).
@@ -232,7 +280,14 @@ export function prepareTaskWorktree(opts: {
   const target = mergeTarget(repoDir);
   const start = target ? fetchBranch(repoDir, target) : git(repoDir, ["rev-parse", "HEAD"]);
   // Others' work merged meanwhile isn't a change of this task.
-  const prepared = (): PreparedWorktree => ({ branch, worktreePath, baseCommit: target ? git(worktreePath, ["merge-base", start, "HEAD"]) : start });
+  const prepared = (): PreparedWorktree => {
+    try {
+      reuseDependencies(repoDir, worktreePath);
+    } catch {
+      // Missing files, unignored modules or no symlink support: leave installation to the task.
+    }
+    return { branch, worktreePath, baseCommit: target ? git(worktreePath, ["merge-base", start, "HEAD"]) : start };
+  };
 
   // Each account has a clone of its own: the branch of the one before is in theirs only.
   const theirs =

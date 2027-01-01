@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { cloneRepository, currentWorkDir } from "./projects.js";
+import { cloneRepository, chatWorkspaceRoot } from "./projects.js";
 import { buildTaskRequirementsHeader, CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
 import {
   ACTIVITY_THROTTLE,
@@ -44,7 +44,7 @@ import {
 import type { PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress, type ChatSession } from "./chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress, type ChatSession } from "./chat.js";
 import { canAnswer, readLocalCodexModelContextLimit } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
@@ -1354,7 +1354,7 @@ export class AgentRunner {
     } finally {
       this.answering = this.answeringThreads.size > 0;
       this.pumpingAnswers = false;
-      if (this.running && this.toAnswer.length && this.chatRoom() > 0) void this.answerNext();
+      // A spare slot cannot answer a second message in a busy thread. Completion wakes the queue.
     }
   }
 
@@ -1834,7 +1834,9 @@ export class AgentRunner {
     if (session && !ctx.messages.some((m) => m.seq === session!.seq)) session = null;
 
     // Those that wait behind it are answered later; an answer to one before it may have come after it.
-    let before = ctx.messages.filter((m) => !ids.has(m.id) && (m.seq < now.seq || (m.fromType !== "human" && !m.id.startsWith(CHAT_WAKEUP_PREFIX))));
+    const pending = new Set(ctx.pendingIds);
+    const boundary = ctx.messages.find((m) => pending.has(m.id))?.seq ?? firstSeq;
+    let before = ctx.messages.filter((m) => !pending.has(m.id) && !ids.has(m.id) && (m.seq < now.seq || (m.fromType !== "human" && !m.id.startsWith(CHAT_WAKEUP_PREFIX))));
     const compact = now.body.trim() === CHAT_COMPACT;
     const reply = (body: string, fileIds: string[] = []) =>
       this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
@@ -1848,32 +1850,40 @@ export class AgentRunner {
       contextTokens: ctx.chat.contextTokens ?? null,
       contextLimit: effectiveChatLimit,
     });
+    const prefix = before.filter((m) => m.seq < boundary);
     const compress = compact
-      ? before.length
-        ? { older: before, recent: [] }
-        : null
-      : toCompress(before, { ...ctx.chat, contextLimit: effectiveChatLimit });
+      ? prefix.length ? { older: prefix, recent: [] } : null
+      : toCompress(prefix, { ...ctx.chat, contextLimit: effectiveChatLimit });
     if (compact && !compress) return void (await reply(say("还没有可压缩的内容。", "There is nothing to sum up yet.")));
-    if (compress) {
-      // As long as this, a session costs more each time than one begun anew from what is told in short.
-      session = null;
+    const summarize = async ({ older, recent }: NonNullable<typeof compress>) => {
       const light = lightModel(me.tuning);
       try {
-        const { text: summary } = await ask(buildSummaryPrompt(ctx.chat.summary, compress.older), light ? modelToRun(me.tuning, light.id, "low") : tune);
-        if (!summary) throw new Error("the summary is empty");
-        await this.api("POST", `${chatUrl}/summary`, { summary: summary.slice(0, 12_000), seq: compress.older.filter((m) => m.seq < firstSeq).at(-1)!.seq });
+        let summary = ctx.chat.summary;
+        for (const part of summaryParts(older)) {
+          signal.throwIfAborted();
+          const result = await ask(buildSummaryPrompt(summary, part), light ? modelToRun(me.tuning, light.id, "low") : tune);
+          if (!result.text) throw new Error("the summary is empty");
+          summary = result.text.slice(0, 12_000);
+        }
+        signal.throwIfAborted();
+        await this.api("POST", `${chatUrl}/summary`, { summary, seq: older.at(-1)!.seq });
         this.setTaskSession(this.config.kind, sessionKey, "null");
         if (compact) {
           await this.sendHeartbeat(undefined, { chatId: ctx.chat.id, contextTokens: 0, contextLimit: effectiveChatLimit }).catch(() => {});
           return void (await reply(say("已压缩较早的对话，之后从摘要继续。", "Summed up what was said before; the conversation goes on from there.")));
         }
         ctx = await read();
-        before = compress.recent;
+        before = [...recent, ...before.filter((m) => m.seq >= boundary)];
       } catch (err) {
         if (err instanceof QuotaError || signal.aborted || compact) throw err;
         this.log("warn", `Couldn't sum up the conversation: ${(err as Error).message}`);
         before = lastThatFit(before, autoCompactEval.thresholdChars);
       }
+    };
+    if (compress) {
+      session = null;
+      await summarize(compress);
+      if (compact) return;
     }
 
     const sentFiles = batch.flatMap((m, i) => (m.files ?? []).map((file) => ({ file, from: batch.length > 1 ? `message ${i + 1}` : "the message" })));
@@ -1890,6 +1900,10 @@ export class AgentRunner {
           if (err instanceof QuotaError || signal.aborted) throw err;
           this.log("info", `The session of this conversation is gone: it begins anew (${short((err as Error).message)})`);
         }
+      }
+      if (!said && !compress) {
+        const replay = replaySummary(prefix, ctx.chat.autoCompactMode);
+        if (replay) await summarize(replay);
       }
       said ??= await ask(
         buildChatPrompt(ctx, {
@@ -3136,7 +3150,7 @@ export function chatDirectory(
   if (explicit && fs.statSync(explicit, { throwIfNoEntry: false })?.isDirectory()) {
     return explicit;
   }
-  const dir = currentWorkDir(config.home ?? os.homedir(), config.dataDir);
+  const dir = chatWorkspaceRoot(config.home ?? os.homedir(), config.dataDir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
   return dir;
 }

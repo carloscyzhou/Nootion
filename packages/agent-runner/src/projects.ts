@@ -57,7 +57,7 @@ export function currentWorkDir(home: string, dataDir?: string): string {
   return savedWorkDir(home, dataDir) ?? defaultCloneRoot(home, dataDir);
 }
 
-export const chatWorkspaceRoot = (home: string, dataDir?: string) => currentWorkDir(home, dataDir);
+export const chatWorkspaceRoot = (home: string, dataDir?: string) => path.join(currentWorkDir(home, dataDir), "Nootion-Chats");
 
 export const defaultCloneRoot = (home: string, dataDir?: string) =>
   isIsolatedDataDir(home, dataDir) ? path.join(dataDir!, "repos") : path.join(home, "GitHub");
@@ -595,6 +595,16 @@ export function mergeScatteredWorkDirs(home: string, dataDir?: string, onProgres
     onProgress?.(`Merging leftover folders ${done}/${pending.length}: ${path.basename(root)}`);
     const stat = fs.statSync(root, { throwIfNoEntry: false });
     if (!stat?.isDirectory()) continue;
+    if (path.basename(root) === "chat-workspaces") {
+      const dest = chatWorkspaceRoot(home, dataDir);
+      fs.mkdirSync(dest, { recursive: true });
+      for (const name of fs.readdirSync(root)) {
+        let target = path.join(dest, name);
+        for (let i = 1; fs.lstatSync(target, { throwIfNoEntry: false }); i++) target = path.join(dest, `${name}-merged-${i}`);
+        movePath(path.join(root, name), target);
+      }
+      continue;
+    }
     if (isGitDir(root)) {
       absorbPath(root, workDir, backupRoot);
       continue;
@@ -643,7 +653,7 @@ export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWo
   const shown = workDir || fallback;
   const check = inspectWorkDir(shown, home, dataDir);
   return {
-    chatRoot: shown,
+    chatRoot: chatWorkspaceRoot(home, dataDir),
     cloneRoot: shown,
     defaultDir: workDir,
     reposDir: workDir,
@@ -738,20 +748,17 @@ export function setWorkDir(opts: {
 }
 
 /**
- * Returns an explicitly configured working directory for `spaceId` (or runner-wide `*`), or null when none was set.
+ * Returns an explicitly configured working directory for `spaceId`, or null when none was set.
  * Used so space-level chats without an explicit directory get their own isolated persistent workspace.
  */
 export function explicitSpaceProject(home: string, spaceId: string, dataDir?: string, fallbackDataDir?: string): string | null {
   const check = (dir?: string) => {
     const saved = savedProjects(home, dir);
-    const chosen = saved[spaceId] ?? saved["*"];
+    const chosen = saved[spaceId];
     if (chosen && fs.statSync(chosen, { throwIfNoEntry: false })?.isDirectory()) return chosen;
     return null;
   };
-  const found = check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
-  if (found) return found;
-  const work = savedWorkDir(home, dataDir) ?? (fallbackDataDir ? savedWorkDir(home, fallbackDataDir) : null);
-  return work && fs.statSync(work, { throwIfNoEntry: false })?.isDirectory() ? work : null;
+  return check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
 }
 
 /** The git repository a folder is in, if any. */
@@ -870,6 +877,9 @@ export function chooseProject(opts: { home: string; dataDir?: string; defaultRep
   // Re-read projects.json dynamically so web-configured working directories take effect without manual restart.
   return (spaceId) => {
     const saved = Object.fromEntries(Object.entries(savedProjects(home, dataDir)).filter(([, dir]) => fs.existsSync(dir)));
-    return saved[spaceId] ?? saved["*"] ?? emptyProject(home, defaultRepoDir ?? currentWorkDir(home, dataDir));
+    const root = currentWorkDir(home, dataDir);
+    const chosen = saved["*"];
+    const fallback = isIsolatedDataDir(home, dataDir) ? defaultRepoDir : undefined;
+    return saved[spaceId] ?? (chosen && path.resolve(chosen) !== root ? chosen : emptyProject(home, fallback ?? path.join(root, "Nootion-Tasks")));
   };
 }

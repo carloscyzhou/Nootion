@@ -29,6 +29,7 @@ import {
   parseQuestion,
   prepareDirectRepo,
   prepareTaskWorktree,
+  reuseDependencies,
   quotaIn,
   removeTaskWorktree,
   sanitizeProbeOutput,
@@ -231,6 +232,37 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     expect(parseCliUsageAndOutput(JSON.stringify({ result: '{"verdict":"approve", oops}' })).reviewVerdict).toBeUndefined();
   });
 
+  it("shares only compatible external dependencies and remaps workspace packages", () => {
+    const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-deps-"));
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: repoDir });
+    try {
+      git("init", "-b", "main");
+      fs.mkdirSync(path.join(repoDir, "pkg"));
+      for (const name of ["package.json", "pkg/package.json", "pnpm-lock.yaml"]) fs.writeFileSync(path.join(repoDir, name), "{}");
+      fs.writeFileSync(path.join(repoDir, ".gitignore"), "node_modules/\n.nootion-worktrees/\n");
+      git("add", ".");
+      git("-c", "user.name=test", "-c", "user.email=test@example.org", "commit", "-m", "init");
+      const modules = path.join(repoDir, "node_modules");
+      fs.mkdirSync(path.join(modules, ".pnpm/ext"), { recursive: true });
+      fs.writeFileSync(path.join(modules, ".pnpm/lock.yaml"), "{}");
+      fs.symlinkSync(".pnpm/ext", path.join(modules, "ext"), "dir");
+      fs.symlinkSync("../pkg", path.join(modules, "local"), "dir");
+      const tree = (taskId: string) => prepareTaskWorktree({ repoDir, agentName: "test", taskId }).worktreePath;
+      const first = tree("first");
+      expect(fs.realpathSync(path.join(first, "node_modules/ext"))).toBe(fs.realpathSync(path.join(modules, "ext")));
+      expect(fs.realpathSync(path.join(first, "node_modules/local"))).toBe(fs.realpathSync(path.join(first, "pkg")));
+      fs.writeFileSync(path.join(repoDir, "pnpm-lock.yaml"), "changed");
+      const next = tree("second");
+      expect(fs.existsSync(path.join(next, "node_modules"))).toBe(false);
+      fs.writeFileSync(path.join(repoDir, "pnpm-lock.yaml"), "{}");
+      fs.mkdirSync(path.join(next, "node_modules"));
+      reuseDependencies(repoDir, next);
+      expect(fs.existsSync(path.join(next, "node_modules/ext"))).toBe(false);
+    } finally {
+      fs.rmSync(repoDir, { force: true, recursive: true });
+    }
+  });
+
   it("creates isolated git worktrees and branches per task and inspects changed files cleanly", () => {
     const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), "nootion-wt-test-"));
     execFileSync("git", ["init", "-b", "main"], { cwd: repoDir });
@@ -403,8 +435,9 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
     // On macOS the temporary folder is a link, which git resolves.
     const home = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nootion-home-")));
     try {
-      const own = path.join(home, "Nootion");
+      const own = path.join(home, "GitHub", "Nootion-Tasks");
       expect(chooseProject({ home })("space")).toBe(own);
+      expect(fs.existsSync(path.join(home, "GitHub", ".git"))).toBe(false);
       expect(fs.existsSync(path.join(own, ".git"))).toBe(true);
       const code = path.join(home, "code");
       fs.mkdirSync(code);

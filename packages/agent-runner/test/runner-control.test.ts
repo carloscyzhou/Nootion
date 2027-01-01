@@ -932,7 +932,8 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(fs.statSync(newDir).isDirectory()).toBe(true);
     expect(setOut?.workspaceConfig?.defaultDir).toBe(newDir);
     expect(setOut?.workspaceConfig?.defaultDirWritable).toBe(true);
-    expect(explicitSpaceProject(home, "space-1", dataDir)).toBe(newDir);
+    expect(explicitSpaceProject(home, "space-1", dataDir)).toBeNull();
+    expect(setOut?.workspaceConfig?.chatRoot).toBe(path.join(newDir, "Nootion-Chats"));
   });
 
   it("only reports account directories belonging to the bound server and owner", async () => {
@@ -956,7 +957,7 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     await ctrl.sendHeartbeat([]);
     expect(roots).toEqual([{
       account: "mine",
-      chat: path.join(home, "GitHub"),
+      chat: path.join(home, "GitHub", "Nootion-Chats"),
       repos: path.join(home, "GitHub"),
     }]);
   });
@@ -967,6 +968,9 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(ws.defaultDir).toBeNull();
     expect(ws.cloneRoot).toBe(path.join(home, "GitHub"));
     expect(currentWorkspaceConfig(home).cloneRoot).toBe(path.join(home, "GitHub"));
+    const oldChats = path.join(dataDir, "chat-workspaces");
+    fs.mkdirSync(oldChats, { recursive: true });
+    fs.writeFileSync(path.join(oldChats, "chat.md"), "conversation");
     const leftover = path.join(dataDir, "repos", "Nootion");
     fs.mkdirSync(leftover, { recursive: true });
     fs.writeFileSync(path.join(leftover, "note"), "original");
@@ -977,9 +981,10 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(blocked.ok).toBe(false);
     if (!blocked.ok) expect(blocked.code).toBe("confirm_migrate");
     expect(setWorkDir({ home, dataDir, rawPath: next, createIfMissing: true, confirmMigrate: true }).ok).toBe(true);
-    expect(chatDirectory(cfg, chat)).toBe(next);
+    expect(chatDirectory(cfg, chat)).toBe(path.join(next, "Nootion-Chats"));
     expect(fs.readFileSync(path.join(next, "Nootion", "note"), "utf8")).toBe("original");
     expect(fs.existsSync(leftover)).toBe(false);
+    expect(fs.readFileSync(path.join(next, "Nootion-Chats", "chat.md"), "utf8")).toBe("conversation");
   });
 
   it("shares one working directory across chats and still honours an explicit directory", () => {
@@ -997,7 +1002,7 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
 
     expect(dirA1).toBe(dirA2);
     expect(dirA1).toBe(dirB);
-    expect(dirA1).toBe(path.join(home, "GitHub"));
+    expect(dirA1).toBe(path.join(home, "GitHub", "Nootion-Chats"));
 
     const noteFile = path.join(dirA1, "notes.txt");
     fs.writeFileSync(noteFile, "turn-1-data\n", "utf8");

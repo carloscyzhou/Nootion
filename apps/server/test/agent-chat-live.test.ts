@@ -121,6 +121,19 @@ it("shows a picture on the agent's computer in the answer, and names the convers
   expect((await read()).chat.title).toBe("Mine");
 });
 
+it("hides queued bodies from agent history even by ID while the person can still see them", async () => {
+  const { chat, say, read, token } = await begin(null);
+  await say("first");
+  const queued = await say("waits");
+  const path = url(`/chats/${chat.id}/messages`);
+  for (const suffix of ["", "?ref=recent", `?ref=messages&messageIds=${queued.id}`]) {
+    const page = (await app.inject({ method: "GET", url: path + suffix, headers: { authorization: `Bearer ${token}` } })).json();
+    expect(page.messages, JSON.stringify(page)).toBeDefined();
+    expect(page.messages.map((m: { id: string }) => m.id)).not.toContain(queued.id);
+  }
+  expect((await read()).messages.map((m) => m.id)).toContain(queued.id);
+});
+
 it("answers one after the other, or stops at once for a message that interrupts; meanwhile the agent is in conversation", async () => {
   const asked: string[] = [];
   let release = () => {};
@@ -129,6 +142,7 @@ it("answers one after the other, or stops at once for a message that interrupts;
     onProgress?.({ tokens: 9, inputTokens: 7, outputTokens: 2, model: "claude-opus-5-6" });
     const turn = prompt!.split("## Current turn (address every request below)").at(-1) ?? prompt!;
     const last = ["slow one", "waits", "stop that"].filter((x) => turn.includes(x)).at(-1)!;
+    if (last === "stop that") expect(prompt).not.toContain("waits");
     asked.push(last);
     if (asked.length === 1)
       await new Promise<void>((done, fail) => {
@@ -793,7 +807,7 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
     contextLimit: null,
     autoCompactMode: "auto",
     autoCompactThreshold: null,
-    autoCompactUnit: "chars",
+    autoCompactUnit: "tokens",
     autoCompact: {
       mode: "auto",
       enabled: true,
@@ -898,7 +912,7 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
     autoCompact: { unit: "chars", basis: "fallback_chars", threshold: 24_000, nearThreshold: true, shouldCompact: true },
   });
 
-  // Custom mode persists per conversation (chars and tokens)
+  // Legacy character settings return to automatic mode without changing units on a numeric value.
   const customChars = await admin.patch(url(`/chats/${chat.id}`), {
     autoCompactMode: "custom",
     autoCompactThreshold: 80_000,
@@ -906,10 +920,9 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   });
   expect(customChars.statusCode).toBe(200);
   expect(customChars.json().chat).toMatchObject({
-    autoCompactMode: "custom",
-    autoCompactThreshold: 80_000,
-    autoCompactUnit: "chars",
-    autoCompact: { mode: "custom", unit: "chars", basis: "custom_chars", threshold: 80_000, nearThreshold: false, shouldCompact: false },
+    autoCompactMode: "auto",
+    autoCompactThreshold: null,
+    autoCompactUnit: "tokens",
   });
 
   // Off mode disables Nootion auto-compact alert while preserving manual compaction (/summary)
@@ -922,7 +935,12 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   });
 
   // Manual compact (/summary) STILL works when auto-compact is off, resets contextTokens to 0 & unsummarized count to 0
-  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: m7.seq });
+  const blocked = await app.inject({ method: "POST", url: url(`/chats/${chat.id}/summary`),
+    headers: { authorization: `Bearer ${token}` }, payload: { summary: "Too early", seq: m7.seq } });
+  expect(blocked.statusCode).toBe(409);
+  const answer = async (replyToId: string) =>
+    (await call(token, url("/messages"), { replyToId, body: "done" })).message.seq;
+  const summaryRes = await call(token, url(`/chats/${chat.id}/summary`), { summary: "Compact summary", seq: await answer(m7.id) });
   expect(summaryRes.chat).toMatchObject({
     contextTokens: 0,
     contextLimit: null,
@@ -952,14 +970,14 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   expect((await read()).chat.contextTokens).toBe(0);
 
   // Unicode code-point parity with Runner: 7 messages x 300 code points (299 emojis + 1 digit) = 2100 chars (not 4193 UTF-16 code units)
-  await call(token, url(`/chats/${chat.id}/summary`), { summary: "Reset before emoji test", seq: replaced.json().message.seq });
-  await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" });
+  await call(token, url(`/chats/${chat.id}/summary`), { summary: "Reset before emoji test", seq: await answer(replaced.json().message.id) });
+  await admin.patch(url(`/chats/${chat.id}`), { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "tokens" });
   for (let i = 0; i < 7; i++) await say(`${i}${"😀".repeat(299)}`);
   expect((await read()).chat.autoCompact).toMatchObject({
     mode: "custom",
-    unit: "chars",
+    unit: "tokens",
     chars: 2100,
-    current: 2100,
+    current: null,
     threshold: 4_000,
     messageCount: 7,
     eligible: true,

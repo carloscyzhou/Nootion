@@ -11,3 +11,6 @@ PLAN.md
 /sync/
 /_prive/
 .nootion-files/
+
+.nootion-worktrees/
+.worktrees/

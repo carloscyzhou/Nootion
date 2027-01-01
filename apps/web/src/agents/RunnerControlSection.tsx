@@ -1616,6 +1616,16 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
             )}
           </div>
 
+          {ws?.chatRoot && ws.chatRoot !== ws.cloneRoot && (
+            <dl className="grid min-w-0 grid-cols-2 gap-x-3 text-xs">
+              {[[t("agents.runner.workdirRepos"), ws.cloneRoot], [t("agents.runner.workdirDefault"), ws.chatRoot]].map(([label, dir]) => (
+                <div key={label} className="min-w-0">
+                  <dt className="h-5 truncate text-dim" title={label}>{label}</dt>
+                  <dd className="h-6 truncate select-text font-mono text-ink" title={dir}>{dir}</dd>
+                </div>
+              ))}
+            </dl>
+          )}
           <div className="flex h-8 items-center text-xs text-dim" data-workdir-size>
             <span className="tabular-nums">{t("agents.runner.workdirSize", { size: measuredBytes == null ? "—" : formatWorkDirBytes(measuredBytes) })}</span>
           </div>

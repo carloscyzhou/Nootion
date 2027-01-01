@@ -1080,10 +1080,10 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
       canCompact: true, onCompact: noop,
     }));
     expect(charHtml).toContain("56.7K / 258.4K (22%)");
-    expect(charHtml).toContain("Uncompressed text");
-    expect(charHtml).toContain("402");
-    expect(charHtml).toContain('value="194000"');
-    expect(charHtml).toContain("Chars");
+    expect(charHtml).not.toContain("Uncompressed text");
+    expect(charHtml).not.toContain("402");
+    expect(charHtml).not.toContain('value="194000"');
+    expect(charHtml).not.toContain("Chars");
     expect(charHtml).not.toContain("(0%)");
     expect(popHtml).toContain("data-context-autocompact-settings");
     expect(popHtml).toContain('data-autocompact-mode="auto"');
@@ -1112,8 +1112,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(customPopHtml).toContain('aria-pressed="true" data-autocompact-mode="auto"');
     expect(customPopHtml).toContain('value="120"');
     expect(customPopHtml).toContain("data-autocompact-threshold-input");
-    expect(customPopHtml).toContain('data-autocompact-unit="tokens"');
-    expect(customPopHtml).toContain('data-autocompact-unit="chars"');
+    expect(customPopHtml).not.toContain('data-autocompact-unit="tokens"');
+    expect(customPopHtml).not.toContain('data-autocompact-unit="chars"');
     expect(customPopHtml).not.toContain("data-autocompact-apply");
     expect(customPopHtml).toContain("data-reset-limit");
 

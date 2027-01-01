@@ -697,15 +697,29 @@ export function createAgentChats(app: FastifyInstance) {
   const DEFAULT_CHAT_PAGE_LIMIT = 30;
   const clampChatLimit = (limit?: number) => Math.max(1, Math.min(200, Math.round(limit ?? DEFAULT_CHAT_PAGE_LIMIT) || DEFAULT_CHAT_PAGE_LIMIT));
 
+  function turnFields(id: string) {
+    return db.select({
+      id: agentMessages.id, seq: agentMessages.seq, fromType: agentMessages.fromType,
+      fromAgentId: agentMessages.fromAgentId, toAgentId: agentMessages.toAgentId,
+      kind: agentMessages.kind, replyToId: agentMessages.replyToId,
+      interrupt: agentMessages.interrupt, interruptAfterSeq: agentMessages.interruptAfterSeq,
+    }).from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).all();
+  }
+
+  function hiddenQueue(id: string) {
+    return chatTurnOf(turnFields(id), liveActivity.get(id)?.replyToId).queued.map((m) => m.id);
+  }
+
   function queryChatMessagesPage(
     spaceId: string,
     chatId: string,
-    opts?: { limit?: number; beforeSeq?: number; afterSeq?: number; excludeNoise?: boolean; messageIds?: string[] },
+    opts?: { limit?: number; beforeSeq?: number; afterSeq?: number; excludeNoise?: boolean; hidden?: string[]; messageIds?: string[] },
   ) {
     const limit = clampChatLimit(opts?.limit);
     const baseConds = [
       eq(agentMessages.spaceId, spaceId),
       eq(agentMessages.threadId, threadOf(chatId)),
+      ...(opts?.hidden?.length ? [notInArray(agentMessages.id, opts.hidden)] : []),
       ...(opts?.excludeNoise ? [ne(agentMessages.kind, "status_update")] : []),
     ];
     let rows: (typeof agentMessages.$inferSelect)[];
@@ -935,6 +949,7 @@ export function createAgentChats(app: FastifyInstance) {
       };
     }
 
+    const hidden = new Set(hiddenQueue(refChat.id));
     if (ref.mode === "messages") {
       const wantedIds = (ref.messageIds ?? []).slice(0, CHAT_MENTION_MAX_MESSAGES);
       // Strictly scope message lookup to the referenced conversation's own space and thread to prevent cross-chat ID leaks.
@@ -952,7 +967,7 @@ export function createAgentChats(app: FastifyInstance) {
             .where(and(eq(agentMessages.spaceId, refChat.spaceId), eq(agentMessages.threadId, threadOf(refChat.id)), inArray(agentMessages.id, wantedIds)))
             .orderBy(asc(agentMessages.seq))
             .all()
-            .filter((m) => m.kind !== "status_update")
+            .filter((m) => m.kind !== "status_update" && !hidden.has(m.id))
         : [];
       const perMsgCap = selectedRows.length <= 2 ? 1200 : 500;
       const recentTurns: { id?: string; from: string; body: string }[] = [];
@@ -990,7 +1005,7 @@ export function createAgentChats(app: FastifyInstance) {
       .where(and(eq(agentMessages.spaceId, refChat.spaceId), eq(agentMessages.threadId, threadOf(refChat.id))))
       .orderBy(asc(agentMessages.seq))
       .all()
-      .filter((m) => m.kind !== "status_update");
+      .filter((m) => m.kind !== "status_update" && !hidden.has(m.id));
     const agentsList = chatAgentLabels(refChat, rows, agentNames);
     const summary = trimReceiptText(clean(refChat.summary), 1000);
     const rounds = Math.min(CHAT_MENTION_MAX_TURNS, Math.max(1, ref.turns ?? CHAT_MENTION_DEFAULT_TURNS));
@@ -1121,7 +1136,7 @@ export function createAgentChats(app: FastifyInstance) {
       const threadIds = rows.map((r) => threadOf(r.id));
       const threadMsgRows = threadIds.length
         ? db
-            .select({ threadId: agentMessages.threadId, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, kind: agentMessages.kind, body: agentMessages.body })
+            .select({ id: agentMessages.id, threadId: agentMessages.threadId, fromType: agentMessages.fromType, fromAgentId: agentMessages.fromAgentId, kind: agentMessages.kind, body: agentMessages.body })
             .from(agentMessages)
             .where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, threadIds)))
             .all()
@@ -1145,8 +1160,9 @@ export function createAgentChats(app: FastifyInstance) {
           const headerText = `${base.title} ${base.summary} ${agentLabels.join(" ")}`.toLowerCase();
           let ok = words.every((w) => headerText.includes(w));
           if (!ok) {
+            const hidden = new Set(caller.type === "agent" ? hiddenQueue(r.id) : []);
             const fullText = `${headerText}\n${msgs
-              .filter((m) => m.kind !== "status_update")
+              .filter((m) => m.kind !== "status_update" && !hidden.has(m.id))
               .map((m) => clean(m.body))
               .join("\n")}`.toLowerCase();
             ok = words.every((w) => fullText.includes(w));
@@ -1188,12 +1204,14 @@ export function createAgentChats(app: FastifyInstance) {
             : "SELECT COUNT(*) AS n FROM agent_messages WHERE space_id = ? AND thread_id = ?",
         )
         .get(spaceId, threadOf(chat.id)) as { n: number } | undefined;
-      const total = totalRow?.n ?? 0;
+      const hidden = caller.type === "agent" ? hiddenQueue(chat.id) : [];
+      const total = Math.max(0, (totalRow?.n ?? 0) - hidden.length);
       const emptyPage = { rows: [] as (typeof agentMessages.$inferSelect)[], hasMore: false, oldestSeq: null, latestSeq: null, nextBeforeSeq: null, nextAfterSeq: null };
       const page =
         input.ref === "summary" || (input.ref === "messages" && !input.messageIds?.length)
           ? emptyPage
           : queryChatMessagesPage(spaceId, chat.id, {
+              hidden,
               limit: input.ref === "recent" ? (input.turns ?? CHAT_MENTION_DEFAULT_TURNS) : input.limit,
               beforeSeq: input.ref ? undefined : input.beforeSeq,
               afterSeq: input.ref ? undefined : input.afterSeq,
@@ -1861,7 +1879,10 @@ export function createAgentChats(app: FastifyInstance) {
       const rules = collab.settingsForAgent(caller.type === "agent" ? caller.agentId : "")?.rules;
       const allTasks = collab.listTasks(spaceId, { projectId: chat.projectId ?? undefined, viewer: { userId: chat.ownerUserId, all: false }, limit: 200 });
       const viewer = collab.viewerOf(caller, false);
-      const recent = said.slice(-40);
+      const turn = chatTurnOf(said, liveActivity.get(id)?.replyToId);
+      const hidden = new Set(turn.queued.map((m) => m.id));
+      const visible = said.filter((m) => !hidden.has(m.id));
+      const recent = visible.slice(-40);
       const turns = chatTurns(recent, id).filter((turn) => caller.type === "agent" && turn.agentId === caller.agentId);
       // A project and a time window alone cannot identify the source of a concurrent question.
       const overlaps = db.$client.prepare(`
@@ -1880,7 +1901,6 @@ export function createAgentChats(app: FastifyInstance) {
         .slice(0, 6)
         .map(({ threadId, first }) => ({ to: first.recipientName ?? first.toAgentId!, threadId, question: first.body.slice(0, 100) }));
       const open = unanswered(said);
-      const turn = chatTurnOf(said, liveActivity.get(id)?.replyToId);
       const pendingAll = turn.now?.interrupt && turn.now.interruptAfterSeq != null ? [turn.now, ...turn.queued] : open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
       const answeringId = turn.now?.toAgentId ?? null;
       const pending =
@@ -1893,7 +1913,7 @@ export function createAgentChats(app: FastifyInstance) {
       // Extract referenced project conversations from recent messages (most recently referenced first, capped at 5).
       const refRefs: ChatMentionRef[] = [];
       const refIndex = new Map<string, number>();
-      for (const m of [...said].reverse()) {
+      for (const m of [...visible].reverse()) {
         for (const ref of extractReferencedChats(m.body)) {
           if (ref.chatId === id) continue;
           const existingIdx = refIndex.get(ref.chatId);
@@ -1930,10 +1950,14 @@ export function createAgentChats(app: FastifyInstance) {
         projectName: project?.name ?? null,
         projectRepository: project?.repository ?? null,
         rules: [rules, project?.rules].filter(Boolean).join("\n\n"),
-        messages: said.map((m) => ({ id: m.id, seq: m.seq, fromType: m.fromType, senderName: m.fromAgentId ? (names.get(m.fromAgentId) ?? "") : "", body: m.body })),
+        // Keep IDs for dispatch. An interrupt needs no queued text, even on an older Runner.
+        messages: said.map((m) => ({
+          id: m.id, seq: m.seq, fromType: m.fromType, senderName: m.fromAgentId ? (names.get(m.fromAgentId) ?? "") : "",
+          body: turn.now?.interrupt && hidden.has(m.id) ? "" : m.body,
+        })),
         ...(referencedChats.length ? { referencedChats } : {}),
         memory: app.memory
-          .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${said.at(-1)?.body ?? ""}` })
+          .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${visible.at(-1)?.body ?? ""}` })
           .map(({ kind, title, body }) => ({ kind, title, body })),
         team: teamOf(chat.ownerUserId, spaceId)
           .filter((a) => !a.paused)
@@ -1992,6 +2016,8 @@ export function createAgentChats(app: FastifyInstance) {
       // Said over again meanwhile, or summed up further by another answer.
       const there = db.select({ id: agentMessages.id }).from(agentMessages).where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.seq, seq))).get();
       if (!there || seq <= chat.summarizedSeq) return toInfo(chat);
+      // A scalar watermark must never skip a waiting question, including one jumped by an interrupt.
+      if (unanswered(turnFields(id)).some((m) => m.seq <= seq)) throw new HttpError(409, "conflict", "Cannot summarize a pending message.");
       const updated = db
         .update(agentChats)
         .set({ summary, summarizedSeq: seq, contextTokens: 0, contextLimit: resolveModelContextLimit(chat.agentId, chat.model) })

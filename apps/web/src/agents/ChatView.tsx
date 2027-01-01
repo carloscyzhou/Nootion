@@ -42,7 +42,7 @@ import {
   CHAT_AUTO_COMPACT_MIN_THRESHOLD,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
-  CHAT_WHOLE_CHARS,
+  CHAT_AUTO_COMPACT_TOKEN_RATIO,
   chosenModel,
   evaluateChatAutoCompact,
   modelContextLimit,
@@ -785,22 +785,21 @@ export function ChatContextPopoverBody({
   );
   const enabled = cfg.autoCompactMode !== "off";
   const activeMode = enabled ? "auto" : "off";
-  const unit = cfg.autoCompactMode === "custom" ? cfg.autoCompactUnit : autoCompact?.unit ?? (contextLimit ? "tokens" : "chars");
-  const limit = cfg.autoCompactThreshold ?? autoCompact?.threshold ??
-    (unit === "tokens" ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS : CHAT_WHOLE_CHARS);
+  const limit = cfg.autoCompactThreshold ?? (autoCompact?.unit === "tokens" ? autoCompact.threshold : null) ??
+    (contextLimit ? Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(contextLimit * CHAT_AUTO_COMPACT_TOKEN_RATIO)) : CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS);
   const [draft, setDraft] = useState<string | null>(null);
 
   useEffect(() => {
     setDraft(null);
-  }, [cfg.autoCompactMode, unit, limit]);
+  }, [cfg.autoCompactMode, limit]);
 
-  const saveLimit = (nextUnit = unit) => {
+  const saveLimit = () => {
     const typed = draft ? Number(draft) : null;
-    const value = typed == null || !Number.isFinite(typed) ? limit : Math.round(nextUnit === "tokens" ? typed * 1000 : typed);
+    const value = typed == null || !Number.isFinite(typed) ? limit : Math.round(typed * 1000);
     const threshold = Math.min(CHAT_AUTO_COMPACT_MAX_THRESHOLD, Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, value));
     setDraft(null);
-    if (nextUnit === unit && (draft === null || threshold === limit)) return;
-    onChangeConfig?.({ autoCompactMode: "custom", autoCompactThreshold: threshold, autoCompactUnit: nextUnit });
+    if (draft === null || threshold === limit) return;
+    onChangeConfig?.({ autoCompactMode: "custom", autoCompactThreshold: threshold, autoCompactUnit: "tokens" });
   };
 
   const selectMode = (nextMode: "auto" | "off") => {
@@ -846,7 +845,7 @@ export function ChatContextPopoverBody({
       <div className="space-y-2 border-t border-line pt-3">
         <div className="flex h-5 min-w-0 items-center justify-between gap-2">
           <span className="truncate font-medium text-ink" title={t("agents.chat.context.nootionAutoCompact")}>{t("agents.chat.context.nootionAutoCompact")}</span>
-          {(!canEditConfig || !onChangeConfig) && <span className="shrink-0 tabular-nums" data-context-compact-value="">{enabled ? `${fmtTokens(limit)} ${t(unit === "tokens" ? "agents.chat.context.unitTokens" : "agents.chat.context.unitChars")}` : t("agents.chat.context.off")}</span>}
+          {(!canEditConfig || !onChangeConfig) && <span className="shrink-0 tabular-nums" data-context-compact-value="">{enabled ? `${fmtTokens(limit)} ${t("agents.chat.context.unitTokens")}` : t("agents.chat.context.off")}</span>}
         </div>
         {canEditConfig && onChangeConfig && (
           <div className="space-y-2" data-context-autocompact-settings="">
@@ -889,10 +888,10 @@ export function ChatContextPopoverBody({
               <label className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg bg-fill px-2 focus-within:ring-2 focus-within:ring-accent">
                 <input
                   type="number"
-                  min={unit === "tokens" ? CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000 : CHAT_AUTO_COMPACT_MIN_THRESHOLD}
-                  max={unit === "tokens" ? CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000 : CHAT_AUTO_COMPACT_MAX_THRESHOLD}
+                  min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
+                  max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
                   step="any"
-                  value={draft ?? String(unit === "tokens" ? limit / 1000 : limit)}
+                  value={draft ?? String(limit / 1000)}
                   onFocus={() => onPin?.()}
                   onChange={(e) => setDraft(e.target.value)}
                   onKeyDown={(e) => {
@@ -905,32 +904,8 @@ export function ChatContextPopoverBody({
                   data-autocompact-threshold-input=""
                   className="min-w-0 flex-1 bg-transparent text-right font-medium text-ink tabular-nums outline-none"
                 />
-                <span className="shrink-0 text-dim select-none">{unit === "tokens" ? "K" : t("agents.chat.context.unitChars")}</span>
+                <span className="shrink-0 text-dim select-none">K {t("agents.chat.context.unitTokens")}</span>
               </label>
-              <div role="group" className="flex h-8 shrink-0 items-center rounded-lg bg-fill p-0.5">
-                {(
-                  [
-                    ["tokens", t("agents.chat.context.unitTokens")],
-                    ["chars", t("agents.chat.context.unitChars")],
-                  ] as const
-                ).map(([option, label]) => (
-                  <button
-                    key={option}
-                    type="button"
-                    aria-pressed={unit === option}
-                    onClick={() => {
-                      onPin?.();
-                      saveLimit(option);
-                    }}
-                    data-autocompact-unit={option}
-                    className={`flex h-full items-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                      unit === option ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
               <button
                 type="button"
                 data-reset-limit=""
@@ -946,12 +921,6 @@ export function ChatContextPopoverBody({
           </div>
         )}
 
-        {enabled && unit === "chars" && autoCompact && (
-          <div className="flex h-5 min-w-0 items-center justify-between gap-2 text-dim" data-context-message-chars="">
-            <span className="truncate" title={t("agents.chat.context.unsummarized")}>{t("agents.chat.context.unsummarized")}</span>
-            <span className="shrink-0 tabular-nums">{fmtTokens(autoCompact.chars)} {t("agents.chat.context.unitChars")}</span>
-          </div>
-        )}
         {compactHint && <p className="text-xs leading-snug text-pretty text-dim tabular-nums" data-context-compact-hint="">{compactHint}</p>}
       </div>
     </div>
@@ -1334,7 +1303,7 @@ const NO_TUNE = {
   effort: "",
   autoCompactMode: "auto" as ChatAutoCompactMode,
   autoCompactThreshold: null as number | null,
-  autoCompactUnit: "chars" as ChatAutoCompactUnit,
+  autoCompactUnit: "tokens" as ChatAutoCompactUnit,
 };
 export type ChatTune = typeof NO_TUNE;
 

@@ -41,7 +41,7 @@ import { detectCliTools, runWhitelistedCliAction, type CliActionSpawn, type Vers
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections, type SavedConnection } from "./connect.js";
 import { defaultDataDir, ensureProfileDirs, registerProfile, resolveUserProfile, writeUserMcpConfig, type RunnerProfile } from "./profile.js";
-import { currentWorkDir, currentWorkspaceConfig, inspectWorkDir, mergeScatteredWorkDirs, setWorkDir } from "./projects.js";
+import { chatWorkspaceRoot, currentWorkDir, currentWorkspaceConfig, inspectWorkDir, mergeScatteredWorkDirs, setWorkDir } from "./projects.js";
 import { readRemoteFile } from "./remote-file.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, restartRunnerProcess, sha256File } from "./self-update.js";
 import { stopService } from "./service.js";
@@ -412,7 +412,7 @@ export class PersonalRunnerControl {
       .slice(0, 100)
       .map((a) => ({
         account: a.accountId.slice(0, 120),
-        chat: currentWorkDir(home, a.dataDir).slice(0, 500),
+        chat: chatWorkspaceRoot(home, a.dataDir).slice(0, 500),
         repos: currentWorkDir(home, a.dataDir).slice(0, 500),
       }));
     const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {

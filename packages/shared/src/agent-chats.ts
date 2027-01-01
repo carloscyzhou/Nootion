@@ -58,16 +58,14 @@ export function normalizeChatAutoCompactConfig(chat?: {
   autoCompactUnit?: ChatAutoCompactUnit | null;
 }): ChatAutoCompactConfig {
   const mode: ChatAutoCompactMode =
-    chat?.autoCompactMode === "off" ? "off" : chat?.autoCompactMode === "custom" ? "custom" : "auto";
-  const unit: ChatAutoCompactUnit = chat?.autoCompactUnit === "tokens" ? "tokens" : "chars";
+    chat?.autoCompactMode === "off" ? "off" : chat?.autoCompactMode === "custom" && chat.autoCompactUnit !== "chars" ? "custom" : "auto";
+  const unit = "tokens"; // Never reinterpret a legacy character limit as a token count.
   if (mode !== "custom") {
     return { autoCompactMode: mode, autoCompactThreshold: null, autoCompactUnit: unit };
   }
   const raw = typeof chat?.autoCompactThreshold === "number" && Number.isFinite(chat.autoCompactThreshold)
     ? Math.round(chat.autoCompactThreshold)
-    : unit === "tokens"
-      ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS
-      : CHAT_WHOLE_CHARS;
+    : CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS;
   const threshold = Math.min(CHAT_AUTO_COMPACT_MAX_THRESHOLD, Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, raw));
   return { autoCompactMode: "custom", autoCompactThreshold: threshold, autoCompactUnit: unit };
 }
@@ -117,7 +115,7 @@ export interface EvaluateChatAutoCompactInput {
 /**
  * Single source of truth for Nootion auto-compact watermark, UI warning, and Runner trigger condition:
  * - `off`: never triggers Nootion auto-compact or alerts (manual `/compact` and CLI native compaction unaffected).
- * - `custom`: compares unsummarized chars or real latest-turn context tokens against the user's configured threshold.
+ * - `custom`: compares real latest-turn context tokens against the user's configured threshold.
  * - `auto`: scales to 75% of reliable `contextLimit` (in tokens when real token occupancy is reported, else scaled chars);
  *   falls back cleanly to `CHAT_WHOLE_CHARS` (24,000 chars) when the model window is unknown.
  * - Always requires `messageCount > CHAT_KEPT_WHOLE` (6) so UI never shows permanent false alerts when Runner cannot split.
@@ -164,19 +162,14 @@ export function evaluateChatAutoCompact(input: EvaluateChatAutoCompactInput): Ag
   let threshold: number;
 
   if (cfg.autoCompactMode === "custom") {
-    unit = cfg.autoCompactUnit;
+    unit = "tokens";
     threshold = cfg.autoCompactThreshold!;
-    if (unit === "tokens") {
-      basis = "custom_tokens";
-      current = hasMeasuredTokens ? Math.round(input.contextTokens!) : null;
-    } else {
-      basis = "custom_chars";
-      current = safeChars;
-    }
-  } else if (hasLimit && hasMeasuredTokens) {
+    basis = "custom_tokens";
+    current = hasMeasuredTokens ? Math.round(input.contextTokens!) : null;
+  } else if (hasMeasuredTokens && (hasLimit || input.contextTokens! > 0)) {
     unit = "tokens";
     basis = "tokens";
-    threshold = Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(input.contextLimit! * CHAT_AUTO_COMPACT_TOKEN_RATIO));
+    threshold = hasLimit ? Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(input.contextLimit! * CHAT_AUTO_COMPACT_TOKEN_RATIO)) : CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS;
     current = Math.round(input.contextTokens!);
   } else if (hasLimit) {
     unit = "chars";

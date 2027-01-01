@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatTextLength, dispatch, evaluateChatAutoCompact, knownModelContextLimit, modelCatalog, modelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, takenTogether, toCompress } from "../src/chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress } from "../src/chat.js";
 import { canResumeAnswer, defaultsOf } from "../src/clis.js";
 import { sendLinked } from "../src/files.js";
 
@@ -22,6 +22,16 @@ describe("what was said in a conversation", () => {
     const few = said([CHAT_WHOLE_CHARS, 10, 20]);
     expect(toCompress(few)).toBeNull();
     expect(lastThatFit(few).map((m) => m.id)).toEqual(["m1", "m2"]);
+  });
+
+  it("rebuilds a long session in ordered batches and keeps six recent messages", () => {
+    const history = said(Array(12).fill(9000));
+    expect(replaySummary(history, "off")).toBeNull();
+    expect(replaySummary(history.slice(-6), "auto")).toBeNull();
+    const { older, recent } = replaySummary(history, "auto")!;
+    expect(summaryParts(older).map((part) => part.length)).toEqual([2, 2, 2]);
+    expect([...summaryParts(older).flat(), ...recent]).toEqual(history);
+    expect(recent).toEqual(history.slice(-6));
   });
 
   it("unifies auto, custom, and off auto-compact rules across window sizes, token/char units, and message-count boundaries", () => {
@@ -84,7 +94,7 @@ describe("what was said in a conversation", () => {
     expect(modelChars).toMatchObject({ unit: "chars", basis: "model_chars", threshold: 193_800, nearThreshold: false, shouldCompact: false });
     expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: null, contextLimit: 258_400 })).toBeNull();
 
-    // 5. Unknown window: explicit backward-compatible 24K char fallback
+    // 5. A measured token count remains usable without window metadata.
     const unknownFallback = evaluateChatAutoCompact({
       mode: "auto",
       chars: 26_000,
@@ -92,15 +102,15 @@ describe("what was said in a conversation", () => {
       contextTokens: 18_500,
       contextLimit: null,
     });
-    expect(unknownFallback).toMatchObject({ unit: "chars", basis: "fallback_chars", threshold: 24_000, nearThreshold: true, shouldCompact: true });
-    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: 18_500, contextLimit: null })).not.toBeNull();
+    expect(unknownFallback).toMatchObject({ unit: "tokens", basis: "tokens", threshold: 120_000, nearThreshold: false, shouldCompact: false });
+    expect(toCompress(msgs10, { autoCompactMode: "auto", contextTokens: 18_500, contextLimit: null })).toBeNull();
 
     // 6. Custom mode (tokens and chars), including custom tokens when CLI hasn't reported tokens yet
     expect(
       evaluateChatAutoCompact({ mode: "custom", customThreshold: 100_000, customUnit: "tokens", chars: 26_000, messageCount: 10, contextTokens: null, contextLimit: 258_400 }),
     ).toMatchObject({ unit: "tokens", basis: "custom_tokens", current: null, threshold: 100_000, nearThreshold: false, shouldCompact: false });
     expect(toCompress(msgs10, { autoCompactMode: "custom", autoCompactThreshold: 100_000, autoCompactUnit: "tokens", contextTokens: 105_000, contextLimit: 258_400 })).not.toBeNull();
-    expect(toCompress(msgs10, { autoCompactMode: "custom", autoCompactThreshold: 50_000, autoCompactUnit: "chars", contextTokens: 200_000, contextLimit: 258_400 })).toBeNull();
+    expect(toCompress(msgs10, { autoCompactMode: "custom", autoCompactThreshold: 50_000, autoCompactUnit: "chars", contextTokens: 200_000, contextLimit: 258_400 })).not.toBeNull();
 
     // 7. Off mode: disables Nootion auto-compact completely
     expect(
@@ -113,7 +123,7 @@ describe("what was said in a conversation", () => {
     expect(chatTextLength("😀".repeat(300))).toBe(300);
     expect(toCompress(emoji300, { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" })).toBeNull();
     const emoji600 = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "😀".repeat(600) }));
-    expect(toCompress(emoji600, { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" })).not.toBeNull();
+    expect(toCompress(emoji600, { autoCompactMode: "custom", autoCompactThreshold: 4_000, autoCompactUnit: "chars" })).toBeNull();
   });
 
   it("an answer is told apart from what it asks to be made", () => {
