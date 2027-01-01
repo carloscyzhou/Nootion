@@ -189,6 +189,14 @@ export function quoteTargetChats(
     .filter((c) => c.id !== currentId && !c.archived && !c.readOnly && (projectId ? c.projectId === projectId : !c.projectId))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
+
+/** Address of a conversation. A new one begun from another stays in its project, where its draft was left. */
+export function openChatParams(params: URLSearchParams, id: string, projectId?: string | null): URLSearchParams {
+  const next = new URLSearchParams(params);
+  next.set("chat", id);
+  if (projectId) next.set("project", projectId);
+  return next;
+}
 const isSwitchNotice = (m: AgentMessageInfo) => m.kind === "status_update" && m.id.startsWith("sw-");
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
@@ -878,12 +886,6 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
   const [params, setParams] = usePaneSearchParams();
   const separateList = !project || !!project.archivedAt;
   const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
-  const go = (key: string, value: string) =>
-    setParams((p) => {
-      const next = new URLSearchParams(p);
-      next.set(key, value);
-      return next;
-    });
   const within = project ? spaces.filter((s) => s.spaceId === project.spaceId) : spaces;
   const lists = useQueries({
     queries: within.map((s) => ({
@@ -910,9 +912,12 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
     .filter((c) => (!project || c.projectId === project.id) && (!agentIds || c.id === wanted || agentIds.includes(c.agentId ?? "")))
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? chats[0]);
-  const open = (id: string) => go("chat", id);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
+  const open = (id: string, from?: { spaceId: string; projectId: string | null }) => {
+    if (from) setChosen(from.spaceId);
+    setParams((p) => openChatParams(p, id, from?.projectId));
+  };
   const [importOpen, setImportOpen] = useState(false);
   const place =
     writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
@@ -1223,7 +1228,7 @@ function Conversation({
   place: React.ReactNode;
   listCollapsed: boolean;
   onToggleList: () => void;
-  onOpen: (id: string) => void;
+  onOpen: (id: string, from?: { spaceId: string; projectId: string | null }) => void;
 }) {
   const { spaceId, name: spaceName, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
   const mobileHeader = useMobileHeader();
@@ -1924,7 +1929,7 @@ function Conversation({
       projectId,
       agentIds,
     });
-    onOpen(openChatId);
+    onOpen(openChatId, { spaceId, projectId });
   };
 
   const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
@@ -2000,7 +2005,7 @@ function Conversation({
             <Button small variant="plain" title={t("agents.chat.sharedHistory")} disabled={!read.data} onClick={() => {
               const excerpt = read.data?.messages.map(m => m.body).filter(Boolean).join("\n").slice(-4000);
               if (excerpt) refillDraft(`chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}`, excerpt, []);
-              onOpen(NEW);
+              onOpen(NEW, { spaceId, projectId });
             }}>
               <SquarePen size={16} />{t("agents.chat.fork")}
             </Button>

@@ -32,6 +32,7 @@ import {
   resolveChatAgent,
   Said,
   handoffQuoteFromHere,
+  openChatParams,
   quoteFromHereMessageIds,
   quoteTargetChats,
   turnOf,
@@ -1325,7 +1326,10 @@ describe("historical conversation per-message reference action", () => {
 
     const chatView = readFileSync(path.join(import.meta.dirname, "../src/agents/ChatView.tsx"), "utf8");
     expect(chatView).toContain("handoffQuoteFromHere({");
-    expect(chatView).toContain("onOpen(openChatId)");
+    expect(chatView).toContain("onOpen(openChatId, { spaceId, projectId })");
+    // Begun from a project chat listed outside its project, the new chat opens where its draft was left.
+    expect(openChatParams(new URLSearchParams("task=chat&chat=a"), "new", "p1").toString()).toBe("task=chat&chat=new&project=p1");
+    expect(openChatParams(new URLSearchParams("task=chat&chat=a"), "new", null).toString()).toBe("task=chat&chat=new");
 
     const fork = handoffQuoteFromHere({
       messages: windowed,
