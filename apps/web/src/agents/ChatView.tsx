@@ -421,6 +421,26 @@ export function turnOf(
   return chatTurnOf(messages, liveReplyToId);
 }
 
+/**
+ * Whether the composer should offer queue vs direct send.
+ * Leftover unanswered messages for a previous idle agent do not count as an active turn.
+ *
+ * @param answered Current unanswered message, if any.
+ * @param chatAgentId Agent currently assigned to the conversation.
+ * @param liveReplyToId Live activity target, if a reply is in progress.
+ * @param failed Whether the current optimistic send failed.
+ */
+export function chatSendModeVisible(
+  answered: Pick<AgentMessageInfo, "id" | "toAgentId"> | undefined,
+  chatAgentId: string | null | undefined,
+  liveReplyToId?: string | null,
+  failed = false,
+): boolean {
+  if (!answered || failed) return false;
+  if (liveReplyToId) return true;
+  return !answered.toAgentId || !chatAgentId || answered.toAgentId === chatAgentId;
+}
+
 export type HumanMessageStatus = "processing" | "queued" | "done" | "merged" | "interrupted";
 
 export interface HumanMessageState {
@@ -1660,7 +1680,7 @@ function Conversation({
   const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
-  const hasActiveTurn = Boolean(answered && optimisticById.get(answered.id)?.status !== "failed");
+  const hasActiveTurn = chatSendModeVisible(answered, chat?.agentId, liveReplyToId, optimisticById.get(answered?.id ?? "")?.status === "failed");
   /** Remembered default send mode across sessions without interrupting with a modal. */
   const [mode, setMode] = useKept<"queue" | "interrupt">("nootion-chat-send-mode", "queue");
   const queueAct = useMutation({
@@ -1860,7 +1880,7 @@ function Conversation({
     if (!ready) return;
     const text = composeMessageBody(quotes, body);
     const sentFiles = files.items.flatMap((x) => (x.file ? [x.file] : []));
-    const sendMode = mode;
+    const sendMode = hasActiveTurn ? mode : "queue";
     const opt: OptimisticMessage = {
       tempId: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       body: text,
@@ -1874,7 +1894,7 @@ function Conversation({
     files.clear();
     updateBottomDistance(0);
     setOptimistic((prev) => [...prev, opt]);
-    submitOptimistic(opt, waiting && sendMode === "interrupt");
+    submitOptimistic(opt, hasActiveTurn && sendMode === "interrupt");
   };
 
   const retryOptimistic = (opt: OptimisticMessage) => {

@@ -3897,19 +3897,18 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .from(agentChats)
           .where(inArray(agentChats.id, chatIds))
           .all()
-          .filter(
-            (c) =>
-              mine.some((m) => m.id === c.agentId) &&
-              unanswered(
-                db
-                  .select()
-                  .from(agentMessages)
-                  .where(eq(agentMessages.threadId, `${CHAT_WORK}${c.id}`))
-                  .orderBy(desc(agentMessages.seq))
-                  .limit(50)
-                  .all(),
-              ).length > 0,
-          )
+          .filter((c) => {
+            const open = unanswered(
+              db
+                .select()
+                .from(agentMessages)
+                .where(eq(agentMessages.threadId, `${CHAT_WORK}${c.id}`))
+                .orderBy(desc(agentMessages.seq))
+                .limit(50)
+                .all(),
+            );
+            return open.length > 0 && (mine.some((m) => m.id === c.agentId) || open.some((msg) => mine.some((m) => m.id === msg.toAgentId)));
+          })
       : [];
     const running = quotaOut(quotaOf(me)) ? [] : input.runningTaskIds.filter((id) => still.some((t) => t.id === id) || chats.some((c) => id === `${CHAT_WORK}${c.id}`));
     db.update(agentIdentities).set({ runningTaskIds: running }).where(eq(agentIdentities.id, me.identityId)).run();
@@ -6879,7 +6878,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
               .where(and(eq(agentChatArchives.userId, chat.ownerUserId), eq(agentChatArchives.chatId, chat.id)))
               .get()
           : false;
-        if (!thread.startsWith("chat:") || !chat || ownerArchived || (caller.type === "agent" && caller.agentId !== chat.agentId)) {
+        const answeringPrevious =
+          caller.type === "agent" &&
+          !!chat &&
+          unanswered(
+            db
+              .select()
+              .from(agentMessages)
+              .where(eq(agentMessages.threadId, thread))
+              .orderBy(desc(agentMessages.seq))
+              .limit(50)
+              .all(),
+          ).some((m) => m.toAgentId === caller.agentId);
+        if (!thread.startsWith("chat:") || !chat || ownerArchived || (caller.type === "agent" && caller.agentId !== chat.agentId && !answeringPrevious)) {
           throw new HttpError(404, "not_found", "There is no such conversation.");
         }
       }
@@ -7033,6 +7044,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const chatId = threadId.slice(`${CHAT_THREAD}:`.length);
         app.agentChats?.keepLiveActivityOnReply(chatId, row.id, now);
         app.agentChats?.clearUnresponsive(chatId);
+        app.agentChats?.handOffIdleOpenMessages(chatId, true);
       }
       logEvent(spaceId, "message_sent", {
         agentId: caller.type === "agent" ? caller.agentId : null,
@@ -7147,6 +7159,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const limit = Math.min(Math.max(opts.limit ?? 50, 1), 200);
     const readerKey = caller.type === "agent" ? caller.agentId : `human:${caller.userId}`;
     const cursorSeq = parseCursorSeq(opts.since);
+    if (caller.type === "agent") {
+      const owned = db
+        .select({ id: agentChats.id })
+        .from(agentChats)
+        .where(and(eq(agentChats.spaceId, spaceId), eq(agentChats.ownerUserId, caller.userId)))
+        .all();
+      for (const chat of owned) app.agentChats?.handOffIdleOpenMessages(chat.id);
+    }
 
     let rows: (typeof agentMessages.$inferSelect)[];
     if (cursorSeq !== null) {

@@ -63,7 +63,7 @@ import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { mostTelling } from "./AgentView";
 import type { AgentInSpaces } from "./data";
-import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaText, Segments, Switch } from "./parts";
+import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaText, Segments } from "./parts";
 import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
@@ -1527,17 +1527,23 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-const formatWorkDirBytes = (bytes: number): string =>
-  bytes < 1024 ? `${bytes} B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+/** Formats a byte size, switching to GB once the value reaches 1024 MB. */
+export const formatWorkDirBytes = (bytes: number): string => {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) return `${mb.toFixed(1)} MB`;
+  return `${(mb / 1024).toFixed(1)} GB`;
+};
 
-/** Web-managed single working directory: measure first, then migrate everything after confirmation. */
+/** Web-managed single working directory: measure automatically, then migrate everything after confirmation. */
 export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; onClose: () => void }) {
   const ws: RunnerWorkspaceConfig | null | undefined = runner.workspaceConfig;
   const current = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot;
   const [dirPath, setDirPath] = useState(ws?.defaultDir ?? current ?? "");
-  const [createIfMissing, setCreateIfMissing] = useState(true);
   const [commandId, setCommandId] = useState<string | null>(null);
   const [pendingBytes, setPendingBytes] = useState<number | null>(null);
+  const inspectTimer = useRef<number | null>(null);
 
   useEffect(() => {
     setDirPath(ws?.defaultDir ?? current ?? "");
@@ -1578,6 +1584,23 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
     if (cmd?.status === "succeeded" && !confirmNeeded) setPendingBytes(null);
   }, [cmd, confirmNeeded]);
 
+  const inspectPath = (path: string) => {
+    if (!path.trim() || send.isPending || running) return;
+    send.mutate({ type: "workdir_inspect", path: path.trim() });
+  };
+
+  useEffect(() => {
+    inspectPath(dirPath || current || "");
+    return () => {
+      if (inspectTimer.current) window.clearTimeout(inspectTimer.current);
+    };
+    // Measure once when the dialog opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runner.id]);
+
+  const inspection = (cmd?.result as { inspection?: { ok?: boolean; error?: string; writable?: boolean } } | null)?.inspection;
+  const inspectFailed = inspection?.ok === false;
+
   return (
     <Modal title={t("agents.runner.workdirTitle")} onClose={onClose}>
       <div className="flex min-h-0 flex-1 flex-col gap-4" data-workdir-modal>
@@ -1603,25 +1626,22 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
               value={dirPath}
               placeholder={current ?? "~/GitHub"}
               onChange={(e) => {
-                setDirPath(e.target.value);
+                const next = e.target.value;
+                setDirPath(next);
                 setPendingBytes(null);
+                if (inspectTimer.current) window.clearTimeout(inspectTimer.current);
+                inspectTimer.current = window.setTimeout(() => inspectPath(next), 400);
               }}
               className={`${inputClass} font-mono text-xs`}
               data-workdir-path-input
             />
           </label>
 
-          <Switch
-            label={t("agents.runner.workdirCreateMissing")}
-            checked={createIfMissing}
-            onChange={setCreateIfMissing}
-          />
-
           {cmd && (
             <div className="flex items-center gap-2 rounded-xl bg-fill px-3.5 py-2.5 text-xs" data-workdir-status={cmd.status}>
               {running ? (
                 <LoaderCircle size={14} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
-              ) : cmd.status === "succeeded" ? (
+              ) : cmd.status === "succeeded" && !inspectFailed ? (
                 <CheckCircle2 size={14} className="shrink-0 text-good" />
               ) : (
                 <AlertCircle size={14} className="shrink-0 text-bad" />
@@ -1629,7 +1649,7 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
               <span className="min-w-0 flex-1 [overflow-wrap:anywhere] text-ink">
                 {confirmNeeded
                   ? t("agents.runner.workdirConfirm", { size: formatWorkDirBytes(measuredBytes ?? 0) })
-                  : cmd.error || cmd.progress}
+                  : inspection?.error || cmd.error || cmd.progress}
               </span>
             </div>
           )}
@@ -1641,26 +1661,18 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
           <Button variant="plain" onClick={onClose}>
             {t("common.close")}
           </Button>
-          <Button
-            variant="plain"
-            disabled={send.isPending || running}
-            onClick={() => send.mutate({ type: "workdir_inspect" })}
-            data-workdir-validate-btn
-          >
-            {t("agents.runner.workdirMeasure")}
-          </Button>
           {confirmNeeded || pendingBytes != null ? (
             <Button
-              disabled={!dirPath.trim() || send.isPending || running}
-              onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target: "default", createIfMissing, confirmMigrate: true })}
+              disabled={!dirPath.trim() || send.isPending || running || inspection?.ok === false}
+              onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target: "default", confirmMigrate: true })}
               data-workdir-confirm-btn
             >
               {t("agents.runner.workdirMigrate")}
             </Button>
           ) : (
             <Button
-              disabled={!dirPath.trim() || send.isPending || running}
-              onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target: "default", createIfMissing })}
+              disabled={!dirPath.trim() || send.isPending || running || inspection?.ok === false}
+              onClick={() => send.mutate({ type: "workdir_set", path: dirPath.trim(), target: "default" })}
               data-workdir-save-btn
             >
               {t("agents.runner.workdirSave")}

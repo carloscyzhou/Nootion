@@ -687,4 +687,34 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
       { key: "open", agentId: "a", from: 9, to: Infinity },
     ]);
   });
+
+  it("hands leftover unanswered messages to the current agent after a switch, and lets the previous agent finish a reply", async () => {
+    const first = await makeAgent("switch-from");
+    const next = await makeAgent("switch-to");
+    const chat = (await admin.post(url("/chats"), { agentId: first.id, title: "Switch leftovers" })).json().chat as AgentChatInfo;
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "still unanswered" })).json().message as AgentMessageInfo;
+    expect(asked.toAgentId).toBe(first.id);
+
+    expect((await admin.patch(url(`/chats/${chat.id}`), { agentId: next.id })).statusCode).toBe(200);
+    const moved = ((await admin.get(url(`/chats/${chat.id}`))).json().messages as AgentMessageInfo[]).find((m) => m.id === asked.id);
+    expect(moved?.toAgentId).toBe(next.id);
+    expect((await admin.get(url(`/chats/${chat.id}`))).json().chat.waiting).toBe(true);
+
+    const inbox = await next.api("GET", url("/messages/inbox?recoverChats=1"));
+    expect((inbox.messages as AgentMessageInfo[]).some((m) => m.id === asked.id)).toBe(true);
+    expect((await next.api("POST", url("/messages"), { threadId: `chat:${chat.id}`, replyToId: asked.id, body: "answered after switch" })).status).toBe(200);
+    expect((await admin.get(url(`/chats/${chat.id}`))).json().chat.waiting).toBe(false);
+
+    const later = (await admin.post(url("/chats"), { agentId: first.id, title: "Finish then hand off" })).json().chat as AgentChatInfo;
+    const current = (await admin.post(url(`/chats/${later.id}/messages`), { body: "answer me first" })).json().message as AgentMessageInfo;
+    await first.api("GET", url("/messages/inbox?recoverChats=1"));
+    await first.api("POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: [`chat:${later.id}`] });
+    const queued = (await admin.post(url(`/chats/${later.id}/messages`), { body: "queued behind", mode: "queue" })).json().message as AgentMessageInfo;
+    expect((await admin.patch(url(`/chats/${later.id}`), { agentId: next.id })).statusCode).toBe(200);
+    const still = ((await admin.get(url(`/chats/${later.id}`))).json().messages as AgentMessageInfo[]);
+    expect(still.find((m) => m.id === current.id)?.toAgentId).toBe(first.id);
+    expect((await first.api("POST", url("/messages"), { threadId: `chat:${later.id}`, replyToId: current.id, body: "first finished" })).status).toBe(200);
+    const after = ((await admin.get(url(`/chats/${later.id}`))).json().messages as AgentMessageInfo[]);
+    expect(after.find((m) => m.id === queued.id)?.toAgentId).toBe(next.id);
+  });
 });

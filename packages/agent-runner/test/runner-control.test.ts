@@ -909,10 +909,9 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(setWorkDir({ rawPath: "/", target: "default", home, dataDir, createIfMissing: true }).ok).toBe(false);
 
     const newDir = path.join(home, "workspace-project");
-    // Missing dir fails when createIfMissing is false
-    const missing = setWorkDir({ rawPath: newDir, target: "default", home, dataDir, createIfMissing: false });
-    expect(missing.ok).toBe(false);
-    if (!missing.ok) expect(missing.code).toBe("directory_not_found");
+    // Missing directories are created by default
+    expect(inspectWorkDir(newDir, home, dataDir).ok).toBe(true);
+    expect(inspectWorkDir(newDir, home, dataDir).exists).toBe(false);
 
     // Creating missing dir via web workdir_set succeeds and persists
     const updates: { id: string; body: RunnerCommandUpdateInput }[] = [];
@@ -927,7 +926,7 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
       }) as unknown as typeof fetch,
     });
 
-    await ctrl.executeCommand(makeCmd("workdir_set", { path: newDir, target: "default", createIfMissing: true }, "cmd-wd-set"));
+    await ctrl.executeCommand(makeCmd("workdir_set", { path: newDir, target: "default" }, "cmd-wd-set"));
     const setOut = updates.filter((u) => u.id === "cmd-wd-set").at(-1)?.body;
     expect(setOut?.status).toBe("succeeded");
     expect(fs.statSync(newDir).isDirectory()).toBe(true);
@@ -1071,6 +1070,11 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     const ok = setWorkDir({ rawPath: safeDir, target: "default", home, dataDir, createIfMissing: true });
     expect(ok.ok).toBe(true);
     expect(fs.statSync(safeDir).isDirectory()).toBe(true);
+
+    const icloud = path.join(home, "Library", "Mobile Documents", "com~apple~CloudDocs", "Work");
+    expect(inspectWorkDir(icloud, home, dataDir).ok).toBe(false);
+    expect(setWorkDir({ rawPath: icloud, target: "default", home, dataDir }).ok).toBe(false);
+    expect(fs.existsSync(icloud)).toBe(false);
   });
 
   it("preserves account and reports failure (not online/succeeded) when startAccount throws after login or host adoption, and allows retry start", async () => {

@@ -676,16 +676,28 @@ export class PersonalRunnerControl {
     if (cmd.type === "workdir_set") {
       const rawPath = String(payload.path ?? "");
       const target = payload.target === "repos" ? "repos" : "default";
-      const createIfMissing = Boolean(payload.createIfMissing);
       const confirmMigrate = Boolean(payload.confirmMigrate);
+      await this.updateCommand(cmd.id, { status: "running", progress: "Checking directory permissions..." });
+      const inspection = inspectWorkDir(rawPath, this.opts.home, this.opts.dataDir);
+      if (!inspection.ok) {
+        await this.updateCommand(cmd.id, {
+          status: "failed",
+          error: inspection.error ?? "Directory is not usable.",
+          workspaceConfig: currentWorkspaceConfig(this.opts.home, this.opts.dataDir),
+          result: { inspection, code: "invalid_path" },
+        });
+        return;
+      }
       await this.updateCommand(cmd.id, { status: "running", progress: "Measuring working directory..." });
       const res = setWorkDir({
         rawPath,
         target,
         home: this.opts.home,
         dataDir: this.opts.dataDir,
-        createIfMissing,
         confirmMigrate,
+        onProgress: (progress) => {
+          void this.updateCommand(cmd.id, { status: "running", progress });
+        },
       });
       if (!res.ok) {
         await this.updateCommand(cmd.id, {

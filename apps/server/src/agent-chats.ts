@@ -418,6 +418,47 @@ export function createAgentChats(app: FastifyInstance) {
   /** Message seq is unique across all threads, so the next one comes after every thread's last. */
   const globalSeq = () => (db.$client.prepare("SELECT COALESCE(MAX(seq), 0) AS m FROM agent_messages").get() as { m: number }).m;
 
+  /**
+   * Hands unanswered messages to the current chat agent once the previous agent is no longer answering.
+   * A later reply from another agent still does not settle those messages by itself.
+   *
+   * @param chat Conversation whose leftover open messages should move.
+   */
+  function handOffIdleOpenMessages(chat: Row, force = false): void {
+    if (!chat.agentId) return;
+    const messages = db
+      .select({
+        id: agentMessages.id,
+        seq: agentMessages.seq,
+        fromType: agentMessages.fromType,
+        fromAgentId: agentMessages.fromAgentId,
+        toAgentId: agentMessages.toAgentId,
+        kind: agentMessages.kind,
+        replyToId: agentMessages.replyToId,
+        interrupt: agentMessages.interrupt,
+        interruptAfterSeq: agentMessages.interruptAfterSeq,
+      })
+      .from(agentMessages)
+      .where(eq(agentMessages.threadId, threadOf(chat.id)))
+      .all();
+    const open = unanswered(messages);
+    const stranded = open.filter((m) => m.toAgentId && m.toAgentId !== chat.agentId);
+    if (!stranded.length) return;
+    const live = liveActivity.get(chat.id);
+    const answeringId = chatTurnOf(messages, live?.replyToId).now?.toAgentId;
+    if (!force && live && answeringId && answeringId !== chat.agentId) return;
+    const previousIds = [...new Set(stranded.map((m) => m.toAgentId!))];
+    const stillRunning = previousIds.some((agentId) => {
+      const agent = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, agentId)).get();
+      if (!agent) return false;
+      const ident = db.select({ runningTaskIds: agentIdentities.runningTaskIds }).from(agentIdentities).where(eq(agentIdentities.id, agent.identityId)).get();
+      return (ident?.runningTaskIds ?? []).includes(`${CHAT_WORK}${chat.id}`);
+    });
+    if (!force && stillRunning) return;
+    for (const m of stranded) db.update(agentMessages).set({ toAgentId: chat.agentId }).where(eq(agentMessages.id, m.id)).run();
+    app.liveEvents?.notifyAgentsChanged(chat.spaceId);
+  }
+
   function transferReviews(chat: Row, next: string) {
     const linked = db.select({ task: agentTasks }).from(agentTasks)
       .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
@@ -1351,6 +1392,7 @@ export function createAgentChats(app: FastifyInstance) {
           .returning()
           .get();
         if (result.agentId && result.agentId !== chat.agentId) transferReviews(chat, result.agentId);
+        if (result.agentId && result.agentId !== chat.agentId) handOffIdleOpenMessages(result);
         return result;
       });
       if (compactChanged || modelChanged || agentChanged) {
@@ -1446,6 +1488,7 @@ export function createAgentChats(app: FastifyInstance) {
         };
       }
       const chat = own(caller, spaceId, id);
+      handOffIdleOpenMessages(chat);
       const viewer = collab.viewerOf(caller, false);
       const page = queryChatMessagesPage(spaceId, id, opts);
       const agentNames = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
@@ -1574,6 +1617,7 @@ export function createAgentChats(app: FastifyInstance) {
     ): AgentMessageInfo {
       const chat = own(caller, spaceId, id);
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
+      handOffIdleOpenMessages(chat);
       const dedupeKey = !replaceId && idempotencyKey ? `${spaceId}:${id}:${idempotencyKey}` : null;
       const sameFiles = (a: string[], b: string[]) => a.length === b.length && a.every((x, i) => x === b[i]);
       const busy = waiting(id);
@@ -2458,6 +2502,12 @@ export function createAgentChats(app: FastifyInstance) {
       if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id, target.id);
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, chat: toInfo(row(spaceId, id)!) };
+    },
+
+    /** Moves leftover unanswered messages onto the current agent when the previous one is idle. */
+    handOffIdleOpenMessages(id: string, force = false): void {
+      const chat = db.select().from(agentChats).where(eq(agentChats.id, id)).get();
+      if (chat) handOffIdleOpenMessages(chat, force);
     },
   };
 }

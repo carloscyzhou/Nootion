@@ -18,6 +18,7 @@ import {
   ChatQuotaNotice,
   ChatRunningIcon,
   PendingQueueBar,
+  chatSendModeVisible,
   chatTaskList,
   composeMessageBody,
   formatMessageQuote,
@@ -57,6 +58,10 @@ describe("a conversation", () => {
     expect(turnOf([a, b, message("d", 5, { interrupt: true })]).now?.id).toBe("d");
     expect(turnOf([a, b, message("d", 5, { interrupt: true, interruptAfterSeq: 1 })])).toEqual({ now: message("d", 5, { interrupt: true, interruptAfterSeq: 1 }), queued: [b] });
     expect(turnOf([a, answer("ra", 3, "a")])).toEqual({ now: undefined, queued: [] });
+    expect(chatSendModeVisible(undefined, "agent-b")).toBe(false);
+    expect(chatSendModeVisible(message("a", 1, { toAgentId: "agent-a" }), "agent-b")).toBe(false);
+    expect(chatSendModeVisible(message("a", 1, { toAgentId: "agent-a" }), "agent-b", "a")).toBe(true);
+    expect(chatSendModeVisible(message("b", 2, { toAgentId: "agent-b" }), "agent-b")).toBe(true);
 
     // Multi-message status badges & reply attribution
     const queuedState = messageStates([a, b, c], "a");

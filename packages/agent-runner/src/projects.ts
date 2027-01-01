@@ -293,14 +293,68 @@ export function resolveSafeWorkDir(
     }
   }
 
+  if (isICloudSyncedPath(resolved, home) || isICloudSyncedPath(canonical, home)) {
+    return { ok: false, error: `iCloud sync directory "${resolved}" cannot be used as a working directory.` };
+  }
+
   return { ok: true, resolved };
 }
 
-function isWritableDir(dir: string): boolean {
+/**
+ * Whether a path sits in an iCloud or other cloud-sync folder that should not hold the working directory.
+ *
+ * @param target Absolute path to check.
+ * @param home User home directory.
+ */
+export function isICloudSyncedPath(target: string, home: string): boolean {
+  const norms = [normalizeForCompare(target), normalizeForCompare(canonicalizePath(target))];
+  const roots = [
+    path.join(home, "Library", "Mobile Documents"),
+    path.join(home, "Library", "CloudStorage"),
+    path.join(home, "iCloud Drive"),
+  ];
+  for (const root of roots) {
+    const forbidden = [normalizeForCompare(root), normalizeForCompare(canonicalizePath(root))];
+    if (norms.some((cand) => forbidden.some((f) => isSameOrInside(cand, f)))) return true;
+  }
+  return norms.some((cand) => cand.includes(`${path.sep}com~apple~clouddocs`) || cand.includes("/com~apple~clouddocs") || cand.includes(`${path.sep}icloud drive`) || cand.includes("/icloud drive"));
+}
+
+/** Nearest existing ancestor of a path, used to check create permission before the folder exists. */
+function nearestExistingDir(target: string): string | null {
+  let cur = path.resolve(target);
+  while (true) {
+    const stat = fs.statSync(cur, { throwIfNoEntry: false });
+    if (stat?.isDirectory()) return cur;
+    const parent = path.dirname(cur);
+    if (parent === cur) return null;
+    cur = parent;
+  }
+}
+
+function canAccessDir(dir: string): boolean {
   try {
     fs.accessSync(dir, fs.constants.R_OK | fs.constants.W_OK);
     return true;
   } catch {
+    return false;
+  }
+}
+
+/** Confirms the runner can actually create a file in the directory, not only that permission bits look writable. */
+function isWritableDir(dir: string): boolean {
+  if (!canAccessDir(dir)) return false;
+  const probe = path.join(dir, `.nootion-write-${process.pid}-${Date.now()}`);
+  try {
+    fs.writeFileSync(probe, "");
+    fs.rmSync(probe, { force: true });
+    return true;
+  } catch {
+    try {
+      fs.rmSync(probe, { force: true });
+    } catch {
+      // Leave cleanup to the next inspect if the probe cannot be removed.
+    }
     return false;
   }
 }
@@ -315,7 +369,7 @@ export interface WorkDirInspection {
   error?: string;
 }
 
-/** Validates a candidate working directory path on this machine without mutating the filesystem. */
+/** Validates a candidate working directory path on this machine without creating it. Missing folders are allowed when the parent is writable. */
 export function inspectWorkDir(rawPath: string, home: string, dataDir?: string): WorkDirInspection {
   const check = resolveSafeWorkDir(rawPath, home, dataDir);
   if (!check.ok) {
@@ -324,14 +378,16 @@ export function inspectWorkDir(rawPath: string, home: string, dataDir?: string):
   const { resolved } = check;
   const stat = fs.statSync(resolved, { throwIfNoEntry: false });
   if (!stat) {
+    const parent = nearestExistingDir(path.dirname(resolved));
+    const writable = Boolean(parent && canAccessDir(parent));
     return {
-      ok: false,
+      ok: writable,
       resolvedPath: resolved,
       exists: false,
       isDirectory: false,
-      writable: false,
+      writable,
       isGitRepo: false,
-      error: "Directory does not exist yet.",
+      ...(!writable ? { error: "Parent directory is not writable, so this folder cannot be created." } : {}),
     };
   }
   if (!stat.isDirectory()) {
@@ -345,7 +401,7 @@ export function inspectWorkDir(rawPath: string, home: string, dataDir?: string):
       error: "Path exists but is not a directory.",
     };
   }
-  const writable = isWritableDir(resolved);
+  const writable = canAccessDir(resolved);
   const isGitRepo = Boolean(repositoryOf(resolved));
   return {
     ok: writable,
@@ -523,15 +579,20 @@ function absorbWorktrees(root: string, workDir: string, backupRoot: string) {
   }
 }
 
+/** Progress text while leftover folders or a working directory are moved. */
+export type WorkDirProgress = (progress: string) => void;
+
 /** Merges leftover per-account clones, worktrees and chat folders into the single working directory. */
-export function mergeScatteredWorkDirs(home: string, dataDir?: string): { workDir: string; bytes: number } {
+export function mergeScatteredWorkDirs(home: string, dataDir?: string, onProgress?: WorkDirProgress): { workDir: string; bytes: number } {
   const workDir = currentWorkDir(home, dataDir);
   fs.mkdirSync(workDir, { recursive: true });
   const backupRoot = path.join(workStoreDir(home, dataDir), "workdir-merge-backup");
   const roots = scatteredWorkRoots(home, dataDir);
-  for (const root of roots.filter((dir) => path.basename(dir) !== "worktrees")) {
-    if (path.resolve(root) === path.resolve(workDir)) continue;
-    if (!fs.existsSync(root)) continue;
+  const pending = roots.filter((dir) => path.resolve(dir) !== path.resolve(workDir) && fs.existsSync(dir));
+  let done = 0;
+  for (const root of pending.filter((dir) => path.basename(dir) !== "worktrees")) {
+    done += 1;
+    onProgress?.(`Merging leftover folders ${done}/${pending.length}: ${path.basename(root)}`);
     const stat = fs.statSync(root, { throwIfNoEntry: false });
     if (!stat?.isDirectory()) continue;
     if (isGitDir(root)) {
@@ -547,7 +608,9 @@ export function mergeScatteredWorkDirs(home: string, dataDir?: string): { workDi
       // Leave a non-empty leftover in place.
     }
   }
-  for (const root of roots.filter((dir) => path.basename(dir) === "worktrees")) {
+  for (const root of pending.filter((dir) => path.basename(dir) === "worktrees")) {
+    done += 1;
+    onProgress?.(`Merging leftover worktrees ${done}/${pending.length}`);
     absorbWorktrees(root, workDir, backupRoot);
   }
   saveWorkDir(home, workDir, dataDir);
@@ -555,17 +618,20 @@ export function mergeScatteredWorkDirs(home: string, dataDir?: string): { workDi
 }
 
 /** Moves every file of the current working directory into `nextDir`. */
-export function migrateWorkDir(home: string, nextDir: string, dataDir?: string): { from: string; to: string; bytes: number } {
-  mergeScatteredWorkDirs(home, dataDir);
+export function migrateWorkDir(home: string, nextDir: string, dataDir?: string, onProgress?: WorkDirProgress): { from: string; to: string; bytes: number } {
+  onProgress?.("Merging leftover working folders...");
+  mergeScatteredWorkDirs(home, dataDir, onProgress);
   const from = currentWorkDir(home, dataDir);
   const to = path.resolve(nextDir);
   fs.mkdirSync(to, { recursive: true });
   const bytes = directoryBytes(from);
   if (path.resolve(from) !== to && fs.existsSync(from)) {
     const backupRoot = path.join(workStoreDir(home, dataDir), "workdir-merge-backup");
-    for (const name of fs.readdirSync(from)) {
+    const names = fs.readdirSync(from);
+    names.forEach((name, index) => {
+      onProgress?.(`Migrating ${index + 1}/${names.length}: ${name}`);
       absorbPath(path.join(from, name), to, backupRoot);
-    }
+    });
   }
   return { from, to, bytes };
 }
@@ -599,6 +665,7 @@ export function setWorkDir(opts: {
   dataDir?: string;
   createIfMissing?: boolean;
   confirmMigrate?: boolean;
+  onProgress?: WorkDirProgress;
 }):
   | { ok: true; resolvedPath: string; created: boolean; migrated: boolean; bytes: number; workspaceConfig: RunnerWorkspaceConfig }
   | { ok: false; error: string; code: string; bytes?: number; workspaceConfig: RunnerWorkspaceConfig } {
@@ -607,18 +674,20 @@ export function setWorkDir(opts: {
     return { ok: false, error: safe.error, code: "invalid_path", workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };
   }
   const { resolved } = safe;
+  const inspection = inspectWorkDir(opts.rawPath, opts.home, opts.dataDir);
+  if (!inspection.ok) {
+    return {
+      ok: false,
+      error: inspection.error ?? `Directory "${resolved}" is not usable.`,
+      code: inspection.exists && !inspection.isDirectory ? "not_a_directory" : "permission_denied",
+      workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
+    };
+  }
   let created = false;
   const stat = fs.statSync(resolved, { throwIfNoEntry: false });
   if (!stat) {
-    if (!opts.createIfMissing) {
-      return {
-        ok: false,
-        error: `Directory "${resolved}" does not exist. Enable "Create if missing" to create it.`,
-        code: "directory_not_found",
-        workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir),
-      };
-    }
     try {
+      opts.onProgress?.(`Creating directory ${resolved}`);
       fs.mkdirSync(resolved, { recursive: true });
       created = true;
     } catch (err) {
@@ -659,10 +728,10 @@ export function setWorkDir(opts: {
   }
   let migrated = false;
   if (changing) {
-    migrateWorkDir(opts.home, resolved, opts.dataDir);
+    migrateWorkDir(opts.home, resolved, opts.dataDir, opts.onProgress);
     migrated = true;
   } else {
-    mergeScatteredWorkDirs(opts.home, opts.dataDir);
+    mergeScatteredWorkDirs(opts.home, opts.dataDir, opts.onProgress);
   }
   saveWorkDir(opts.home, resolved, opts.dataDir);
   return { ok: true, resolvedPath: resolved, created, migrated, bytes, workspaceConfig: currentWorkspaceConfig(opts.home, opts.dataDir) };

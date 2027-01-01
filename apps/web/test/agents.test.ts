@@ -34,7 +34,7 @@ import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quota
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
-import { keyLoginText, groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
+import { formatWorkDirBytes, keyLoginText, groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
@@ -1005,6 +1005,14 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     const stale = render(181_000);
     expect(stale).toContain('data-runner-command="failed"');
     expect(stale).not.toContain('data-runner-command="running"');
+  });
+
+  it("formats working-directory sizes in GB once they reach 1024 MB", () => {
+    expect(formatWorkDirBytes(512)).toBe("512 B");
+    expect(formatWorkDirBytes(2048)).toBe("2.0 KB");
+    expect(formatWorkDirBytes(5 * 1024 * 1024)).toBe("5.0 MB");
+    expect(formatWorkDirBytes(1024 * 1024 * 1024)).toBe("1.0 GB");
+    expect(formatWorkDirBytes(3.5 * 1024 * 1024 * 1024)).toBe("3.5 GB");
   });
 
   it("asks for an update only when the server and local runner versions differ, and hides finished runner commands", () => {
