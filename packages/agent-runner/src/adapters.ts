@@ -164,7 +164,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
       : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     DESIGN_RULES,
     ...(input.mode === "implement" ? [PROGRESS_RULES, EFFICIENCY_RULES] : []),
-    ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
+    ...(input.contextPack.rules ? ["", "## Rules (this person's global rules, then the project's)", input.contextPack.rules] : []),
     ...(skills?.length
       ? [
           "",

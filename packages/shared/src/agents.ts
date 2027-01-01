@@ -810,7 +810,7 @@ export interface AgentProject {
   spaceId: string;
   name: string;
   pageIds: string[];
-  /** On top of the space's rules. */
+  /** On top of this person's global rules. */
   rules: string;
   /** Optimistic concurrency version of the project's rules. */
   rulesVersion?: number;

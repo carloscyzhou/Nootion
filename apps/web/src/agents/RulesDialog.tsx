@@ -15,8 +15,8 @@ import { ask } from "../lib/confirm";
 import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
-import { common, spacePath, useAgentBoard, useAgentChanges, type AgentChange } from "./data";
-import { areaClass, Button, Segments } from "./parts";
+import { spacePath, useAgentBoard, useAgentChanges, type AgentChange } from "./data";
+import { areaClass, Button, Picker, Segments } from "./parts";
 import { Pane, PaneFoot } from "./Split";
 
 /** A text kept by hand: the button that saves it is there once it was changed. */
@@ -190,7 +190,7 @@ export function RulesHistoryView({
   );
 }
 
-/** This person's global rules. Project rules stay in each project's settings. */
+/** Reads and edits this person's global rules and a project's rules from Nootion. */
 export function RulesDialog({ onClose }: { onClose: () => void }) {
   const board = useAgentBoard();
   return (
@@ -203,21 +203,67 @@ export function RulesDialog({ onClose }: { onClose: () => void }) {
 }
 
 function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
+  const qc = useQueryClient();
   const [tab, setTab] = useState<"edit" | "history">("edit");
-  const canEdit = spaces.some((s) => s.canEditRules);
+  const [scope, setScope] = useState<AgentRuleScope>("global");
+  const projects = spaces.flatMap((s) => s.projects.filter((p) => !p.archivedAt).map((p) => ({ ...p, spaceName: s.name })));
+  const [projectKey, setProjectKey] = useState(() => (projects[0] ? `${projects[0].spaceId}:${projects[0].id}` : ""));
+  const project = projects.find((p) => `${p.spaceId}:${p.id}` === projectKey) ?? projects[0];
   const primarySpace = spaces.find((s) => s.canEditRules) ?? spaces[0];
-  const rules = common(spaces.map((s) => s.settings.rules)) ?? spaces.find((s) => s.settings.rules.trim())?.settings.rules ?? "";
-  const version = primarySpace?.settings.rulesVersion ?? 1;
-  const draft = useDraft(rules, (text) =>
-    primarySpace ? [{ spaceId: primarySpace.spaceId, path: "/settings", method: "PUT", body: { rules: text } }] : [],
-  );
+  const spaceId = scope === "project" ? (project?.spaceId ?? primarySpace?.spaceId) : primarySpace?.spaceId;
+  const projectId = scope === "project" ? project?.id : undefined;
+  const canQuery = Boolean(spaceId && (scope === "global" || projectId));
+
+  const snapshot = useQuery({
+    queryKey: ["agents", spaceId ?? "", "rules", scope, projectId ?? ""],
+    queryFn: () => {
+      const qs = new URLSearchParams({ scope });
+      if (scope === "project" && projectId) qs.set("projectId", projectId);
+      return api<AgentRulesSnapshot>(spacePath(spaceId!, `/rules?${qs.toString()}`));
+    },
+    enabled: canQuery,
+  });
+
+  const [changed, setChanged] = useState<string | null>(null);
+  const save = useMutation({
+    mutationFn: (text: string) =>
+      api<{ snapshot: AgentRulesSnapshot }>(spacePath(spaceId!, "/rules"), {
+        method: "POST",
+        body: {
+          scope,
+          ...(scope === "project" && projectId ? { projectId } : {}),
+          mode: "replace",
+          content: text,
+          expectedVersion: snapshot.data?.version,
+          source: { kind: "web" },
+        },
+      }),
+    onSuccess: () => {
+      setChanged(null);
+      void qc.invalidateQueries({ queryKey: ["agents"] });
+      void snapshot.refetch();
+    },
+  });
+
+  const text = changed ?? snapshot.data?.rules ?? "";
+  const dirty = changed !== null && changed !== (snapshot.data?.rules ?? "");
+  const canEdit = Boolean(snapshot.data?.canEdit);
+  const version = snapshot.data?.version ?? 1;
+
+  const switchScope = async (next: AgentRuleScope) => {
+    if (dirty && !(await ask(t("agents.rules.discard")))) return;
+    setChanged(null);
+    save.reset();
+    setScope(next);
+    setTab("edit");
+  };
 
   return (
     <form
       className="flex min-h-0 flex-1 flex-col"
       onSubmit={(e) => {
         e.preventDefault();
-        if (tab === "edit") draft.submit();
+        if (tab === "edit" && dirty && canEdit) save.mutate(text);
       }}
       data-agent-rules
     >
@@ -228,7 +274,7 @@ function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
             <h2 className="min-w-0 truncate text-xl leading-tight font-semibold tracking-tight">{t("agents.rules.title")}</h2>
             <Badge variant="neutral">v{version}</Badge>
           </div>
-          {primarySpace && (
+          {spaceId && (
             <Segments
               label={t("agents.rules.title")}
               value={tab}
@@ -241,44 +287,105 @@ function RulesForm({ spaces }: { spaces: ReturnType<typeof useAgentBoard> }) {
           )}
         </div>
 
+        <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <Segments
+            label={t("agents.rules.title")}
+            value={scope}
+            onChange={(next) => void switchScope(next as AgentRuleScope)}
+            options={[
+              { value: "global", label: t("agents.rules.scope.global"), data: "rules-scope-global" },
+              { value: "project", label: t("agents.rules.scope.project"), data: "rules-scope-project" },
+            ]}
+          />
+          {scope === "project" &&
+            (projects.length ? (
+              <div className="min-w-0 flex-1">
+                <Picker
+                  label={t("agents.rules.pickProject")}
+                  value={project ? `${project.spaceId}:${project.id}` : ""}
+                  onChange={async ([id]) => {
+                    if (!id || id === projectKey) return;
+                    if (dirty && !(await ask(t("agents.rules.discard")))) return;
+                    setChanged(null);
+                    save.reset();
+                    setProjectKey(id);
+                  }}
+                  options={projects.map((p) => ({
+                    value: `${p.spaceId}:${p.id}`,
+                    label: spaces.length > 1 ? `${p.spaceName} / ${p.name}` : p.name,
+                  }))}
+                />
+              </div>
+            ) : (
+              <span className="truncate text-sm text-dim">{t("agents.rules.noProjects")}</span>
+            ))}
+        </div>
+
         {tab === "edit" ? (
-          <div className="flex min-h-0 flex-1 flex-col gap-2 p-1">
-            <textarea
-              data-focus-first
-              value={draft.text}
-              disabled={!canEdit}
-              maxLength={AGENT_MAX_BODY_CHARS}
-              onChange={(e) => draft.set(e.target.value)}
-              onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && draft.submit()}
-              placeholder={t("agents.rules.placeholder")}
-              aria-label={t("agents.rules.label")}
-              className={`${areaClass} min-h-40 flex-1 text-sm leading-relaxed md:min-h-72`}
-              data-rules-text
-            />
-            <ErrorText error={draft.error} />
-          </div>
-        ) : primarySpace ? (
+          snapshot.isPending && canQuery ? (
+            <Crossfade state="loading">
+              <SkeletonLines count={6} className="p-1" />
+            </Crossfade>
+          ) : snapshot.isError ? (
+            <Crossfade state="error">
+              <Empty
+                icon={CircleAlert}
+                title={t("agents.loadFailed")}
+                text={snapshot.error?.message}
+                action={<Button onClick={() => void snapshot.refetch()}>{t("connectors.retry")}</Button>}
+              />
+            </Crossfade>
+          ) : scope === "project" && !project ? (
+            <Crossfade state="empty">
+              <Empty icon={ScrollText} title={t("agents.rules.noProjects")} />
+            </Crossfade>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col gap-2 p-1">
+              <textarea
+                data-focus-first
+                value={text}
+                disabled={!canEdit}
+                maxLength={AGENT_MAX_BODY_CHARS}
+                onChange={(e) => {
+                  setChanged(e.target.value);
+                  save.reset();
+                }}
+                onKeyDown={(e) => e.key === "Enter" && (e.metaKey || e.ctrlKey) && dirty && canEdit && save.mutate(text)}
+                placeholder={t("agents.rules.placeholder")}
+                aria-label={scope === "project" ? t("agents.project.rules") : t("agents.rules.label")}
+                className={`${areaClass} min-h-40 flex-1 text-sm leading-relaxed md:min-h-72`}
+                data-rules-text
+              />
+              <ErrorText error={save.error} />
+            </div>
+          )
+        ) : spaceId && (scope === "global" || projectId) ? (
           <RulesHistoryView
-            spaceId={primarySpace.spaceId}
-            scope="global"
+            spaceId={spaceId}
+            scope={scope}
+            projectId={projectId}
             canEdit={canEdit}
-            onRestored={() => setTab("edit")}
+            onRestored={() => {
+              setChanged(null);
+              void snapshot.refetch();
+              setTab("edit");
+            }}
           />
         ) : null}
       </div>
 
       <PaneFoot>
         <span className="text-xs text-dim tabular-nums">
-          {draft.text.length.toLocaleString()} / {AGENT_MAX_BODY_CHARS.toLocaleString()}
+          {text.length.toLocaleString()} / {AGENT_MAX_BODY_CHARS.toLocaleString()}
         </span>
         <span className="flex-1" />
-        {tab === "edit" && draft.saved && (
+        {tab === "edit" && save.isSuccess && !dirty && (
           <span className="mr-2 text-sm text-good" role="status">
             {t("agents.rules.saved")}
           </span>
         )}
         {tab === "edit" && canEdit && (
-          <Button type="submit" disabled={draft.pending || !draft.dirty}>
+          <Button type="submit" disabled={save.isPending || !dirty}>
             {t("common.save")}
           </Button>
         )}
