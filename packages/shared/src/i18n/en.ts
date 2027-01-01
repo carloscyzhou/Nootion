@@ -4069,7 +4069,7 @@ export const en = {
   "agents.chat.context.compactNow": "Compact now",
   "agents.chat.context.approachingAutoCompact": "Approaching the limit ({percent}%); the next turn will auto-compact",
   "agents.chat.context.modeAuto": "Auto",
-  "agents.chat.context.modeCustom": "Custom",
+  "agents.chat.context.resetLimit": "Restore default compression limit",
   "agents.chat.context.modeOff": "Off",
   "agents.chat.context.off": "Off",
   "agents.chat.context.unitTokens": "Tokens",

@@ -4093,7 +4093,7 @@ export const it: Catalogue = {
   "agents.chat.context.compactNow": "Comprimi ora",
   "agents.chat.context.approachingAutoCompact": "Limite quasi raggiunto ({percent}%); il prossimo turno verrà compresso automaticamente",
   "agents.chat.context.modeAuto": "Auto",
-  "agents.chat.context.modeCustom": "Personalizza",
+  "agents.chat.context.resetLimit": "Ripristina il limite di compressione predefinito",
   "agents.chat.context.modeOff": "Disattiva",
   "agents.chat.context.off": "Disattivata",
   "agents.chat.context.unitTokens": "Token",

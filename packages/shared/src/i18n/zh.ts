@@ -4006,7 +4006,7 @@ export const zh: Catalogue = {
   "agents.chat.context.compactNow": "立即压缩",
   "agents.chat.context.approachingAutoCompact": "即将达到限额（已达 {percent}%），下一轮将自动压缩",
   "agents.chat.context.modeAuto": "自动",
-  "agents.chat.context.modeCustom": "自定义",
+  "agents.chat.context.resetLimit": "恢复默认压缩限额",
   "agents.chat.context.modeOff": "关闭",
   "agents.chat.context.off": "已关闭",
   "agents.chat.context.unitTokens": "Token",

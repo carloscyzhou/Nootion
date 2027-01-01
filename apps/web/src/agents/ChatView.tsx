@@ -715,49 +715,29 @@ export function ChatContextPopoverBody({
       autoCompactUnit: autoCompact?.unit ?? "chars",
     },
   );
-  const defaultCustomUnit: ChatAutoCompactUnit =
-    cfg.autoCompactMode === "custom" ? cfg.autoCompactUnit : autoCompact?.unit ?? (contextLimit ? "tokens" : "chars");
-  const defaultCustomK = Math.max(
-    CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000,
-    Math.min(
-      CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000,
-      Math.round(
-        (cfg.autoCompactThreshold ??
-          autoCompact?.threshold ??
-          (defaultCustomUnit === "tokens" ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS : CHAT_WHOLE_CHARS)) / 1000,
-      ),
-    ),
-  );
-  const [draftUnit, setDraftUnit] = useState<ChatAutoCompactUnit>(defaultCustomUnit);
-  const [draftK, setDraftK] = useState<string>(String(defaultCustomK));
+  const enabled = cfg.autoCompactMode !== "off";
+  const activeMode = enabled ? "auto" : "off";
+  const unit = cfg.autoCompactMode === "custom" ? cfg.autoCompactUnit : autoCompact?.unit ?? (contextLimit ? "tokens" : "chars");
+  const limit = cfg.autoCompactThreshold ?? autoCompact?.threshold ??
+    (unit === "tokens" ? CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS : CHAT_WHOLE_CHARS);
+  const [draft, setDraft] = useState<string | null>(null);
 
   useEffect(() => {
-    setDraftUnit(defaultCustomUnit);
-    setDraftK(String(defaultCustomK));
-  }, [cfg.autoCompactMode, cfg.autoCompactThreshold, cfg.autoCompactUnit, defaultCustomUnit, defaultCustomK]);
+    setDraft(null);
+  }, [cfg.autoCompactMode, unit, limit]);
 
-  const applyCustom = (nextUnit = draftUnit, nextKStr = draftK) => {
-    if (!onChangeConfig) return;
-    const num = Number(nextKStr);
-    const clamped = Math.min(
-      CHAT_AUTO_COMPACT_MAX_THRESHOLD,
-      Math.max(
-        CHAT_AUTO_COMPACT_MIN_THRESHOLD,
-        Math.round((Number.isFinite(num) && num > 0 ? num : defaultCustomK) * 1000),
-      ),
-    );
-    setDraftK(String(Math.round(clamped / 1000)));
-    onChangeConfig({ autoCompactMode: "custom", autoCompactThreshold: clamped, autoCompactUnit: nextUnit });
+  const saveLimit = (nextUnit = unit) => {
+    const value = draft ? Math.round(Number(draft) * 1000) : limit;
+    const threshold = Math.min(CHAT_AUTO_COMPACT_MAX_THRESHOLD, Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, value));
+    setDraft(null);
+    if (nextUnit === unit && (draft === null || threshold === limit)) return;
+    onChangeConfig?.({ autoCompactMode: "custom", autoCompactThreshold: threshold, autoCompactUnit: nextUnit });
   };
 
-  const selectMode = (nextMode: ChatAutoCompactMode) => {
-    if (!onChangeConfig) return;
+  const selectMode = (nextMode: "auto" | "off") => {
     onPin?.();
-    if (nextMode === "custom") {
-      applyCustom(draftUnit, draftK);
-      return;
-    }
-    onChangeConfig({ autoCompactMode: nextMode, autoCompactThreshold: null, autoCompactUnit: cfg.autoCompactUnit });
+    setDraft(null);
+    onChangeConfig?.({ autoCompactMode: nextMode, autoCompactThreshold: null, autoCompactUnit: cfg.autoCompactUnit });
   };
 
   return (
@@ -787,23 +767,22 @@ export function ChatContextPopoverBody({
           <div
             role="group"
             aria-label={t("agents.chat.context.nootionAutoCompact")}
-            className="grid h-7 grid-cols-3 gap-0.5 rounded-lg bg-fill p-0.5"
+            className="grid h-8 grid-cols-2 gap-0.5 rounded-lg bg-fill p-0.5"
           >
             {(
               [
                 ["auto", t("agents.chat.context.modeAuto")],
-                ["custom", t("agents.chat.context.modeCustom")],
                 ["off", t("agents.chat.context.modeOff")],
               ] as const
             ).map(([mode, label]) => (
               <button
                 key={mode}
                 type="button"
-                aria-pressed={cfg.autoCompactMode === mode}
-                onClick={() => selectMode(mode)}
+                aria-pressed={activeMode === mode}
+                onClick={() => mode !== activeMode && selectMode(mode)}
                 data-autocompact-mode={mode}
                 className={`flex h-full min-w-0 items-center justify-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  cfg.autoCompactMode === mode ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                  activeMode === mode ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
                 }`}
               >
                 <span className="truncate">{label}</span>
@@ -812,57 +791,71 @@ export function ChatContextPopoverBody({
           </div>
 
           <div
-            className={`flex h-8 items-center gap-1.5 ${cfg.autoCompactMode === "custom" ? "" : "pointer-events-none invisible"}`}
-            data-context-custom-row=""
-            aria-hidden={cfg.autoCompactMode !== "custom"}
+            className={`flex h-8 min-w-0 items-center gap-2 ${enabled ? "" : "invisible"}`}
+            onBlur={(e) => {
+              if (!e.currentTarget.contains(e.relatedTarget) && !e.relatedTarget?.closest("[data-autocompact-mode=off]")) {
+                saveLimit();
+              }
+            }}
+            data-context-limit-row=""
+            aria-hidden={!enabled}
           >
-            <input
-              type="number"
-              min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
-              max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
-              step={1}
-              value={draftK}
-              onFocus={() => onPin?.()}
-              onChange={(e) => setDraftK(e.target.value)}
-              onBlur={() => {
-                if (cfg.autoCompactMode === "custom") applyCustom();
-              }}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                  e.preventDefault();
-                  applyCustom();
-                }
-              }}
-              aria-label={t("agents.chat.context.thresholdLabel")}
-              data-autocompact-threshold-input=""
-              className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2 text-xs text-ink tabular-nums outline-none focus:ring-2 focus:ring-accent"
-            />
-            <span className="shrink-0 text-xs font-medium text-dim select-none">K</span>
-            <div role="group" className="flex h-7 shrink-0 items-center rounded-lg bg-fill p-0.5">
+            <label className="flex h-8 min-w-0 flex-1 items-center gap-1 rounded-lg bg-fill px-2 focus-within:ring-2 focus-within:ring-accent">
+              <input
+                type="number"
+                min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
+                max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
+                step="any"
+                value={draft ?? String(limit / 1000)}
+                onFocus={() => onPin?.()}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    saveLimit();
+                  }
+                }}
+                aria-label={t("agents.chat.context.thresholdLabel")}
+                data-autocompact-threshold-input=""
+                className="min-w-0 flex-1 bg-transparent text-right font-medium text-ink tabular-nums outline-none"
+              />
+              <span className="shrink-0 text-dim select-none">K</span>
+            </label>
+            <div role="group" className="flex h-8 shrink-0 items-center rounded-lg bg-fill p-0.5">
               {(
                 [
                   ["tokens", t("agents.chat.context.unitTokens")],
                   ["chars", t("agents.chat.context.unitChars")],
                 ] as const
-              ).map(([unit, label]) => (
+              ).map(([option, label]) => (
                 <button
-                  key={unit}
+                  key={option}
                   type="button"
-                  aria-pressed={draftUnit === unit}
+                  aria-pressed={unit === option}
                   onClick={() => {
                     onPin?.();
-                    setDraftUnit(unit);
-                    applyCustom(unit, draftK);
+                    saveLimit(option);
                   }}
-                  data-autocompact-unit={unit}
+                  data-autocompact-unit={option}
                   className={`flex h-full items-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                    draftUnit === unit ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                    unit === option ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
                   }`}
                 >
                   {label}
                 </button>
               ))}
             </div>
+            <button
+              type="button"
+              data-reset-limit=""
+              title={t("agents.chat.context.resetLimit")}
+              aria-label={t("agents.chat.context.resetLimit")}
+              disabled={cfg.autoCompactMode !== "custom" && draft === null}
+              onClick={() => selectMode("auto")}
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+            >
+              <RotateCcw size={16} aria-hidden />
+            </button>
           </div>
         </div>
       )}

@@ -4097,7 +4097,7 @@ export const fr: Messages = {
   "agents.chat.context.compactNow": "Compresser",
   "agents.chat.context.approachingAutoCompact": "Limite bientôt atteinte ({percent} %) ; le prochain tour sera compressé automatiquement",
   "agents.chat.context.modeAuto": "Auto",
-  "agents.chat.context.modeCustom": "Perso",
+  "agents.chat.context.resetLimit": "Rétablir le seuil de compression par défaut",
   "agents.chat.context.modeOff": "Désactivé",
   "agents.chat.context.off": "Désactivé",
   "agents.chat.context.unitTokens": "Tokens",

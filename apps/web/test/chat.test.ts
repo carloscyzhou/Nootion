@@ -989,7 +989,7 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(leftoverHtml).toContain("500K");
     expect(leftoverHtml).not.toContain("4.43M");
 
-    // Popover body displays model context, Nootion auto-compact settings (auto/custom/off), CLI native distinction, and one-click compact
+    // Popover body displays model context, Nootion auto-compact settings (auto/off), CLI native distinction, and one-click compact
     const autoTokenCompact = evaluateChatAutoCompact({
       mode: "auto",
       chars: 25_400,
@@ -1020,13 +1020,15 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(popHtml).toContain("48K / 193.8K tokens (25%)");
     expect(popHtml).toContain("data-context-autocompact-settings");
     expect(popHtml).toContain('data-autocompact-mode="auto"');
-    expect(popHtml).toContain('data-autocompact-mode="custom"');
+    expect(popHtml).not.toContain('data-autocompact-mode="custom"');
+    expect(popHtml).toContain('data-context-limit-row="" aria-hidden="false"');
+    expect(popHtml).toContain('value="193.8"');
     expect(popHtml).toContain('data-autocompact-mode="off"');
     expect(popHtml).not.toContain("data-context-cli-note");
     expect(popHtml).toContain("data-context-compact-button");
     expect(popHtml).toContain("data-context-compact-hint");
 
-    // Custom mode reveals threshold input, unit toggle (tokens/chars), and apply button
+    // Saved thresholds remain editable under Auto
     const customPopHtml = renderToStaticMarkup(
       createElement(ChatContextPopoverBody, {
         modelValue: "48K / 258.4K (19%)",
@@ -1043,12 +1045,13 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
         onCompact: noop,
       }),
     );
-    expect(customPopHtml).toContain("data-context-custom-row");
+    expect(customPopHtml).toContain('aria-pressed="true" data-autocompact-mode="auto"');
+    expect(customPopHtml).toContain('value="120"');
     expect(customPopHtml).toContain("data-autocompact-threshold-input");
     expect(customPopHtml).toContain('data-autocompact-unit="tokens"');
     expect(customPopHtml).toContain('data-autocompact-unit="chars"');
     expect(customPopHtml).not.toContain("data-autocompact-apply");
-    expect(customPopHtml).toContain("data-context-custom-row");
+    expect(customPopHtml).toContain("data-reset-limit");
 
     // Off mode keeps manual compact button enabled and clearly notes CLI native compaction is unaffected
     const offCompact = evaluateChatAutoCompact({
@@ -1075,6 +1078,7 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
       }),
     );
     expect(offPopHtml).toContain("Off");
+    expect(offPopHtml).toContain('data-context-limit-row="" aria-hidden="true"');
     expect(offPopHtml).not.toContain("data-context-cli-note");
     expect(offPopHtml).toContain("data-context-compact-button");
     expect(offPopHtml).not.toContain('disabled="" data-context-compact-button');
