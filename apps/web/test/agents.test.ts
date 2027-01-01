@@ -39,6 +39,7 @@ import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
 import { defaultOf, effortWith } from "../src/agents/ModelPicker";
+import { moveCliKind, readCliOrder, sortAgentsForPicker } from "../src/agents/cliOrder";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
 import { TaskActions } from "../src/agents/TaskView";
@@ -648,38 +649,38 @@ it("offers to delete an agent joined through MCP, at the end of its row, to its 
 });
 
 describe("mobile project navigation rail", () => {
-  it("expands the clicked project, enters its board, and keeps the mobile rail open", () => {
+  it("expands the clicked project, enters its chat, and keeps the mobile rail open", () => {
     // From all tasks or another project
-    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true, open: false })).toEqual({
+    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: false })).toEqual({
       open: true,
       navigate: true,
       closeRail: false,
     });
     // Already expanded another project
-    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true, open: true })).toEqual({
+    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: true })).toEqual({
       open: true,
       navigate: true,
       closeRail: false,
     });
-    // From a conversation / closed / activity view of the same project -> jump back to board, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: false, onBoard: false, open: true })).toEqual({
+    // From a board / closed / activity view of the same project -> jump back to chat, stay expanded & keep rail open
+    expect(nextProjectRailClick({ here: true, inside: false, onChat: false, open: true })).toEqual({
       open: true,
       navigate: true,
       closeRail: false,
     });
-    // From a task or agent detail inside the same project -> jump back to board, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: true, onBoard: true, open: true })).toEqual({
+    // From a task or agent detail inside the same project -> jump back to chat, stay expanded & keep rail open
+    expect(nextProjectRailClick({ here: true, inside: true, onChat: true, open: true })).toEqual({
       open: true,
       navigate: true,
       closeRail: false,
     });
-    // Already on this project's board -> toggle expanded state without closing the rail
-    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true, open: true })).toEqual({
+    // Already on this project's chat -> toggle expanded state without closing the rail
+    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: true })).toEqual({
       open: false,
       navigate: false,
       closeRail: false,
     });
-    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true, open: false })).toEqual({
+    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: false })).toEqual({
       open: true,
       navigate: false,
       closeRail: false,
@@ -696,7 +697,7 @@ describe("mobile project navigation rail", () => {
     // End-to-end state sequence: open rail -> click project (stays open & expands) -> click chat/task (closes rail, keeps expanded state)
     let railOpen = true;
     const opened: Record<string, boolean> = {};
-    const projectClick = nextProjectRailClick({ here: false, inside: false, onBoard: true, open: false });
+    const projectClick = nextProjectRailClick({ here: false, inside: false, onChat: true, open: false });
     opened["proj-a"] = projectClick.open;
     railOpen = nextRailOpen(railOpen, projectClick.closeRail);
     expect(opened["proj-a"]).toBe(true);
@@ -845,7 +846,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(grouped.allRows).toHaveLength(4);
     // Runner 1 has one merged codex group with its 2 accounts only
     const r1Codex = grouped.byRunner.get("r1")?.get("codex") ?? [];
-    expect(r1Codex.map((r) => r.name).sort()).toEqual(["codex-a1", "codex-a2"]);
+    expect(r1Codex.map((r) => r.name)).toEqual(["codex-a1", "codex-a2"]);
     // codex-a1 (15% left <= 20% threshold) is flagged thresholdReached; codex-a2 (unknown plan) is NOT falsely flagged
     expect(r1Codex.find((r) => r.name === "codex-a1")?.thresholdReached).toBe(true);
     expect(r1Codex.find((r) => r.name === "codex-a2")?.thresholdReached).toBe(false);
@@ -854,6 +855,18 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     // A live agent whose fingerprint has not arrived yet stays visible.
     expect(grouped.unattached.map((r) => r.name)).toEqual(["claude-legacy"]);
     expect(grouped.removed).toEqual([]);
+  });
+
+  it("orders picker agents by saved vendor order, then remaining quota", () => {
+    const future = new Date(Date.now() + 3_600_000).toISOString();
+    const agents = [
+      { kind: "grok-build" as const, name: "grok-low", plan: { at: future, windows: [{ name: "", minutes: null, usedPercent: 80, resetsAt: future }] } },
+      { kind: "claude-code" as const, name: "claude-low", plan: { at: future, windows: [{ name: "", minutes: 300, usedPercent: 70, resetsAt: future }] } },
+      { kind: "claude-code" as const, name: "claude-high", plan: { at: future, windows: [{ name: "", minutes: 300, usedPercent: 10, resetsAt: future }] } },
+    ];
+    expect(sortAgentsForPicker(agents, ["claude-code", "grok-build"]).map((a) => a.name)).toEqual(["claude-high", "claude-low", "grok-low"]);
+    expect(moveCliKind(["codex", "claude-code", "grok-build"], "grok-build", "up")).toEqual(["codex", "grok-build", "claude-code"]);
+    expect(readCliOrder({ getItem: () => JSON.stringify(["grok-build", "codex"]) }).slice(0, 2)).toEqual(["grok-build", "codex"]);
   });
 
   it("drops an offline global agent that never had a CLI account", () => {

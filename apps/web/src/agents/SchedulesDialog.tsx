@@ -331,7 +331,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-agent-schedules>
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-4 pr-12 md:px-6">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-4 pr-14 md:pr-16">
         <div className="flex min-w-0 items-center gap-2">
           <Clock size={16} className="shrink-0 text-dim" />
           <h2 className="min-w-0 truncate text-xl leading-tight font-semibold tracking-tight">{t("agents.schedules.title")}</h2>
@@ -647,7 +647,7 @@ function ScheduleForm({
       }}
       data-schedule-form
     >
-      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-4 pr-12 md:px-6">
+      <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-4 pr-14 md:pr-16">
         <IconButton label={t("common.back")} className="size-8 rounded-lg" onClick={onBack}>
           <ChevronLeft size={16} />
         </IconButton>

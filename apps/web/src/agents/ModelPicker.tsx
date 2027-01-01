@@ -1,7 +1,8 @@
-import { Fragment, useRef, useState } from "react";
+import { Fragment, useMemo, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Sparkles } from "lucide-react";
 import { AGENT_EFFORTS, chosenModel, effortsOf, modelName, runFor, t, type AgentInfo, type TaskTierInput } from "@nootion/shared";
 import { Popover } from "../database/Popover";
+import { modelVendorIndex, sortAgentsForPicker } from "./cliOrder";
 import { AgentMark, agentState, Picker, QuotaRing } from "./parts";
 
 /** How hard it thinks, by the names the command lines give it. */
@@ -89,13 +90,15 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
           extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={usual || undefined} />,
         },
         ...own,
-        ...models.map((m) => ({
-          value: m.id,
-          label: m.name ?? m.id,
-          group: m.group,
-          keywords: [m.id, ...(m.aliases ?? [])].join(" "),
-          extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={m.id} />,
-        })),
+        ...[...models]
+          .sort((a, b) => modelVendorIndex(a.id) - modelVendorIndex(b.id) || (a.name ?? a.id).localeCompare(b.name ?? b.id))
+          .map((m) => ({
+            value: m.id,
+            label: m.name ?? m.id,
+            group: m.group,
+            keywords: [m.id, ...(m.aliases ?? [])].join(" "),
+            extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={m.id} />,
+          })),
       ]}
       value={model}
       onChange={([next = ""]) =>
@@ -189,10 +192,19 @@ export function AgentCascadeMenu({
   onSelect: (next: AgentCascadeSelection) => void;
   onClose: () => void;
 }) {
-  const [activeAgentId, setActiveAgentId] = useState<string | null>(() => selectedAgentId ?? agents[0]?.id ?? null);
+  const orderedAgents = useMemo(() => sortAgentsForPicker(agents), [agents]);
+  const [activeAgentId, setActiveAgentId] = useState<string | null>(() => selectedAgentId ?? orderedAgents[0]?.id ?? null);
   const [mobileStep, setMobileStep] = useState<"agent" | "model" | "effort">("agent");
-  const activeAgent = agents.find((a) => a.id === activeAgentId) ?? null;
-  const activeModels = activeAgent && canChooseModel(activeAgent) ? (activeAgent.tuning?.models ?? []) : [];
+  const activeAgent = orderedAgents.find((a) => a.id === activeAgentId) ?? null;
+  const activeModels = useMemo(() => {
+    const models = activeAgent && canChooseModel(activeAgent) ? (activeAgent.tuning?.models ?? []) : [];
+    return [...models].sort(
+      (a, b) =>
+        modelVendorIndex(a.id) - modelVendorIndex(b.id) ||
+        (a.group ?? "").localeCompare(b.group ?? "") ||
+        (a.name ?? a.id).localeCompare(b.name ?? b.id),
+    );
+  }, [activeAgent]);
   const isSelectedAgent = !!activeAgent && activeAgent.id === selectedAgentId;
   const [activeModelId, setActiveModelId] = useState<string>(() => (isSelectedAgent ? selectedModel : ""));
 
@@ -315,7 +327,7 @@ export function AgentCascadeMenu({
             {autoSelected && <Check size={14} className="shrink-0 text-link" />}
           </button>
         )}
-        {agents.map((a) => {
+        {orderedAgents.map((a) => {
           const isCurrent = a.id === selectedAgentId;
           const isFocused = a.id === activeAgentId;
           const hasSub = canChooseModel(a) && (a.tuning?.models.length ?? 0) > 0;

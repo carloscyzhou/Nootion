@@ -78,6 +78,7 @@ import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
+import { sortAgentsForPicker } from "./cliOrder";
 import { AgentSpaceProvider, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
@@ -515,7 +516,9 @@ export function ChatContextRing({
   useEffect(() => clearTimer, []);
 
   const hasLimit = contextLimit != null && contextLimit > 0;
-  const hasUsed = contextTokens != null && contextTokens >= 0;
+  // Occupancy above the known window is leftover cumulative usage, not the current turn.
+  const occupancyFits = contextTokens != null && contextTokens >= 0 && (!hasLimit || contextTokens <= contextLimit);
+  const hasUsed = occupancyFits;
   const contextRatio = hasLimit && hasUsed ? Math.max(0, contextTokens / contextLimit) : null;
   const contextPct = contextRatio != null ? Math.min(100, Math.round(contextRatio * 100)) : null;
   const cfg = normalizeChatAutoCompactConfig({
@@ -666,7 +669,7 @@ export function ChatContextRing({
   );
 }
 
-/** Popover content for ChatContextRing: model context occupancy, Nootion auto-compact settings, CLI native distinction, and one-click compact. */
+/** Popover content for ChatContextRing: model context occupancy, Nootion auto-compact settings, and a compact control in the header. */
 export function ChatContextPopoverBody({
   modelValue,
   compactValue,
@@ -734,8 +737,6 @@ export function ChatContextPopoverBody({
     setDraftK(String(defaultCustomK));
   }, [cfg.autoCompactMode, cfg.autoCompactThreshold, cfg.autoCompactUnit, defaultCustomUnit, defaultCustomK]);
 
-  const parsedK = Number(draftK);
-  const validK = Number.isFinite(parsedK) && parsedK >= CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000 && parsedK <= CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000;
   const applyCustom = (nextUnit = draftUnit, nextKStr = draftK) => {
     if (!onChangeConfig) return;
     const num = Number(nextKStr);
@@ -767,40 +768,23 @@ export function ChatContextPopoverBody({
       className="space-y-3 px-3 py-2.5 text-xs"
       data-chat-context-popover=""
     >
-      <div className="space-y-1.5">
-        <div className="flex h-4 items-center justify-between gap-2">
-          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.model")}</span>
-          <span className="shrink-0 font-medium whitespace-nowrap text-ink tabular-nums" data-context-model-value="">
-            {modelValue}
-          </span>
-        </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
-          <div className={`h-full rounded-full transition-[width] duration-200 ${contextBarTone}`} style={{ width: `${contextPct ?? 0}%` }} />
-        </div>
-      </div>
-
-      <div className="space-y-1.5">
-        <div className="flex h-4 items-center justify-between gap-2">
-          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.nootionAutoCompact")}</span>
-          <span
-            className={`shrink-0 font-medium whitespace-nowrap tabular-nums ${cfg.autoCompactMode === "off" ? "text-dim" : "text-ink"}`}
-            data-context-compact-value=""
-          >
-            {compactValue}
-          </span>
-        </div>
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
-          <div className={`h-full rounded-full transition-[width] duration-200 ${compactBarTone}`} style={{ width: `${compactPct}%` }} />
-        </div>
-        {compactHint && (
-          <p className="text-xs leading-snug text-pretty text-dim tabular-nums" data-context-compact-hint="">
-            {compactHint}
-          </p>
-        )}
+      <div className="flex h-7 items-center justify-between gap-2">
+        <span className="min-w-0 truncate text-sm font-medium text-ink">{t("agents.chat.context.title")}</span>
+        <button
+          type="button"
+          disabled={!canCompact || compacting}
+          onClick={onCompact}
+          title={t("agents.chat.context.compactNow")}
+          aria-label={t("agents.chat.context.compactNow")}
+          data-context-compact-button=""
+          className="flex size-7 shrink-0 items-center justify-center rounded-lg text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+        >
+          <Minimize2 size={14} aria-hidden />
+        </button>
       </div>
 
       {canEditConfig && onChangeConfig && (
-        <div className="space-y-2 border-t border-line pt-2" data-context-autocompact-settings="">
+        <div className="space-y-2" data-context-autocompact-settings="">
           <div
             role="group"
             aria-label={t("agents.chat.context.nootionAutoCompact")}
@@ -833,73 +817,85 @@ export function ChatContextPopoverBody({
             data-context-custom-row=""
             aria-hidden={cfg.autoCompactMode !== "custom"}
           >
-              <input
-                type="number"
-                min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
-                max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
-                step={1}
-                value={draftK}
-                onFocus={() => onPin?.()}
-                onChange={(e) => setDraftK(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" && !e.nativeEvent.isComposing) {
-                    e.preventDefault();
-                    applyCustom();
-                  }
-                }}
-                aria-label={t("agents.chat.context.thresholdLabel")}
-                data-autocompact-threshold-input=""
-                className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2 text-xs text-ink tabular-nums outline-none focus:ring-2 focus:ring-accent"
-              />
-              <span className="shrink-0 text-xs font-medium text-dim select-none">K</span>
-              <div role="group" className="flex h-7 shrink-0 items-center rounded-lg bg-fill p-0.5">
-                {(
-                  [
-                    ["tokens", t("agents.chat.context.unitTokens")],
-                    ["chars", t("agents.chat.context.unitChars")],
-                  ] as const
-                ).map(([unit, label]) => (
-                  <button
-                    key={unit}
-                    type="button"
-                    aria-pressed={draftUnit === unit}
-                    onClick={() => {
-                      onPin?.();
-                      setDraftUnit(unit);
-                      applyCustom(unit, draftK);
-                    }}
-                    data-autocompact-unit={unit}
-                    className={`flex h-full items-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                      draftUnit === unit ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-              <button
-                type="button"
-                disabled={!validK}
-                onClick={() => applyCustom()}
-                data-autocompact-apply=""
-                className="flex h-7 shrink-0 items-center rounded-lg bg-fill px-2 text-xs font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-              >
-                {t("agents.chat.context.apply")}
-              </button>
+            <input
+              type="number"
+              min={CHAT_AUTO_COMPACT_MIN_THRESHOLD / 1000}
+              max={CHAT_AUTO_COMPACT_MAX_THRESHOLD / 1000}
+              step={1}
+              value={draftK}
+              onFocus={() => onPin?.()}
+              onChange={(e) => setDraftK(e.target.value)}
+              onBlur={() => {
+                if (cfg.autoCompactMode === "custom") applyCustom();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && !e.nativeEvent.isComposing) {
+                  e.preventDefault();
+                  applyCustom();
+                }
+              }}
+              aria-label={t("agents.chat.context.thresholdLabel")}
+              data-autocompact-threshold-input=""
+              className="h-7 min-w-0 flex-1 rounded-lg border border-line bg-canvas px-2 text-xs text-ink tabular-nums outline-none focus:ring-2 focus:ring-accent"
+            />
+            <span className="shrink-0 text-xs font-medium text-dim select-none">K</span>
+            <div role="group" className="flex h-7 shrink-0 items-center rounded-lg bg-fill p-0.5">
+              {(
+                [
+                  ["tokens", t("agents.chat.context.unitTokens")],
+                  ["chars", t("agents.chat.context.unitChars")],
+                ] as const
+              ).map(([unit, label]) => (
+                <button
+                  key={unit}
+                  type="button"
+                  aria-pressed={draftUnit === unit}
+                  onClick={() => {
+                    onPin?.();
+                    setDraftUnit(unit);
+                    applyCustom(unit, draftK);
+                  }}
+                  data-autocompact-unit={unit}
+                  className={`flex h-full items-center rounded-md px-1.5 text-xs whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
+                    draftUnit === unit ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                  }`}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
           </div>
         </div>
       )}
 
-      <div className="space-y-2 border-t border-line pt-2">
-        <p className="text-xs leading-snug text-pretty text-dim" data-context-cli-note="">
-          {t("agents.chat.context.cliNativeNote")}
-        </p>
-        <div className="flex items-center justify-center">
-          <Button small variant="plain" disabled={!canCompact || compacting} onClick={onCompact} data-context-compact-button="">
-            <Minimize2 size={14} aria-hidden />
-            {t("agents.chat.context.compactNow")}
-          </Button>
+      <div className="space-y-1.5">
+        <div className="flex h-4 items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.model")}</span>
+          <span className="shrink-0 font-medium whitespace-nowrap text-ink tabular-nums" data-context-model-value="">
+            {modelValue}
+          </span>
         </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
+          <div className={`h-full rounded-full transition-[width] duration-200 ${contextBarTone}`} style={{ width: `${contextPct ?? 0}%` }} />
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="flex h-4 items-center justify-between gap-2">
+          <span className="min-w-0 truncate text-dim">{t("agents.chat.context.nootionAutoCompact")}</span>
+          <span
+            className={`shrink-0 font-medium whitespace-nowrap tabular-nums ${cfg.autoCompactMode === "off" ? "text-dim" : "text-ink"}`}
+            data-context-compact-value=""
+          >
+            {compactValue}
+          </span>
+        </div>
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill">
+          <div className={`h-full rounded-full transition-[width] duration-200 ${compactBarTone}`} style={{ width: `${compactPct}%` }} />
+        </div>
+        <p className="h-8 text-xs leading-snug text-pretty text-dim tabular-nums" data-context-compact-hint="">
+          {compactHint ?? ""}
+        </p>
       </div>
     </div>
   );
@@ -920,6 +916,9 @@ export function ChatAutoCompactBanner({
   onDismiss: () => void;
 }) {
   if (!autoCompact?.enabled || !autoCompact.nearThreshold) return null;
+  void canCompact;
+  void compacting;
+  void onCompact;
   const percent = Math.min(100, Math.round(autoCompact.ratio * 100));
   const label = t("agents.chat.context.approachingAutoCompact", { percent });
   const detail = `${label} · ${formatAutoCompactValue(autoCompact)}`;
@@ -933,15 +932,6 @@ export function ChatAutoCompactBanner({
       <span className="min-w-0 flex-1 truncate font-medium text-ink tabular-nums" title={detail}>
         {label}
       </span>
-      <button
-        type="button"
-        disabled={!canCompact || compacting}
-        onClick={onCompact}
-        className="flex h-6 shrink-0 items-center rounded-md bg-fill px-2 font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-        data-chat-autocompact-action=""
-      >
-        {t("agents.chat.context.compactNow")}
-      </button>
       <button
         type="button"
         onClick={onDismiss}
@@ -1410,6 +1400,17 @@ function Conversation({
   const { body, setBody, files } = useDraft(spaceId, draftName);
   const [quotes, setQuotes] = useKept<ChatQuote[]>(`${draftName}:quotes`, NO_QUOTES);
   const [begun, setBegun] = useKept(`${draftName}:tune`, NO_TUNE);
+  useEffect(() => {
+    if (chat) return;
+    if (begun.agentId || begun.model || begun.effort) return;
+    const recent = chats.find((c) => c.agentId);
+    if (!recent) return;
+    setBegun((now) =>
+      now.agentId || now.model || now.effort
+        ? now
+        : { ...now, agentId: recent.agentId ?? "", model: recent.model ?? "", effort: recent.effort ?? "" },
+    );
+  }, [begun.agentId, begun.effort, begun.model, chat, chats, setBegun]);
   const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
   const [tasksPref, setTasksPref] = useState<"open" | "closed">("closed");
@@ -1476,11 +1477,12 @@ function Conversation({
   const liveTaskById = useMemo(() => new Map(liveTasks.map((item) => [item.id, item])), [liveTasks]);
   const box = useRef<HTMLTextAreaElement>(null);
 
-  const team = agentsOf([{ agents }])
-    // Those with a runner, which answers at any time.
-    .filter((a) => !a.agent.parentAgentId && !a.agent.paused && a.agent.scope !== "conversation")
-    .sort(presentFirst)
-    .map((a) => a.agent);
+  const team = sortAgentsForPicker(
+    agentsOf([{ agents }])
+      // Those with a runner, which answers at any time.
+      .filter((a) => !a.agent.parentAgentId && !a.agent.paused && a.agent.scope !== "conversation")
+      .map((a) => a.agent),
+  );
   const activeChat = read.data?.chat ?? chat;
   const set = activeChat ?? begun;
   const agent = resolveChatAgent(set.agentId, allAgents, team, !activeChat, agentIds);
@@ -2188,7 +2190,7 @@ function Conversation({
                 programmatic: programmaticScrollRef.current,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
-                upThreshold: 160,
+                upThreshold: 24,
               });
               if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
                 void loadOlder();

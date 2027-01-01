@@ -170,7 +170,7 @@ export function AgentsPage() {
   const select = (task: string | null, to: { space?: string; project?: string | null; closeRail?: boolean } = {}) => {
     const space = list.length > 1 ? (to.space === undefined ? explicitSpace : to.space || undefined) : undefined;
     const inProject = to.project === undefined ? project?.id : to.project;
-    const normalizedTask = task === BOARD ? null : task;
+    const normalizedTask = task === CHAT ? null : task;
     setRailOpen((was) => nextRailOpen(was, to.closeRail));
     if (!task || isView(task)) setLastView(task === QUOTA ? null : normalizedTask);
     const parentChat = task === CHAT && selected && !isView(selected) ? params.get("chat") : null;
@@ -229,10 +229,10 @@ export function AgentsPage() {
         <PageSkeleton tabs={shownView !== QUOTA} title={title} railCollapsed={rail.collapsed} railWidth={rail.width}>
           {shownView === QUOTA ? (
             <QuotaSkeleton />
-          ) : (shownView ? shownView !== BOARD : params.has("project")) ? (
-            <SkeletonLines count={6} className="p-6" />
-          ) : (
+          ) : shownView === BOARD ? (
             <BoardSkeleton />
+          ) : (
+            <SkeletonLines count={6} className="p-6" />
           )}
         </PageSkeleton>
       </Crossfade>
@@ -299,7 +299,7 @@ export function AgentsPage() {
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
   const taskSpace = spaces.find((s) => s.spaceId === task?.spaceId);
-  const view = isView(selected) ? selected! : BOARD;
+  const view = isView(selected) ? selected! : CHAT;
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const conversations = chats.flatMap((q) => q.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const openConversation = (projectId: string | null, chat: string, child?: string) => {
@@ -428,7 +428,7 @@ export function AgentsPage() {
                         const next = nextProjectRailClick({
                           here,
                           inside: !!agent || !!task,
-                          onBoard: view === BOARD,
+                          onChat: view === CHAT,
                           open,
                         });
                         setOpened((o) => ({ ...o, [p.id]: next.open }));

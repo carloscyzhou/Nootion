@@ -185,16 +185,21 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
       if (compactRef.current) setCompact(false);
       return;
     }
-    // Ignore scroll events triggered by container height changes (e.g. header collapse/expand clamping scrollTop).
+    // Height changes from collapsing the header would otherwise look like a scroll and eat the next swipe.
+    // A real swipe that happens together with that resize is still applied.
     if (opts?.clientHeight != null) {
       if (lastClientHeightRef.current > 0 && opts.clientHeight !== lastClientHeightRef.current) {
+        const heightDelta = Math.abs(opts.clientHeight - lastClientHeightRef.current);
+        const scrollDelta = Math.abs(scrollTop - lastScrollTopRef.current);
         lastClientHeightRef.current = opts.clientHeight;
-        lastScrollTopRef.current = scrollTop;
-        anchorScrollTopRef.current = scrollTop;
-        directionRef.current = null;
-        return;
+        if (scrollDelta <= heightDelta + 8) {
+          lastScrollTopRef.current = scrollTop;
+          anchorScrollTopRef.current = scrollTop;
+          return;
+        }
+      } else {
+        lastClientHeightRef.current = opts.clientHeight;
       }
-      lastClientHeightRef.current = opts.clientHeight;
     }
     const nowMs = Date.now();
     const res = nextMobileHeaderState({

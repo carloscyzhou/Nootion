@@ -41,7 +41,7 @@ const TAB_PATH = /^\/(page\/[^/]+|workspace\/[^/]+|trash|pages|graph|reminders|t
 export const isTabPath = (pathname: string) => TAB_PATH.test(pathname);
 
 /**
- * Normalizes a tab path so equivalent addresses (trailing slashes, reordered query params, or `/agents?task=board`
+ * Normalizes a tab path so equivalent addresses (trailing slashes, reordered query params, or `/agents?task=chat`
  * vs `/agents`) are recognized as the same place for deduplication and tab matching.
  */
 export function canonicalTabPath(path: string): string {
@@ -56,7 +56,7 @@ export function canonicalTabPath(path: string): string {
   const entries: [string, string][] = [];
   for (const [k, v] of params.entries()) {
     if (!v) continue;
-    if (isAgents && k === "task" && v === "board") continue;
+    if (isAgents && k === "task" && v === "chat" && !params.get("chat")) continue;
     entries.push([k, v]);
   }
   if (!entries.length) return pathname;

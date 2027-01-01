@@ -156,7 +156,24 @@ export function knownModelContextLimit(model: string | null | undefined): number
   if (/^(?:o1(?:-pro)?|o3(?:-mini|-pro)?|o4-mini|codex-mini(?:-latest)?)(?:-20\d{2}-\d{2}-\d{2})?$/.test(id)) return 200_000;
   // DeepSeek official models.
   if (/^deepseek-(?:chat|reasoner|coder|v3(?:\.\d)?|r1)(?:-\d{4})?$/.test(id)) return 128_000;
+  // Grok official models: SpaceXSI docs list 500k for 4.5 / 4.6 / 4.7.
+  if (/^grok-4\.[567](?:-latest)?$/.test(id)) return 500_000;
   return null;
+}
+
+/** CLI kind a model belongs to, so model lists can follow the same vendor order as Accounts & Quota. */
+export function modelVendorKind(model: string | null | undefined): string {
+  const raw = model?.trim().toLowerCase() ?? "";
+  if (!raw) return "";
+  const id = raw.includes("/") ? raw.slice(raw.lastIndexOf("/") + 1) : raw;
+  if (/^(?:claude-|opus|sonnet|haiku|fable)/.test(id) || /^(?:opus|sonnet|haiku|fable)$/.test(id)) return "claude-code";
+  if (id.startsWith("gemini-") || id === "gemini") return "antigravity";
+  if (id.startsWith("grok-") || id.startsWith("composer-")) return "grok-build";
+  if (/^(?:gpt-|o[1-9]|codex)/.test(id)) return "codex";
+  if (id.startsWith("deepseek-")) return "other";
+  if (id.startsWith("glm-")) return "other";
+  if (id.startsWith("qwen")) return "qwen-code";
+  return "";
 }
 
 export type TaskComplexity = "simple" | "standard" | "complex";

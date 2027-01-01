@@ -172,6 +172,9 @@ describe("what a run has used", () => {
     expect(knownModelContextLimit("gpt-5-codex")).toBe(400_000);
     expect(knownModelContextLimit("gpt-4o")).toBe(128_000);
     expect(knownModelContextLimit("deepseek-chat")).toBe(128_000);
+    expect(knownModelContextLimit("grok-4.7")).toBe(500_000);
+    expect(knownModelContextLimit("grok-4.6")).toBe(500_000);
+    expect(knownModelContextLimit("grok-4.5-latest")).toBe(500_000);
     // Unknown / custom-local models must never receive a fabricated limit via loose prefix matching
     expect(knownModelContextLimit("claude-unknown-local")).toBeNull();
     expect(knownModelContextLimit("gpt-5-custom-local")).toBeNull();

@@ -4,7 +4,9 @@ import {
   AlertCircle,
   ArrowUpCircle,
   CheckCircle2,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
   Download,
   ExternalLink,
@@ -59,6 +61,7 @@ import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
+import { cliOrderIndex, moveCliKind, readCliOrder, rowQuotaLeft, writeCliOrder } from "./cliOrder";
 
 export type QuotaHealth = "ok" | "low" | "out" | "offline";
 
@@ -213,8 +216,7 @@ export function groupAccountsByRunnerAndCli(
   }
 
   const sortRows = (list: UnifiedAccountRow[]) => {
-    const rank: Record<QuotaHealth, number> = { out: 0, low: 1, ok: 2, offline: 3 };
-    list.sort((a, b) => rank[a.health] - rank[b.health] || b.tokens - a.tokens || a.name.localeCompare(b.name));
+    list.sort((a, b) => rowQuotaLeft(b) - rowQuotaLeft(a) || a.name.localeCompare(b.name));
   };
   for (const cliMap of byRunner.values()) {
     for (const list of cliMap.values()) sortRows(list);
@@ -328,6 +330,15 @@ export function RunnerControlSection({
   // Command logs stay collapsed by default and preserve user selection across refreshes (DESIGN.md §5).
   const [showLogsFor, setShowLogsFor] = useState<Record<string, boolean>>({});
   const [openCli, setOpenCli] = useState<Record<string, boolean>>({});
+  const [cliOrder, setCliOrder] = useState(() => readCliOrder());
+  /** Moves one CLI kind in the saved vendor order used by Accounts & Quota and the model picker. */
+  const shiftCli = (kind: AgentCliKind, direction: "up" | "down") => {
+    setCliOrder((now) => {
+      const next = moveCliKind(now, kind, direction);
+      writeCliOrder(next);
+      return next;
+    });
+  };
 
   const invalidateAll = () => {
     void qc.invalidateQueries({ queryKey: ["personal-runners"] });
@@ -417,8 +428,9 @@ export function RunnerControlSection({
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
         const extraKinds = [...cliAccountsMap.keys()].filter((k) => !(AGENT_CLI_KINDS as readonly string[]).includes(k));
-        const connectedTools = tools.filter((tool) => (cliAccountsMap.get(tool.kind) ?? []).some((row) => !row.account?.deletedAt));
-        const idleTools = tools.filter((tool) => !connectedTools.includes(tool));
+        const byVendor = (a: RunnerCliToolInfo, b: RunnerCliToolInfo) => cliOrderIndex(a.kind, cliOrder) - cliOrderIndex(b.kind, cliOrder);
+        const connectedTools = tools.filter((tool) => (cliAccountsMap.get(tool.kind) ?? []).some((row) => !row.account?.deletedAt)).sort(byVendor);
+        const idleTools = tools.filter((tool) => !connectedTools.includes(tool)).sort(byVendor);
         const orderedTools = [...connectedTools, ...idleTools];
 
         const retryInputFor = (cmd: RunnerCommandInfo): RunnerCommandCreateInput | null => {
@@ -677,6 +689,28 @@ export function RunnerControlSection({
                         kind={tool.kind}
                       />
                       <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+                          aria-label={t("agents.runner.cli.moveUp", { cli: kindName(tool.kind) })}
+                          title={t("agents.runner.cli.moveUp", { cli: kindName(tool.kind) })}
+                          disabled={cliOrderIndex(tool.kind, cliOrder) <= 0}
+                          onClick={() => shiftCli(tool.kind, "up")}
+                          data-cli-move-up={tool.kind}
+                        >
+                          <ChevronUp size={16} aria-hidden />
+                        </button>
+                        <button
+                          type="button"
+                          className="flex size-8 shrink-0 items-center justify-center rounded-lg text-dim outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-40"
+                          aria-label={t("agents.runner.cli.moveDown", { cli: kindName(tool.kind) })}
+                          title={t("agents.runner.cli.moveDown", { cli: kindName(tool.kind) })}
+                          disabled={cliOrderIndex(tool.kind, cliOrder) >= cliOrder.length - 1}
+                          onClick={() => shiftCli(tool.kind, "down")}
+                          data-cli-move-down={tool.kind}
+                        >
+                          <ChevronDown size={16} aria-hidden />
+                        </button>
                         {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
                           <Button
                             size="sm"

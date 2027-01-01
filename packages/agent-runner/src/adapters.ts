@@ -431,7 +431,6 @@ export function parseCliUsageAndOutput(
       total_cost_usd?: number;
     };
     text = [parsed.result, parsed.output, parsed.response, parsed.text].find((v) => typeof v === "string") ?? text;
-    let contextFromExplicitPerTurn = false;
     if (parsed.usage) used = readUsage(parsed.usage);
     else {
       // Gemini CLI: by model, the one that did most is the one that ran.
@@ -485,28 +484,17 @@ export function parseCliUsageAndOutput(
 
     if (typeof parsed.contextTokens === "number" && parsed.contextTokens > 0) {
       contextTokens = Math.round(parsed.contextTokens);
-      contextFromExplicitPerTurn = true;
     } else if (explicitLastTokenEvent) {
       contextTokens = readContextTokens(explicitLastTokenEvent);
-      contextFromExplicitPerTurn = true;
     } else if (parsed.last_token_usage) {
       const ctx = readContextTokens(parsed.last_token_usage);
-      if (ctx > 0) {
-        contextTokens = ctx;
-        contextFromExplicitPerTurn = true;
-      }
+      if (ctx > 0) contextTokens = ctx;
     } else if (lastAssistantUsage) {
       const ctx = readContextTokens(lastAssistantUsage);
-      if (ctx > 0) {
-        contextTokens = ctx;
-        contextFromExplicitPerTurn = true;
-      }
+      if (ctx > 0) contextTokens = ctx;
     } else if (lastStepUsage) {
       const ctx = readContextTokens(lastStepUsage);
-      if (ctx > 0) {
-        contextTokens = ctx;
-        contextFromExplicitPerTurn = true;
-      }
+      if (ctx > 0) contextTokens = ctx;
     } else if (parsed.usage && !parsed.cumulativeUsageOnly && !(typeof parsed.num_turns === "number" && parsed.num_turns > 1)) {
       const ctx = readContextTokens(parsed.usage);
       if (ctx > 0) contextTokens = ctx;
@@ -537,8 +525,8 @@ export function parseCliUsageAndOutput(
       limitOf(model) ??
       undefined;
 
-    // Never pass off an unverified cumulative fallback usage as single-turn context occupancy when it exceeds the model window.
-    if (!contextFromExplicitPerTurn && contextTokens !== undefined && contextLimit !== undefined && contextTokens > contextLimit) {
+    // Never pass off usage that cannot fit in the model window as single-turn context occupancy.
+    if (contextTokens !== undefined && contextLimit !== undefined && contextTokens > contextLimit) {
       contextTokens = undefined;
     }
 

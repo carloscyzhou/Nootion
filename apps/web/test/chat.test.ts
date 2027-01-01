@@ -322,7 +322,8 @@ describe("three-tier sidebars & message quoting", () => {
     expect(readPaneCollapsed("nootion-agents-chats", false, storeOf({ "nootion-agents-chats-collapsed": "1" }))).toBe(true);
     expect(splitPaneKey("nootion-agents-rail", false)).toBe("nootion-agents-rail");
     expect(splitPaneKey("nootion-agents-rail", true)).toBe("nootion-agents-rail-split");
-    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1");
+    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1&task=board");
+    expect(buildAgentsPath({ project: "p1", task: "chat" })).toBe("/agents?project=p1");
     expect(buildAgentsPath({ space: "s1", project: "p1", task: "chat", chat: "c1" })).toBe("/agents?space=s1&project=p1&task=chat&chat=c1");
     expect(buildAgentsPath({})).toBe("/agents");
   });
@@ -942,6 +943,19 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(unknownHtml).toContain("18.5K");
     expect(unknownHtml).toContain('data-context-percent=""');
 
+    // Occupancy larger than the known window is leftover cumulative usage, not the current fill.
+    const leftoverHtml = renderToStaticMarkup(
+      createElement(ChatContextRing, {
+        contextTokens: 4_430_000,
+        contextLimit: 500_000,
+        autoCompact: computeChatAutoCompact(2_000),
+        canCompact: true,
+        onCompact: noop,
+      }),
+    );
+    expect(leftoverHtml).toContain("500K");
+    expect(leftoverHtml).not.toContain("4.43M");
+
     // Popover body displays model context, Nootion auto-compact settings (auto/custom/off), CLI native distinction, and one-click compact
     const autoTokenCompact = evaluateChatAutoCompact({
       mode: "auto",
@@ -975,9 +989,9 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(popHtml).toContain('data-autocompact-mode="auto"');
     expect(popHtml).toContain('data-autocompact-mode="custom"');
     expect(popHtml).toContain('data-autocompact-mode="off"');
-    expect(popHtml).toContain("data-context-cli-note");
-    expect(popHtml).toContain("CLI native");
+    expect(popHtml).not.toContain("data-context-cli-note");
     expect(popHtml).toContain("data-context-compact-button");
+    expect(popHtml).toContain("data-context-compact-hint");
 
     // Custom mode reveals threshold input, unit toggle (tokens/chars), and apply button
     const customPopHtml = renderToStaticMarkup(
@@ -1000,7 +1014,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(customPopHtml).toContain("data-autocompact-threshold-input");
     expect(customPopHtml).toContain('data-autocompact-unit="tokens"');
     expect(customPopHtml).toContain('data-autocompact-unit="chars"');
-    expect(customPopHtml).toContain("data-autocompact-apply");
+    expect(customPopHtml).not.toContain("data-autocompact-apply");
+    expect(customPopHtml).toContain("data-context-custom-row");
 
     // Off mode keeps manual compact button enabled and clearly notes CLI native compaction is unaffected
     const offCompact = evaluateChatAutoCompact({
@@ -1027,7 +1042,7 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
       }),
     );
     expect(offPopHtml).toContain("Off");
-    expect(offPopHtml).toContain("data-context-cli-note");
+    expect(offPopHtml).not.toContain("data-context-cli-note");
     expect(offPopHtml).toContain("data-context-compact-button");
     expect(offPopHtml).not.toContain('disabled="" data-context-compact-button');
 
@@ -1073,7 +1088,8 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(bannerHtml).toContain("data-chat-autocompact-banner");
     expect(bannerHtml).toContain("absolute right-0 bottom-full left-0");
     expect(bannerHtml).toContain("85%");
-    expect(bannerHtml).toContain("data-chat-autocompact-action");
+    expect(bannerHtml).toContain("auto-compact");
+    expect(bannerHtml).not.toContain("data-chat-autocompact-action");
 
     // Optimistic applyChatTune recalculates autoCompact immediately when switching modes
     const tunedChat: AgentChatInfo = {
