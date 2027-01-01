@@ -16,6 +16,7 @@ export const RUNNER_COMMAND_TYPES = [
   "account_login_start",
   "account_login_callback",
   "account_login_cancel",
+  "account_login_key",
   "account_start",
   "account_stop",
   "account_restart",
@@ -26,6 +27,10 @@ export const RUNNER_COMMAND_TYPES = [
   "workspace_file_read",
 ] as const;
 export type RunnerCommandType = (typeof RUNNER_COMMAND_TYPES)[number];
+
+/** CLIs that can sign in with a pasted API key, besides the official account login. */
+export const CLI_KEY_LOGIN_KINDS = ["codex", "claude-code", "antigravity", "gemini-cli", "grok-build"] as const;
+export const cliSupportsKeyLogin = (kind: string): boolean => (CLI_KEY_LOGIN_KINDS as readonly string[]).includes(kind);
 
 export const RUNNER_COMMAND_STATUSES = [
   "pending",
@@ -268,6 +273,14 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("account_login_cancel"),
     loginCommandId: z.string().trim().min(1).max(64),
+  }),
+  z.object({
+    type: z.literal("account_login_key"),
+    kind: cliKindSchema,
+    apiKey: z.string().trim().min(8).max(400),
+    label: z.string().trim().max(60).optional(),
+    spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
+    newSpaces: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("account_start"),

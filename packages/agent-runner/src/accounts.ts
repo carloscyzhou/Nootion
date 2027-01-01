@@ -14,7 +14,7 @@ import {
   type RunnerAccountSyncInput,
 } from "@nootion/shared";
 export { parseLoopbackCallbackUrl };
-import { accountSummary, maskAccountHandle } from "./account.js";
+import { accountSummary, maskAccountHandle, maskApiKey } from "./account.js";
 import { cliEnv, findCli, isolatedCliSpawnEnv } from "./clis.js";
 import { savedConnections } from "./connect.js";
 import { readInstanceLock } from "./lock.js";
@@ -144,7 +144,108 @@ export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" |
     env.XDG_CACHE_HOME = path.join(account.cliConfigDir, ".cache");
     env.XDG_STATE_HOME = path.join(account.cliConfigDir, ".local", "state");
   }
+  const apiKey = readAccountApiKey(account.cliConfigDir);
+  if (apiKey) Object.assign(env, apiKeyEnv(account.kind, apiKey));
   return env;
+}
+
+/** File that holds a bound API key for one isolated CLI home. Mode 0600; never copied into Nootion. */
+export const accountApiKeyPath = (cliConfigDir: string) => path.join(cliConfigDir, ".nootion-api-key");
+
+/** Reads the bound API key, or null when this account uses the official login. */
+export function readAccountApiKey(cliConfigDir: string): string | null {
+  try {
+    const text = fs.readFileSync(accountApiKeyPath(cliConfigDir), "utf8").trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Writes a bound API key into the isolated CLI home.
+ * @param cliConfigDir Isolated CLI configuration directory.
+ * @param apiKey Secret pasted by the person; stored only on this computer.
+ */
+export function storeAccountApiKey(cliConfigDir: string, apiKey: string): void {
+  writePrivateAtomic(accountApiKeyPath(cliConfigDir), `${apiKey.trim()}\n`);
+}
+
+/**
+ * Environment variables each CLI reads for API-key authentication.
+ * @param kind CLI that will read the key.
+ * @param apiKey Secret pasted by the person.
+ */
+export function apiKeyEnv(kind: AgentKind, apiKey: string): Record<string, string> {
+  if (kind === "codex") return { OPENAI_API_KEY: apiKey };
+  if (kind === "claude-code") return { ANTHROPIC_API_KEY: apiKey };
+  if (kind === "grok-build") {
+    return /^(?:xai-|sk-)/i.test(apiKey)
+      ? { XAI_API_KEY: apiKey, GROK_CODE_XAI_API_KEY: apiKey }
+      : { CURSOR_API_KEY: apiKey };
+  }
+  if (kind === "gemini-cli" || kind === "antigravity") return { GEMINI_API_KEY: apiKey };
+  return {};
+}
+
+/**
+ * Writes the non-secret CLI settings that make a pasted key take effect.
+ * The key itself stays in `.nootion-api-key` and in the process environment.
+ * @param kind CLI being signed in.
+ * @param env Isolated spawn environment, including HOME / config dirs.
+ */
+export function prepareApiKeyLogin(kind: AgentKind, env: NodeJS.ProcessEnv): void {
+  const home = env.NOOTION_CLI_CONFIG_DIR || env.HOME;
+  if (!home) return;
+  if (kind === "grok-build") {
+    const file = path.join(home, ".grok", "config.toml");
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    const prev = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+    if (!/preferred_method\s*=\s*"api_key"/.test(prev)) {
+      const next = `${prev.trim()}${prev.trim() ? "\n\n" : ""}[auth]\npreferred_method = "api_key"\n`;
+      writePrivateAtomic(file, next);
+    }
+    return;
+  }
+  if (kind === "antigravity") {
+    mergeJsonFile(path.join(home, ".gemini", "antigravity-cli", "settings.json"), { modelProvider: "gemini" });
+    return;
+  }
+  if (kind === "gemini-cli") {
+    const geminiHome = env.GEMINI_CLI_HOME || home;
+    mergeJsonFile(path.join(geminiHome, ".gemini", "settings.json"), { security: { auth: { selectedType: "gemini-api-key" } } });
+  }
+}
+
+/**
+ * Merges a patch into a JSON settings file, keeping unrelated keys.
+ * @param file Settings path.
+ * @param patch Keys to write.
+ */
+function mergeJsonFile(file: string, patch: Record<string, unknown>): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  let current: Record<string, unknown> = {};
+  try {
+    current = JSON.parse(fs.readFileSync(file, "utf8")) as Record<string, unknown>;
+  } catch {
+    current = {};
+  }
+  const next = { ...current, ...patch };
+  if (patch.security && typeof current.security === "object" && current.security) {
+    const prevSecurity = current.security as Record<string, unknown>;
+    const patchSecurity = patch.security as Record<string, unknown>;
+    next.security = {
+      ...prevSecurity,
+      ...patchSecurity,
+      auth: { ...(typeof prevSecurity.auth === "object" && prevSecurity.auth ? (prevSecurity.auth as object) : {}), ...(typeof patchSecurity.auth === "object" && patchSecurity.auth ? (patchSecurity.auth as object) : {}) },
+    };
+  }
+  writePrivateAtomic(file, `${JSON.stringify(next, null, 2)}\n`);
+}
+
+/** Public label for a key-bound account: never includes the key itself. */
+export function apiKeyAccountLabel(kind: AgentKind, apiKey: string): string {
+  return `${kind} · key · ${maskApiKey(apiKey)}`;
 }
 
 /** ServiceProfile for running one isolated account via LaunchAgent / systemd / cron / Windows login. */
@@ -285,6 +386,141 @@ export type LoginRunner = (
   args: string[],
   env: NodeJS.ProcessEnv,
 ) => LoginRunnerResult | Promise<LoginRunnerResult>;
+
+/**
+ * Signs a CLI in with an API key inside its isolated home, then checks that the CLI accepted it.
+ * @param kind CLI being signed in.
+ * @param home Real user home, used only to find the binary.
+ * @param env Isolated spawn environment with the key already set.
+ * @param apiKey Secret pasted by the person.
+ * @param run Command runner; tests replace it.
+ * @param binary CLI path when already resolved.
+ */
+export async function loginAccountWithApiKey(
+  kind: AgentKind,
+  home: string,
+  env: NodeJS.ProcessEnv,
+  apiKey: string,
+  run: (binary: string, args: string[], env: NodeJS.ProcessEnv, stdin?: string) => Promise<LoginRunnerResult> = runCliLogin,
+  binary?: string | null,
+): Promise<LoginRunnerResult> {
+  const bin = binary ?? findCli(kind, home);
+  if (!bin) return { ok: false, status: null, error: `CLI "${kind}" is not installed on this machine.` };
+  prepareApiKeyLogin(kind, env);
+  if (kind === "codex") {
+    const accepted = await checkProviderApiKey("https://api.openai.com/v1/models", { Authorization: `Bearer ${apiKey}` }, "OpenAI");
+    if (!accepted.ok) return accepted;
+    const logged = await run(bin, ["login", "--with-api-key"], env, apiKey);
+    if (!logged.ok) return logged;
+    return checkApiKeyLogin(kind, await run(bin, ["login", "status"], env));
+  }
+  if (kind === "claude-code") {
+    const accepted = await checkProviderApiKey(
+      "https://api.anthropic.com/v1/models",
+      { "x-api-key": apiKey, "anthropic-version": "2023-06-01" },
+      "Anthropic",
+    );
+    if (!accepted.ok) return accepted;
+    return checkApiKeyLogin(kind, await run(bin, ["auth", "status", "--json"], env));
+  }
+  if (kind === "grok-build") {
+    if (/^(?:xai-|sk-)/i.test(apiKey)) return checkXaiApiKey(apiKey);
+    return checkApiKeyLogin(kind, await run(bin, ["whoami"], env));
+  }
+  if (kind === "antigravity" || kind === "gemini-cli") {
+    const accepted = await checkProviderApiKey("https://generativelanguage.googleapis.com/v1beta/models", { "x-goog-api-key": apiKey }, "Google");
+    if (!accepted.ok) return accepted;
+    if (kind === "gemini-cli") return { ok: true, status: 0 };
+    return checkApiKeyLogin(kind, await run(bin, ["--no-server", "login", "--status"], env));
+  }
+  return { ok: false, status: null, error: `CLI "${kind}" does not support API key login.` };
+}
+
+/**
+ * Asks xAI whether this API key is accepted. The key is sent only to xAI and is never logged.
+ * @param apiKey xAI API key pasted by the person.
+ */
+async function checkXaiApiKey(apiKey: string): Promise<LoginRunnerResult> {
+  return checkProviderApiKey("https://api.x.ai/v1/models", { Authorization: `Bearer ${apiKey}` }, "xAI");
+}
+
+/**
+ * Asks the provider whether this API key is accepted. The key is sent only to that provider and is never logged.
+ * @param url Provider models endpoint used only to test the key.
+ * @param headers Auth headers for that provider.
+ * @param provider Name shown when the key is rejected.
+ */
+async function checkProviderApiKey(url: string, headers: Record<string, string>, provider: string): Promise<LoginRunnerResult> {
+  try {
+    const res = await fetch(url, { headers });
+    if (res.ok) return { ok: true, status: res.status };
+    return { ok: false, status: res.status, error: `${provider} rejected the API key (HTTP ${res.status}).` };
+  } catch (err) {
+    return { ok: false, status: null, error: (err as Error).message.slice(0, 400) };
+  }
+}
+
+/**
+ * Turns a CLI status command into a login result. A dummy or rejected key must fail here.
+ * @param kind CLI that was checked.
+ * @param result Raw command output. `error` holds combined stdout/stderr even on success.
+ */
+function checkApiKeyLogin(kind: AgentKind, result: LoginRunnerResult & { output?: string }): LoginRunnerResult {
+  const text = `${result.output ?? ""} ${result.error ?? ""}`;
+  if (kind === "claude-code") {
+    try {
+      const parsed = JSON.parse(text.trim().split("\n").filter(Boolean).at(-1) ?? "") as { loggedIn?: boolean };
+      if (parsed.loggedIn) return { ok: true, status: 0 };
+    } catch {
+      // Fall through to the shared failure.
+    }
+  }
+  if (kind === "codex" && result.ok && !/not logged in/i.test(text)) return { ok: true, status: result.status };
+  if (kind === "grok-build" && result.ok && !/not authenticated|not logged in|not signed in|rejected|incorrect api key|set cursor_api_key/i.test(text)) {
+    return { ok: true, status: result.status };
+  }
+  if (kind === "antigravity" && result.ok && /api key|signed in/i.test(text) && !/not signed in|not logged in|invalid|rejected|incorrect/i.test(text)) {
+    return { ok: true, status: result.status ?? 0 };
+  }
+  if (kind === "gemini-cli" && !/auth|login|api key/i.test(text) && result.ok) return { ok: true, status: result.status };
+  return { ok: false, status: result.status, error: (result.error || text || `API key login failed for ${kind}.`).trim().slice(0, 400) };
+}
+
+/**
+ * Runs a short CLI login/status command without printing secrets.
+ * Combined stdout and stderr are returned in `error` so the caller can read the status text; `ok` follows the exit code.
+ */
+function runCliLogin(binary: string, args: string[], env: NodeJS.ProcessEnv, stdin?: string): Promise<LoginRunnerResult & { output?: string }> {
+  return new Promise((resolve) => {
+    const child = spawn(binary, args, { env, stdio: ["pipe", "pipe", "pipe"] });
+    let out = "";
+    const timer = setTimeout(() => {
+      try {
+        child.kill("SIGTERM");
+      } catch {
+        // The process may already have exited.
+      }
+    }, 30_000);
+    timer.unref?.();
+    child.stderr?.on("data", (buf) => {
+      out += String(buf);
+    });
+    child.stdout?.on("data", (buf) => {
+      out += String(buf);
+    });
+    child.on("error", (e) => {
+      clearTimeout(timer);
+      resolve({ ok: false, status: null, error: e.message });
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      const text = out.trim().slice(0, 400);
+      resolve({ ok: code === 0, status: code, error: text, output: text });
+    });
+    if (stdin) child.stdin?.write(`${stdin}\n`);
+    child.stdin?.end();
+  });
+}
 
 const TUI_LOGIN_KINDS = new Set<AgentKind>(["gemini-cli", "qwen-code"]);
 

@@ -8165,6 +8165,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (assignee && (assignee.status === "offline" || quotaOut(quotaOf(assignee)))) continue;
       const lastProgressIso = task.activity?.progressAt ?? task.activity?.at ?? (task.claimedAt ?? task.updatedAt).toISOString();
       const lastProgressMs = Date.parse(lastProgressIso);
+      const liveBeatMs = task.activity?.heartbeatAt ? Date.parse(task.activity.heartbeatAt) : 0;
+      /** CLI stdout keeps heartbeatAt fresh while the command line is still working. */
+      if (Number.isFinite(liveBeatMs) && nowMs - liveBeatMs < TASK_STALLED_MS) continue;
       if (!Number.isFinite(lastProgressMs) || nowMs - lastProgressMs < TASK_STALLED_MS) continue;
       if (task.activity?.unresponsive?.lastProgressAt === lastProgressIso) continue;
       const locale = (db.select({ locale: users.locale }).from(users).where(eq(users.id, task.ownerUserId)).get()?.locale ?? "zh") as Locale;

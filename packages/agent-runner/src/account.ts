@@ -57,9 +57,23 @@ const copilotFolder = (home: string, env: Record<string, string | undefined> = p
 const cliHomeOf = (home: string, env: Record<string, string | undefined> = process.env) =>
   env.NOOTION_CLI_CONFIG_DIR || home;
 
+/** The API key bound to this isolated CLI home, if the person signed in with a key. */
+function storedApiKey(cliHome: string): string | null {
+  const text = readText(path.join(cliHome, ".nootion-api-key"));
+  return text?.trim() || null;
+}
+
+/** Last four characters of a key, for a label that never shows the key itself. */
+export function maskApiKey(key: string): string {
+  const trimmed = key.trim();
+  return trimmed.length <= 4 ? "****" : `****${trimmed.slice(-4)}`;
+}
+
 /** What says who is signed in, so far as it is written in a file: not what changes each time a token is renewed. */
 function signedIn(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): unknown {
   const cliHome = cliHomeOf(home, env);
+  const key = storedApiKey(cliHome);
+  if (key) return ["api-key", createHash("sha256").update(key).digest("hex")];
   if (kind === "codex") {
     const auth = readJson(path.join(codexFolder(home, env), "auth.json"));
     return auth && [within(auth, "OPENAI_API_KEY"), within(auth, "tokens", "account_id"), subject(within(auth, "tokens", "id_token"))];
@@ -119,7 +133,7 @@ export function maskAccountHandle(raw: string): string {
  */
 export function accountSummary(kind: AgentKind, home: string, env: Record<string, string | undefined> = process.env): AgentCliAccount | null {
   const cliHome = cliHomeOf(home, env);
-  if (kind === "antigravity") {
+  if (kind === "antigravity" && !storedApiKey(cliHome)) {
     const cached = readJson(path.join(cliHome, ".nootion-account.json"));
     const fp = within(cached, "fingerprint");
     const lbl = within(cached, "label");
@@ -129,6 +143,8 @@ export function accountSummary(kind: AgentKind, home: string, env: Record<string
   }
   const fingerprint = accountOf(kind, home, env);
   if (!fingerprint) return null;
+  const boundKey = storedApiKey(cliHome);
+  if (boundKey) return { fingerprint, label: `${kind} · key · ${maskApiKey(boundKey)}`.slice(0, 120) };
   let handle = "";
   if (kind === "codex") {
     const auth = readJson(path.join(codexFolder(home, env), "auth.json"));

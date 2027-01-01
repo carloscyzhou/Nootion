@@ -85,6 +85,10 @@ function publicCommandPayload(type: string, payload: Record<string, unknown>): R
       target: parsed ? `${parsed.hostname}:${parsed.port}` : "localhost",
     };
   }
+  if (type === "account_login_key") {
+    const { apiKey: _apiKey, ...rest } = payload;
+    return rest;
+  }
   return payload;
 }
 
@@ -508,7 +512,7 @@ export function createRunnerControl(app: FastifyInstance) {
     const isTerminal = TERMINAL_STATUSES.has(input.status);
     // Once a callback replay finishes, clear the raw callbackUrl from DB payload so OAuth codes are not retained at rest.
     const nextPayload =
-      isTerminal && row.type === "account_login_callback"
+      (isTerminal && row.type === "account_login_callback") || row.type === "account_login_key"
         ? publicCommandPayload(row.type, row.payload)
         : row.payload;
 

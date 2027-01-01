@@ -1597,6 +1597,7 @@ export class AgentRunner {
     let liveFlushedOnce = false;
     let liveLastFlushAt = 0;
     let liveProgressAt: string | null = null;
+    let liveProgressSent: string | null = null;
     let liveTimer: ReturnType<typeof setTimeout> | null = null;
     let liveFlushing: Promise<void> | null = null;
     let livePending = false;
@@ -1606,13 +1607,14 @@ export class AgentRunner {
       liveDirty = false;
       liveFlushedOnce = true;
       liveLastFlushAt = Date.now();
-      if (!liveTools.length && !last) return;
       const nowIso = new Date().toISOString();
+      const progressed = Boolean(liveProgressAt && liveProgressAt !== liveProgressSent);
+      if (progressed) liveProgressSent = liveProgressAt;
       try {
         await this.api("POST", `${chatUrl}/activity`, {
           at: nowIso,
-          ...(liveProgressAt ? { progressAt: liveProgressAt } : {}),
-          substantive: Boolean(liveProgressAt && liveTools.length),
+          ...(progressed && liveProgressAt ? { progressAt: liveProgressAt } : {}),
+          substantive: progressed,
           tools: capChatTrace(liveTools),
           last,
           replyToId: message.id,
@@ -1672,7 +1674,15 @@ export class AgentRunner {
       return p;
     };
     const onChatActivity: OnActivity = (update) => {
-      if (!update) return;
+      /**
+       * Stdout, including hidden thinking, is liveness.
+       * It refreshes the heartbeat and does not count as a new tool.
+       */
+      if (!update) {
+        liveDirty = true;
+        scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
+        return;
+      }
       if (update.name || update.what) this.lastTurnTool = [update.name, update.what].filter(Boolean).join(" ").slice(0, 200);
       const nowMs = Date.now();
       const nowIso = new Date(nowMs).toISOString();

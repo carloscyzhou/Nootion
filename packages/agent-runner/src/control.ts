@@ -5,6 +5,7 @@ import path from "node:path";
 import {
   AGENT_CLI_KINDS,
   AGENT_TOKEN_PREFIX,
+  cliSupportsKeyLogin,
   isBuiltInCli,
   parseLoopbackCallbackUrl,
   redactSecrets,
@@ -24,11 +25,13 @@ import {
   ensureAccountCliDirs,
   getAccount,
   listAccounts,
+  loginAccountWithApiKey,
   officialLoginCommand,
   probeAntigravityAccount,
   replayLoopbackCallback,
   startAccount,
   stopAccount,
+  storeAccountApiKey,
   syncLocalAccounts,
   updateAccount,
   type LocalRunnerAccount,
@@ -667,6 +670,11 @@ export class PersonalRunnerControl {
       return;
     }
 
+    if (cmd.type === "account_login_key") {
+      await this.handleLoginKey(cmd);
+      return;
+    }
+
     if (cmd.type === "account_login_callback") {
       const loginCommandId = String(payload.loginCommandId ?? "");
       const callbackUrl = String(payload.callbackUrl ?? "");
@@ -905,6 +913,66 @@ export class PersonalRunnerControl {
       return;
     }
 
+    await this.completeCliLogin(cmd, account, kind, label, isolatedEnv, fullEnv, payload);
+  }
+
+  /**
+   * Binds an API key into a new isolated CLI account, then connects it the same way as official login.
+   * The key stays on this computer; command logs never include it.
+   */
+  private async handleLoginKey(cmd: RunnerCommandInfo): Promise<void> {
+    const payload = cmd.payload ?? {};
+    const kind = String(payload.kind ?? "");
+    const apiKey = typeof payload.apiKey === "string" ? payload.apiKey.trim() : "";
+    if (!isBuiltInCli(kind) || !cliSupportsKeyLogin(kind)) {
+      await this.updateCommand(cmd.id, { status: "failed", error: `CLI "${kind}" does not support API key login.` });
+      return;
+    }
+    if (apiKey.length < 8) {
+      await this.updateCommand(cmd.id, { status: "failed", error: "API key is missing." });
+      return;
+    }
+    const binary = this.opts.findBinary ? this.opts.findBinary(kind, this.opts.home) : findCli(kind, this.opts.home);
+    if (!binary) {
+      await this.updateCommand(cmd.id, { status: "failed", error: `CLI "${kind}" is not installed on this machine.` });
+      return;
+    }
+
+    const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : undefined;
+    const account = createAccount(this.opts.home, {
+      kind,
+      label,
+      enabled: true,
+      loginPending: true,
+    });
+    ensureAccountCliDirs(account);
+    storeAccountApiKey(account.cliConfigDir, apiKey);
+    const isolatedEnv = cliEnvForAccount(account);
+    const fullEnv: NodeJS.ProcessEnv = isolatedCliSpawnEnv(kind, this.opts.home, cliEnv(this.opts.home, isolatedEnv));
+
+    await this.updateCommand(cmd.id, { status: "running", progress: `Binding API key for ${kind}...` });
+    const logged = await loginAccountWithApiKey(kind, this.opts.home, fullEnv, apiKey, undefined, binary);
+    if (!logged.ok) {
+      this.cleanupPendingAccount(account);
+      await this.updateCommand(cmd.id, {
+        status: "failed",
+        error: redactSecrets(logged.error ?? `API key login failed for ${kind}.`).slice(0, 400),
+      });
+      return;
+    }
+    await this.completeCliLogin(cmd, account, kind, label, isolatedEnv, fullEnv, payload);
+  }
+
+  /** After a CLI is signed in, merge duplicate fingerprints, connect to Nootion, and start the account. */
+  private async completeCliLogin(
+    cmd: RunnerCommandInfo,
+    account: LocalRunnerAccount,
+    kind: AgentCliKind,
+    label: string | undefined,
+    isolatedEnv: Record<string, string>,
+    fullEnv: NodeJS.ProcessEnv,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
     // Finalize account identity, deduplicate if same CLI identity already exists, then auto-connect & start online.
     let summary = accountSummary(kind, this.opts.home, isolatedEnv);
     if (!summary && kind === "antigravity" && !this.opts.spawnLogin) {

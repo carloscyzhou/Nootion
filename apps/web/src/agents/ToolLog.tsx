@@ -600,6 +600,7 @@ export function ChatProcessLog({
   claimed = true,
   queuedBehind = false,
   updated,
+  heartbeat,
   defaultOpen = false,
 }: {
   tools: AgentToolUse[];
@@ -610,6 +611,8 @@ export function ChatProcessLog({
   /** The agent is answering another conversation or task, so this turn is waiting in line. */
   queuedBehind?: boolean;
   updated?: string;
+  /** Last liveness ping, including hidden thinking. A fresh heartbeat is not a stall. */
+  heartbeat?: string;
   /** Starts expanded (useful in tests). */
   defaultOpen?: boolean;
 }) {
@@ -665,7 +668,10 @@ export function ChatProcessLog({
       );
   const totalMs = Number.isFinite(firstStart) && lastEnd >= firstStart ? lastEnd - firstStart : null;
   const totalDur = formatToolDuration(totalMs);
-  const idle = Math.max(0, nowMs - Date.parse(updated ?? since ?? ""));
+  const progressIdle = Math.max(0, nowMs - Date.parse(updated ?? since ?? ""));
+  const beatMs = heartbeat ? Date.parse(heartbeat) : NaN;
+  const beatIdle = Number.isFinite(beatMs) ? Math.max(0, nowMs - beatMs) : progressIdle;
+  const idle = Math.min(progressIdle, beatIdle);
   const stale = active && idle >= 300_000;
   const label = active && !claimed
     ? t(queuedBehind ? "agents.chat.queuedBehind" : "agents.chat.unconfirmed", { duration: totalDur })

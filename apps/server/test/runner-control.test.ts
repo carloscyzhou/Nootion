@@ -719,4 +719,40 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     const listed = (await owner.get("/api/runner-control/runners")).json().commands as { id: string; status: string }[];
     expect(listed.find((item) => item.id === cmdId)?.status).toBe("succeeded");
   });
+
+  it("keeps a pasted API key off the owner command view and strips it after the runner reports", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner("mac-mini-key");
+    const created = await owner.post(`/api/runner-control/runners/${runnerId}/commands`, {
+      type: "account_login_key",
+      kind: "claude-code",
+      apiKey: "sk-ant-secret-key-9999",
+      label: "Claude Key",
+    });
+    expect(created.statusCode).toBe(200);
+    expect(JSON.stringify(created.json())).not.toContain("sk-ant-secret-key-9999");
+    const commandId = created.json().command.id as string;
+
+    const poll = await app.inject({
+      method: "POST",
+      url: "/api/runner/poll",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: { timeoutMs: 0 },
+    });
+    expect(poll.statusCode).toBe(200);
+    const delivered = (poll.json().commands as { id: string; payload: { apiKey?: string } }[]).find((item) => item.id === commandId);
+    expect(delivered?.payload.apiKey).toBe("sk-ant-secret-key-9999");
+
+    const updated = await app.inject({
+      method: "POST",
+      url: `/api/runner/commands/${commandId}/update`,
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: { status: "running", progress: "Binding API key" },
+    });
+    expect(updated.statusCode).toBe(200);
+    expect(JSON.stringify(updated.json())).not.toContain("sk-ant-secret-key-9999");
+
+    const ownerView = await owner.get(`/api/runner-control/commands/${commandId}`);
+    expect(ownerView.statusCode).toBe(200);
+    expect(JSON.stringify(ownerView.json())).not.toContain("sk-ant-secret-key-9999");
+  });
 });

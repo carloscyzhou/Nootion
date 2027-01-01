@@ -314,9 +314,15 @@ export const inProject = (
     .sort(presentFirst);
 };
 
-/** When a task last gave a sign of itself: a word of its agent, or what its command line did. */
-export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) =>
-  activity && activity.at > updatedAt ? activity.at : updatedAt;
+/**
+ * When a task last gave a sign of itself: a word of its agent, a tool update, or a CLI heartbeat.
+ * @param updatedAt Task row update time.
+ * @param activity Latest task activity, including heartbeat-only pings.
+ */
+export const lastSign = ({ updatedAt, activity }: Pick<AgentTaskInfo, "updatedAt" | "activity">) => {
+  const beat = activity?.heartbeatAt && activity.heartbeatAt > updatedAt ? activity.heartbeatAt : updatedAt;
+  return activity && activity.at > beat ? activity.at : beat;
+};
 export const isStalled = (
   task: Pick<AgentTaskInfo, "updatedAt" | "activity"> & Partial<Pick<AgentTaskInfo, "status">>,
   now = Date.now(),

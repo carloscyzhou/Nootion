@@ -228,7 +228,7 @@ export interface AgentChatActivity {
   at: string;
   /** Timestamp of the last substantive progress (tool/thinking/plan update) in this turn. */
   progressAt?: string;
-  /** Timestamp of the last ordinary liveness/heartbeat ping (does not clear stall). */
+  /** Last CLI liveness ping, including hidden thinking. A fresh ping means the turn is still working. */
   heartbeatAt?: string;
   /** Non-null while this turn is flagged unresponsive; cleared when progress resumes or turn settles. */
   unresponsive?: AgentUnresponsiveInfo | null;

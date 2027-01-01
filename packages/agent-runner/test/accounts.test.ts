@@ -1,14 +1,19 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   accountOf,
   accountSummary,
   acquireInstanceLock,
   antigravityIsolationArgs,
+  apiKeyEnv,
   cliEnvForAccount,
   createAccount,
+  loginAccountWithApiKey,
+  prepareApiKeyLogin,
+  readAccountApiKey,
+  storeAccountApiKey,
   deleteAccount,
   detectGuiSession,
   getAccount,
@@ -497,5 +502,90 @@ describe("Runner account start/stop, delete safety, and restart recovery", () =>
 
     const rejected = await replayLoopbackCallback("https://example.com:1455/cb");
     expect(rejected.ok).toBe(false);
+  });
+});
+
+describe("API key login", () => {
+  it("stores the key privately, fingerprints the account, and injects CLI env", () => {
+    const home = mkTmp();
+    const account = createAccount(home, { kind: "claude-code", label: "Key", accountId: "claude-key" });
+    storeAccountApiKey(account.cliConfigDir, "sk-ant-test-key-1234");
+    expect(readAccountApiKey(account.cliConfigDir)).toBe("sk-ant-test-key-1234");
+    expect(fs.statSync(path.join(account.cliConfigDir, ".nootion-api-key")).mode & 0o777).toBe(0o600);
+    const env = cliEnvForAccount(account);
+    expect(env.ANTHROPIC_API_KEY).toBe("sk-ant-test-key-1234");
+    const summary = accountSummary("claude-code", home, { ...env, NOOTION_CLI_CONFIG_DIR: account.cliConfigDir });
+    expect(summary?.label).toContain("****1234");
+    expect(summary?.label).not.toContain("sk-ant-test-key-1234");
+    expect(apiKeyEnv("grok-build", "xai-abc")).toEqual({ XAI_API_KEY: "xai-abc", GROK_CODE_XAI_API_KEY: "xai-abc" });
+    expect(apiKeyEnv("grok-build", "cursor-test-key")).toEqual({ CURSOR_API_KEY: "cursor-test-key" });
+    expect(apiKeyEnv("antigravity", "AIza-test")).toEqual({ GEMINI_API_KEY: "AIza-test" });
+  });
+
+  it("writes the CLI settings that make a pasted key take effect", () => {
+    const home = mkTmp();
+    prepareApiKeyLogin("grok-build", { HOME: home, NOOTION_CLI_CONFIG_DIR: home });
+    expect(fs.readFileSync(path.join(home, ".grok", "config.toml"), "utf8")).toContain('preferred_method = "api_key"');
+    prepareApiKeyLogin("antigravity", { HOME: home, NOOTION_CLI_CONFIG_DIR: home });
+    expect(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "antigravity-cli", "settings.json"), "utf8"))).toMatchObject({ modelProvider: "gemini" });
+    prepareApiKeyLogin("gemini-cli", { HOME: home, GEMINI_CLI_HOME: home, NOOTION_CLI_CONFIG_DIR: home });
+    expect(JSON.parse(fs.readFileSync(path.join(home, ".gemini", "settings.json"), "utf8"))).toMatchObject({
+      security: { auth: { selectedType: "gemini-api-key" } },
+    });
+  });
+
+  it("accepts a CLI that reports the key login, and rejects a signed-out status", async () => {
+    const home = mkTmp();
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+    const run = vi.fn(async (_bin: string, args: string[]) => {
+      if (args[0] === "auth") return { ok: true, status: 0, error: JSON.stringify({ loggedIn: true, authMethod: "api_key" }) };
+      return { ok: false, status: 1, error: "Not logged in" };
+    });
+    await expect(loginAccountWithApiKey("claude-code", home, { HOME: home, NOOTION_CLI_CONFIG_DIR: home }, "sk-ant-test", run, "/bin/claude")).resolves.toMatchObject({
+      ok: true,
+    });
+    await expect(loginAccountWithApiKey("codex", home, { HOME: home, CODEX_HOME: path.join(home, ".codex") }, "sk-test-key", run, "/bin/codex")).resolves.toMatchObject({
+      ok: false,
+    });
+    vi.unstubAllGlobals();
+  });
+
+  it("rejects an Antigravity status that only mentions an API key", async () => {
+    const home = mkTmp();
+    vi.stubGlobal("fetch", vi.fn(async () => new Response("{}", { status: 200 })));
+    await expect(
+      loginAccountWithApiKey(
+        "antigravity",
+        home,
+        { HOME: home, NOOTION_CLI_CONFIG_DIR: home },
+        "AIza-bad",
+        async () => ({ ok: false, status: 1, error: "Invalid API key" }),
+        "/bin/agy",
+      ),
+    ).resolves.toMatchObject({ ok: false });
+    vi.unstubAllGlobals();
+  });
+
+  it("asks xAI whether a Grok key is real", async () => {
+    const home = mkTmp();
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      loginAccountWithApiKey("grok-build", home, { HOME: home, NOOTION_CLI_CONFIG_DIR: home }, "xai-bad-key", async () => ({ ok: true, status: 0 }), "/bin/grok"),
+    ).resolves.toMatchObject({ ok: false });
+    expect(fetchMock).toHaveBeenCalled();
+    vi.unstubAllGlobals();
+  });
+
+  it("asks Google whether a Gemini key is real", async () => {
+    const home = mkTmp();
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 401 }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(
+      loginAccountWithApiKey("gemini-cli", home, { HOME: home, GEMINI_CLI_HOME: home, NOOTION_CLI_CONFIG_DIR: home }, "AIza-bad", async () => ({ ok: true, status: 0 }), "/bin/gemini"),
+    ).resolves.toMatchObject({ ok: false });
+    expect(fetchMock).toHaveBeenCalled();
+    vi.unstubAllGlobals();
   });
 });

@@ -28,6 +28,7 @@ import {
   AGENT_CLI_KINDS,
   DEFAULT_DISPATCH_QUOTA_THRESHOLD,
   isQuotaThresholdReached,
+  cliSupportsKeyLogin,
   parseLoopbackCallbackUrl,
   quotaLow,
   quotaOut,
@@ -1908,6 +1909,9 @@ export function RemoteLoginModal({
   const [commandId, setCommandId] = useState<string | null>(initialCommandId ?? null);
   const [retryCmdId, setRetryCmdId] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
+  const [mode, setMode] = useState<"account" | "key">("account");
+  const [apiKey, setApiKey] = useState("");
+  const keyLogin = cliSupportsKeyLogin(kind);
 
   const startLogin = useMutation({
     mutationFn: () =>
@@ -1921,6 +1925,25 @@ export function RemoteLoginModal({
         },
       }),
     onSuccess: (res) => {
+      setRetryCmdId(null);
+      setCommandId(res.command.id);
+    },
+  });
+
+  const startKeyLogin = useMutation({
+    mutationFn: () =>
+      api<{ command: RunnerCommandInfo }>(`/runner-control/runners/${runner.id}/commands`, {
+        method: "POST",
+        body: {
+          type: "account_login_key",
+          kind,
+          apiKey: apiKey.trim(),
+          ...(label.trim() ? { label: label.trim() } : {}),
+          ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
+        },
+      }),
+    onSuccess: (res) => {
+      setApiKey("");
       setRetryCmdId(null);
       setCommandId(res.command.id);
     },
@@ -2019,6 +2042,24 @@ export function RemoteLoginModal({
                   <p className="truncate text-xs text-dim">{runner.name}</p>
                 </div>
               </div>
+              {keyLogin && (
+                <div className="flex h-9 items-center gap-1 rounded-xl bg-fill p-1" data-remote-login-mode={mode}>
+                  <button
+                    type="button"
+                    className={`h-7 flex-1 rounded-lg text-xs font-medium ${mode === "account" ? "bg-card text-ink" : "text-dim"}`}
+                    onClick={() => setMode("account")}
+                  >
+                    {t("agents.runner.cli.loginAccount")}
+                  </button>
+                  <button
+                    type="button"
+                    className={`h-7 flex-1 rounded-lg text-xs font-medium ${mode === "key" ? "bg-card text-ink" : "text-dim"}`}
+                    onClick={() => setMode("key")}
+                  >
+                    {t("agents.runner.cli.loginKey")}
+                  </button>
+                </div>
+              )}
               <label className="block space-y-1.5">
                 <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.accountLabel")}</span>
                 <input
@@ -2030,6 +2071,21 @@ export function RemoteLoginModal({
                   data-remote-login-label
                 />
               </label>
+              {mode === "key" && keyLogin && (
+                <label className="block space-y-1.5">
+                  <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.keyLabel")}</span>
+                  <input
+                    type="password"
+                    autoComplete="off"
+                    value={apiKey}
+                    maxLength={400}
+                    placeholder={t("agents.runner.cli.keyPlaceholder")}
+                    onChange={(e) => setApiKey(e.target.value)}
+                    className={`${inputClass} font-mono text-xs`}
+                    data-remote-login-key
+                  />
+                </label>
+              )}
             </div>
           ) : command?.status === "succeeded" || retryCmd?.status === "succeeded" ? (
             <div className="flex items-center gap-3 rounded-2xl bg-fill p-4">
@@ -2118,7 +2174,7 @@ export function RemoteLoginModal({
               )}
             </div>
           )}
-          <ErrorText error={startLogin.error ?? sendCallback.error ?? cancelLogin.error ?? retryStart.error ?? cmdQuery.error ?? retryQuery.error} />
+          <ErrorText error={startLogin.error ?? startKeyLogin.error ?? sendCallback.error ?? cancelLogin.error ?? retryStart.error ?? cmdQuery.error ?? retryQuery.error} />
         </div>
 
         <div className="flex shrink-0 justify-end gap-2">
@@ -2127,9 +2183,15 @@ export function RemoteLoginModal({
               <Button variant="plain" onClick={onClose}>
                 {t("common.cancel")}
               </Button>
-              <Button disabled={startLogin.isPending} onClick={() => startLogin.mutate()} data-remote-login-start>
-                {t("agents.runner.cli.startLogin")}
-              </Button>
+              {mode === "key" && keyLogin ? (
+                <Button disabled={startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
+                  {t("agents.runner.cli.startKey")}
+                </Button>
+              ) : (
+                <Button disabled={startLogin.isPending} onClick={() => startLogin.mutate()} data-remote-login-start>
+                  {t("agents.runner.cli.startLogin")}
+                </Button>
+              )}
             </>
           ) : startFailed && failedAccountId && retryCmd?.status !== "succeeded" ? (
             <>

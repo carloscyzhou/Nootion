@@ -154,12 +154,14 @@ describe("when a task last gave a sign of itself", () => {
     expect(lastSign({ updatedAt: at(1), activity: null })).toBe(at(1));
     expect(lastSign({ updatedAt: at(1), activity: seen(8) })).toBe(at(8));
     expect(lastSign({ updatedAt: at(9), activity: seen(8) })).toBe(at(9));
+    expect(lastSign({ updatedAt: at(1), activity: { ...seen(2), heartbeatAt: at(8) } })).toBe(at(8));
   });
 
   it("is a warning after more than five minutes", () => {
     expect(isStalled({ updatedAt: at(4), activity: null }, now)).toBe(true);
     expect(isStalled({ updatedAt: at(5), activity: null }, now)).toBe(false);
     expect(isStalled({ updatedAt: at(1), activity: seen(6) }, now)).toBe(false);
+    expect(isStalled({ updatedAt: at(1), activity: { ...seen(2), heartbeatAt: at(8) } }, now)).toBe(false);
   });
 });
 

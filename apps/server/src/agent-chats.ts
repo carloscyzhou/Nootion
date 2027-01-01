@@ -2249,7 +2249,10 @@ export function createAgentChats(app: FastifyInstance) {
         const live = liveActivity.get(chat.id);
         const liveMatches = Boolean(live && (!live.replyToId || open.some((m) => m.id === live.replyToId)));
         const liveProgressMs = liveMatches && live?.progressAt ? Date.parse(live.progressAt) : 0;
+        const liveBeatMs = liveMatches && live?.heartbeatAt ? Date.parse(live.heartbeatAt) : 0;
         const lastProgressMs = Math.max(active.createdAt.getTime(), Number.isFinite(liveProgressMs) ? liveProgressMs : 0);
+        /** Hidden thinking still heartbeats, so a live CLI is not treated as stalled. */
+        if (Number.isFinite(liveBeatMs) && nowMs - liveBeatMs < CHAT_STALLED_MS) continue;
         if (nowMs - lastProgressMs < CHAT_STALLED_MS) {
           const prev = unresponsiveState.get(chat.id);
           if (prev && prev.replyToId === active.id && Date.parse(prev.info.lastProgressAt) < lastProgressMs) {

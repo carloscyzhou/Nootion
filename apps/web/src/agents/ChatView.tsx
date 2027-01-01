@@ -2297,7 +2297,8 @@ function Conversation({
                                 since={m.createdAt}
                                 claimed={answeringAgent.runningTaskIds.includes(m.threadId)}
                                 queuedBehind={!answeringAgent.runningTaskIds.includes(m.threadId) && answeringAgent.runningTaskIds.length > 0}
-                                updated={liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
+                                updated={!liveReplyToId || liveReplyToId === m.id ? read.data?.liveActivity?.at : undefined}
+                                heartbeat={!liveReplyToId || liveReplyToId === m.id ? read.data?.liveActivity?.heartbeatAt : undefined}
                               />
                             )
                           )}
