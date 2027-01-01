@@ -31,8 +31,11 @@ import {
   parseReceipt,
   resolveChatAgent,
   Said,
+  quoteFromHereMessageIds,
+  quoteTargetChats,
   turnOf,
 } from "../src/agents/ChatView";
+import { mergeChatMessageMentionIntoDraft } from "../src/agents/Mentions";
 import { Avatar } from "../src/components/Avatar";
 import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
@@ -1280,6 +1283,62 @@ describe("historical conversation per-message reference action", () => {
     expect(editableHtml).toContain("data-chat-retry");
     // A sent message can be edited and run again (bug cc26f69a): the pencil opens the editor.
     expect(editableHtml).toContain("data-chat-edit-open");
+    expect(agentHtml).toContain("Quote from here");
+  });
+
+  it("keeps the same six-message quote range on fork and existing-chat paths, and drops invisible messages", () => {
+    const source = {
+      id: "priv-1",
+      spaceId: "space-1",
+      projectId: null,
+      title: "Private notes",
+    };
+    const visible = Array.from({ length: 8 }, (_, i) => message(`m${i + 1}`, i + 1, { body: `line ${i + 1}`, kind: "message" }));
+    const messages = [
+      visible[0]!,
+      message("rcpt-1", 2, { fromType: "agent", kind: "message", body: "receipt" }),
+      visible[1]!,
+      message("sw-1", 4, { fromType: "system", kind: "status_update", body: "switched" }),
+      ...visible.slice(2),
+    ];
+    const ids = quoteFromHereMessageIds(messages, "m8");
+    expect(ids).toEqual(["m3", "m4", "m5", "m6", "m7", "m8"]);
+    expect(ids).not.toContain("rcpt-1");
+    expect(ids).not.toContain("sw-1");
+    expect(ids).not.toContain("m1");
+    expect(ids).not.toContain("m2");
+
+    const forkDraft = mergeChatMessageMentionIntoDraft("", source, ids);
+    const existingDraft = mergeChatMessageMentionIntoDraft("continue", source, ids);
+    expect(forkDraft).toContain("ref=messages");
+    expect(forkDraft).toContain("msgs=m3%2Cm4%2Cm5%2Cm6%2Cm7%2Cm8");
+    expect(existingDraft).toContain("msgs=m3%2Cm4%2Cm5%2Cm6%2Cm7%2Cm8");
+    expect(forkDraft).not.toContain("project=");
+    expect(existingDraft.startsWith("continue")).toBe(true);
+
+    const targets = quoteTargetChats(
+      [
+        { id: "priv-1", projectId: null, archived: false, readOnly: false, updatedAt: "2026-01-02T00:00:00Z" },
+        { id: "priv-2", projectId: null, archived: false, readOnly: false, updatedAt: "2026-01-03T00:00:00Z" },
+        { id: "proj-1", projectId: "p1", archived: false, readOnly: false, updatedAt: "2026-01-04T00:00:00Z" },
+        { id: "peer-1", projectId: "p1", archived: false, readOnly: true, updatedAt: "2026-01-05T00:00:00Z" },
+        { id: "old-1", projectId: null, archived: true, readOnly: false, updatedAt: "2026-01-06T00:00:00Z" },
+      ] as AgentChatInfo[],
+      "priv-1",
+      null,
+    );
+    expect(targets.map((c) => c.id)).toEqual(["priv-2"]);
+    expect(
+      quoteTargetChats(
+        [
+          { id: "proj-a", projectId: "p1", archived: false, readOnly: false, updatedAt: "2026-01-02T00:00:00Z" },
+          { id: "proj-b", projectId: "p1", archived: false, readOnly: false, updatedAt: "2026-01-03T00:00:00Z" },
+          { id: "priv-2", projectId: null, archived: false, readOnly: false, updatedAt: "2026-01-04T00:00:00Z" },
+        ] as AgentChatInfo[],
+        "proj-a",
+        "p1",
+      ).map((c) => c.id),
+    ).toEqual(["proj-b"]);
   });
 });
 

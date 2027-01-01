@@ -4197,7 +4197,7 @@ export const en = {
   "agents.chat.ref.emptyMessages": "No messages to reference",
   "agents.chat.ref.loadFailed": "Failed to load messages",
   "agents.chat.ref.person": "Member",
-  "agents.chat.ref.quoteToChat": "Quote from here into a chat",
+  "agents.chat.ref.quoteToChat": "Quote from here",
   "agents.chat.ref.pickTargetChat": "Choose target conversation",
   "agents.chat.ref.fork": "Fork into a new chat",
   "agents.chat.copyMarkdown": "Copy Markdown",

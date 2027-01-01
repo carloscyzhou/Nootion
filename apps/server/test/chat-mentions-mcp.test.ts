@@ -225,6 +225,75 @@ describe("referenced project conversation context injection & permissions", () =
     expect(JSON.stringify(peerMsgRef)).not.toContain("ghp_1234567890");
     expect(JSON.stringify(peerMsgRef)).not.toContain("bob-partial-secret");
   });
+
+  it("injects a non-project quote-from-here range into a new or existing private chat and lets the owner read it back", async () => {
+    const aliceAgent = await makeAgent(alice, spaceS, "alice-private-quote", "claude-code");
+    const bobAgent = await makeAgent(bob, spaceS, "bob-private-quote", "antigravity");
+    const projP = (await alice.post(url(spaceS, "/projects"), { name: "Quote Project" })).json().project.id as string;
+
+    const source = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: null, title: "Private Source" })).json().chat as AgentChatInfo;
+    const ids: string[] = [];
+    for (let i = 1; i <= 8; i++) {
+      const hm = (await alice.post(url(spaceS, `/chats/${source.id}/messages`), { body: `Private question ${i}` })).json().message as { id: string };
+      ids.push(hm.id);
+      await aliceAgent.api("POST", url(spaceS, "/messages"), { replyToId: hm.id, body: `Private answer ${i}` });
+    }
+    const processing = (await alice.post(url(spaceS, `/chats/${source.id}/messages`), { body: "Private question 9" })).json().message as { id: string };
+    const queued = (await alice.post(url(spaceS, `/chats/${source.id}/messages`), { body: "QUEUED_SHOULD_HIDE" })).json().message as { id: string };
+    const quoteIds = ids.slice(2); // last 6 of the 8 visible questions, matching quote-from-here
+    const mention = `[Private Source · 6 messages](/agents?space=${spaceS}&task=chat&chat=${source.id}&ref=messages&msgs=${[...quoteIds, queued.id].join(",")})`;
+
+    const existing = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: null, title: "Private Existing" })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${existing.id}/messages`), { body: `Continue ${mention}` });
+    const existingCtx = (await aliceAgent.api("GET", url(spaceS, `/chats/${existing.id}/context`))).context as AgentChatContext;
+    const existingRef = existingCtx.referencedChats?.find((r) => r.id === source.id);
+    expect(existingRef?.mode).toBe("messages");
+    expect(existingRef?.selectedMessageIds).toEqual(quoteIds);
+    expect(existingRef?.recentTurns.map((t) => t.body)).toEqual(quoteIds.map((_, i) => `Private question ${i + 3}`));
+    expect(JSON.stringify(existingRef)).not.toContain("Private question 1");
+    expect(JSON.stringify(existingRef)).not.toContain("Private question 2");
+    expect(JSON.stringify(existingRef)).not.toContain("QUEUED_SHOULD_HIDE");
+
+    const forked = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: null, title: "Private Fork" })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${forked.id}/messages`), { body: mention });
+    const forkCtx = (await aliceAgent.api("GET", url(spaceS, `/chats/${forked.id}/context`))).context as AgentChatContext;
+    expect(forkCtx.referencedChats?.[0]?.selectedMessageIds).toEqual(quoteIds);
+
+    const projectTarget = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: projP, title: "Project Target" })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${projectTarget.id}/messages`), { body: mention });
+    const projectCtx = (await aliceAgent.api("GET", url(spaceS, `/chats/${projectTarget.id}/context`))).context as AgentChatContext;
+    expect(projectCtx.referencedChats ?? []).toEqual([]);
+
+    const bobPrivate = (await bob.post(url(spaceS, "/chats"), { agentId: bobAgent.id, projectId: null, title: "Bob Private" })).json().chat as AgentChatInfo;
+    const bobMsg = (await bob.post(url(spaceS, `/chats/${bobPrivate.id}/messages`), { body: "BOB_PRIVATE_QUOTE" })).json().message as { id: string };
+    const leakTarget = (await alice.post(url(spaceS, "/chats"), { agentId: aliceAgent.id, projectId: null, title: "Private Leak Check" })).json().chat as AgentChatInfo;
+    await alice.post(url(spaceS, `/chats/${leakTarget.id}/messages`), {
+      body: `[Bob](/agents?space=${spaceS}&task=chat&chat=${bobPrivate.id}&ref=messages&msgs=${bobMsg.id})`,
+    });
+    const leaked = (await aliceAgent.api("GET", url(spaceS, `/chats/${leakTarget.id}/context`))).context as AgentChatContext;
+    expect(JSON.stringify(leaked.referencedChats ?? [])).not.toContain("BOB_PRIVATE_QUOTE");
+    expect((leaked.referencedChats ?? []).some((r) => r.id === bobPrivate.id)).toBe(false);
+
+    const aliceToken = await makePersonalToken(alice, [spaceS], "AliceQuoteMcp");
+    const bobToken = await makePersonalToken(bob, [spaceS], "BobQuoteMcp");
+    const aliceMcp = await connectMcp(aliceToken);
+    const bobMcp = await connectMcp(bobToken);
+    try {
+      const listed = (await callTool(aliceMcp, "chat_list", { space_id: spaceS, query: "Private Source" })).json();
+      expect(listed.chats.map((c: { id: string }) => c.id)).toContain(source.id);
+      const readBack = (await callTool(aliceMcp, "chat_read", { chat_id: source.id, ref: "messages", message_ids: quoteIds })).json();
+      expect(readBack.messages.map((m: { id: string }) => m.id)).toEqual(quoteIds);
+      expect(readBack.messages.map((m: { body: string }) => m.body)).toEqual(quoteIds.map((_, i) => `Private question ${i + 3}`));
+      expect(processing.id).toBeTruthy();
+      expect(queued.id).toBeTruthy();
+      expect((await callTool(bobMcp, "chat_read", { chat_id: source.id, ref: "messages", message_ids: quoteIds })).error).toBe(true);
+      const bobList = (await callTool(bobMcp, "chat_list", { space_id: spaceS, query: "Private Source" })).json();
+      expect(bobList.chats.map((c: { id: string }) => c.id)).not.toContain(source.id);
+    } finally {
+      await aliceMcp.close();
+      await bobMcp.close();
+    }
+  });
 });
 
 describe("MCP project chats (list/search/paginated read) & project memory/progress tools", () => {

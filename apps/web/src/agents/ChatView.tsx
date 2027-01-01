@@ -103,6 +103,45 @@ const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
+
+/**
+ * 从选中消息往前最多 6 条可见消息，供「从此引用」写入目标对话草稿。
+ * 回执、唤醒回执与 status_update 不计入引用范围。
+ *
+ * @param messages 当前对话已加载的消息，按展示顺序。
+ * @param messageId 用户点选的消息 id。
+ * @returns 引用消息 id；选中消息不在列表中时退回该 id。
+ */
+export function quoteFromHereMessageIds(
+  messages: readonly Pick<AgentMessageInfo, "id" | "kind">[],
+  messageId: string,
+): string[] {
+  const at = messages.findIndex((item) => item.id === messageId);
+  const from = Math.max(0, at < 0 ? 0 : at - 5);
+  const ids = (at < 0 ? messages : messages.slice(from, at + 1))
+    .filter((item) => !item.id.startsWith("rcpt-") && !item.id.startsWith(CHAT_WAKEUP_PREFIX) && item.kind !== "status_update")
+    .map((item) => item.id);
+  return ids.length ? ids : [messageId];
+}
+
+/**
+ * 「从此引用」可写入的目标对话：同一归属范围内、可编辑、未归档，且不是当前对话。
+ * 无项目对话只列出本人其他无项目对话，避免把私人历史写进项目对话。
+ *
+ * @param chats 当前空间可见对话。
+ * @param currentId 正在引用的对话 id。
+ * @param projectId 当前对话所属项目；无项目时为 null。
+ * @returns 按更新时间倒序的候选对话。
+ */
+export function quoteTargetChats(
+  chats: readonly AgentChatInfo[],
+  currentId: string,
+  projectId: string | null,
+): AgentChatInfo[] {
+  return chats
+    .filter((c) => c.id !== currentId && !c.archived && !c.readOnly && (projectId ? c.projectId === projectId : !c.projectId))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
 const isSwitchNotice = (m: AgentMessageInfo) => m.kind === "status_update" && m.id.startsWith("sw-");
 const NO_FILES: string[] = [];
 const NO_QUOTES: ChatQuote[] = [];
@@ -1157,7 +1196,7 @@ function Conversation({
   const spaceChats = useQuery({
     queryKey: ["agents", spaceId, "chats"],
     queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats"))).chats,
-    enabled: !!projectId && mayEdit,
+    enabled: mayEdit,
   });
   const spaceArchivedChats = useQuery({
     queryKey: ["agents", spaceId, "archivedChats"],
@@ -1169,12 +1208,7 @@ function Conversation({
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
   );
   const referenceTargetChats = useMemo(
-    () =>
-      projectId && chat
-        ? (spaceChats.data ?? [])
-            .filter((c) => c.projectId === projectId && c.id !== chat.id && !c.archived && !c.readOnly)
-            .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-        : [],
+    () => (chat ? quoteTargetChats(spaceChats.data ?? [], chat.id, projectId) : []),
     [spaceChats.data, projectId, chat],
   );
   const qc = useQueryClient();
@@ -1833,14 +1867,10 @@ function Conversation({
   };
 
   const referenceMessageToChat = (messageId: string, targetChatId: string) => {
-    if (!activeChat || !projectId) return;
-    const at = messages.findIndex((item) => item.id === messageId);
-    const from = Math.max(0, at < 0 ? 0 : at - 5);
-    const ids = (at < 0 ? messages : messages.slice(from, at + 1))
-      .filter((item) => !isReceipt(item) && item.kind !== "status_update")
-      .map((item) => item.id);
-    const targetDraft = targetChatId === NEW ? `chat:${projectId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
-    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, ids.length ? ids : [messageId]));
+    if (!activeChat) return;
+    const ids = quoteFromHereMessageIds(messages, messageId);
+    const targetDraft = targetChatId === NEW ? `chat:${projectId ?? spaceId}:${agentIds?.join() ?? ""}` : `chat:${targetChatId}`;
+    updateDraftText(targetDraft, (now) => mergeChatMessageMentionIntoDraft(now, activeChat, ids));
     onOpen(targetChatId);
   };
 
@@ -2105,7 +2135,7 @@ function Conversation({
                         onEdit={(on) => setEditing(on ? m.id : null)}
                         onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
                         onQuote={canEdit ? handleQuoteStable : undefined}
-                        onReferenceToChat={chat && projectId && mayEdit && !opt ? handleReferenceStable : undefined}
+                        onReferenceToChat={chat && mayEdit && !opt ? handleReferenceStable : undefined}
                         referenceTargets={referenceTargetChats}
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
@@ -3003,7 +3033,7 @@ export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   );
 }
 
-export /** Compact per-message action that inserts a single-message reference link into another project conversation draft. */
+export /** Compact per-message action that inserts a quote-from-here reference into another conversation draft. */
 function ReferenceToChatButton({
   messageId,
   targets,
@@ -3108,7 +3138,7 @@ export const Said = memo(function Said({
   onAgain?: (text: string) => void;
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
-  /** Inserts a structured single-message reference into another project conversation draft. */
+  /** Inserts a quote-from-here reference into another conversation draft. */
   onReferenceToChat?: (messageId: string, targetChatId: string) => void;
   referenceTargets?: AgentChatInfo[];
   /** Aborts the currently processing turn and refills this message back into the composer. */
