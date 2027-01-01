@@ -770,6 +770,63 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
+it("keeps each consecutive reply's thinking and tools on that reply after reload", () => {
+  const space = {
+    spaceId: "s1",
+    allAgents: [{ id: "a1", name: "claude", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
+    tasks: [],
+    openTask: () => {},
+  } as unknown as AgentSpace;
+  const at = "2026-12-30T00:00:00.000Z";
+  const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
+  const tool = (id: string, what: string): AgentToolUse => ({ id, at, name: "Read", what, status: "success" });
+  const first = message("r1", 2, {
+    fromType: "agent",
+    fromAgentId: "a1",
+    senderName: "claude",
+    replyToId: "q1",
+    body: "did first",
+    files: [],
+    createdAt: at,
+    activity: [thought("said-1", "先看第一条"), tool("t1", "first.ts")],
+  });
+  const second = message("r2", 4, {
+    fromType: "agent",
+    fromAgentId: "a1",
+    senderName: "claude",
+    replyToId: "q2",
+    body: "did second",
+    files: [],
+    createdAt: at,
+    activity: [thought("said-2", "再看第二条"), tool("t2", "second.ts")],
+  });
+  const htmlOf = (reply: AgentMessageInfo) =>
+    renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, { message: reply, tasks: [], talks: [], editing: false, onEdit: () => {}, busy: false }),
+      }),
+    );
+  const openOf = (reply: AgentMessageInfo) =>
+    renderToStaticMarkup(createElement(ChatProcessLog, { tools: reply.activity ?? [], active: false, defaultOpen: true }));
+  const firstHtml = htmlOf(first);
+  const secondHtml = htmlOf(second);
+  expect(firstHtml).toContain("data-chat-process");
+  expect(firstHtml).toContain("1 thought(s)");
+  expect(secondHtml).toContain("data-chat-process");
+  expect(secondHtml).toContain("1 thought(s)");
+  const firstOpen = openOf(first);
+  const secondOpen = openOf(second);
+  expect(firstOpen).toContain("先看第一条");
+  expect(firstOpen).toContain("first.ts");
+  expect(firstOpen).not.toContain("再看第二条");
+  expect(firstOpen).not.toContain("second.ts");
+  expect(secondOpen).toContain("再看第二条");
+  expect(secondOpen).toContain("second.ts");
+  expect(secondOpen).not.toContain("先看第一条");
+  expect(secondOpen).not.toContain("first.ts");
+});
+
 it("shows thinking then folded tool records one after another, with thoughts outside", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });

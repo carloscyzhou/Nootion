@@ -90,7 +90,7 @@ import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText, TASK_STATUS_COL } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
@@ -3320,7 +3320,7 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
                       <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
                         {x.title}
                       </span>
-                      <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
+                      <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className={`${TASK_STATUS_COL} text-xs`} />
                     </div>
                     <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
                       {who && (
@@ -3398,7 +3398,7 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
                   {x.dispatchNote && <span className="min-w-0 flex-1 truncate">{x.dispatchNote}</span>}
                 </span>
               </span>
-              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
+              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className={`${TASK_STATUS_COL} text-xs`} />
             </button>
           </li>
         );

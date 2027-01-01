@@ -84,7 +84,7 @@ import {
   type AgentSpace,
 } from "./data";
 import { buildAgentsPath, nextProjectRailClick, nextRailOpen, PaneResizeHandle, RailSheet, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, StatusText, loadOf, Picker, Segments } from "./parts";
+import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, StatusText, TASK_STATUS_COL, loadOf, Picker, Segments } from "./parts";
 import { LazyScroll } from "./LazyScroll";
 import { MobileHeaderProvider, useMobileHeader } from "./mobileHeader";
 import { ProjectDialog } from "./ProjectDialog";
@@ -504,7 +504,7 @@ export function AgentsPage() {
                                 <StatusText
                                   status={child.status}
                                   reviewing={isReviewing(child, spaces.find((sp) => sp.spaceId === p.spaceId)?.allAgents ?? [])}
-                                  className="shrink-0 text-xs"
+                                  className={`${TASK_STATUS_COL} text-xs`}
                                 />
                               </RailRow>
                             </div>
