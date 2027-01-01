@@ -1,7 +1,6 @@
-import { ProjectPeople } from "./ProjectPeople";
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, RefreshCw, UserPlus } from "lucide-react";
+import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
@@ -11,7 +10,7 @@ import { useShown } from "../lib/shown";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
-import { AgentMark, areaClass, Button, Picker, PickerList } from "./parts";
+import { areaClass, Button, Picker, PickerList } from "./parts";
 import { RulesHistoryView } from "./RulesDialog";
 import { Pane, PaneFoot, Section } from "./Split";
 
@@ -84,7 +83,7 @@ function ProjectForm({
   onDeleted: () => void;
   children: React.ReactNode;
 }) {
-  const { spaceId, canEdit: canManage, allAgents, projects, openAgent } = useAgentSpace();
+  const { spaceId, canEdit: canManage, projects } = useAgentSpace();
   const canEdit = canManage || !!project;
   const qc = useQueryClient();
   const githubRepos = useQuery({
@@ -142,7 +141,6 @@ function ProjectForm({
   const liveProject = project ? (projects.find((p) => p.id === project.id) ?? project) : undefined;
   const save = useAgentAction<{ project: AgentProject }>(spaceId);
   const remove = useAgentAction(spaceId);
-  const memberAct = useAgentAction<{ project: AgentProject }>(spaceId);
   const [draft, setDraft] = useState({
     color: project?.color ?? null,
     pageIds: project?.pageIds ?? [],
@@ -153,7 +151,6 @@ function ProjectForm({
   const [rulesFullscreen, setRulesFullscreen] = useState(false);
   const [rulesHistoryOpen, setRulesHistoryOpen] = useState(false);
   const set = (part: Partial<typeof draft>) => setDraft((d) => ({ ...d, ...part }));
-  const removedMembers = liveProject ? allAgents.filter((a) => !a.peer && !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
 
   const shown = useShown();
   useEffect(() => {
@@ -226,18 +223,16 @@ function ProjectForm({
           </fieldset>
         </div>
 
-        <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 py-4 max-md:overflow-y-auto md:px-8 md:py-6">
+        <div className="ag-scroll flex min-h-0 min-w-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain px-4 py-4 md:px-8 md:py-6">
           <fieldset
             disabled={!canEdit}
-            className="grid min-h-0 min-w-0 flex-1 grid-cols-1 gap-6 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:grid-rows-[minmax(0,1fr)]"
+            className="flex min-h-0 min-w-0 flex-none flex-col gap-6 md:grid md:flex-1 md:grid-cols-1 md:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)] md:grid-rows-[minmax(0,1fr)]"
           >
-            <PageTree className="max-md:h-64" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
-            {/* Right column: repository + full-height rules editor (+ removed members if any). -m-1 p-1 keeps focus rings unclipped. */}
+            <PageTree className="max-md:order-last max-md:h-56 max-md:shrink-0" value={draft.pageIds} onChange={(pageIds) => set({ pageIds })} />
             <div
-              className="ag-scroll -m-1 flex min-h-0 min-w-0 flex-col gap-5 p-1 md:overflow-y-auto md:overscroll-contain"
+              className="ag-scroll -m-1 flex min-h-0 min-w-0 flex-col gap-5 p-1 max-md:shrink-0 md:overflow-y-auto md:overscroll-contain"
               data-project-settings
             >
-              {liveProject && <ProjectPeople projectId={liveProject.id} />}
               <Section
                 title={t("agents.project.repository")}
                 aside={
@@ -360,7 +355,7 @@ function ProjectForm({
               </Section>
 
               <div className="flex min-h-0 flex-1 flex-col">
-                <div className="mb-2 flex h-7 items-center justify-between gap-2">
+                <div className="mb-2 flex h-9 items-center justify-between gap-2">
                   <label htmlFor="project-rules-input" className="text-sm font-semibold text-ink">
                     {t("agents.project.rules")}
                   </label>
@@ -369,23 +364,23 @@ function ProjectForm({
                       <button
                         type="button"
                         onClick={() => setRulesHistoryOpen(true)}
-                        className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                        className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                         title={t("agents.rules.history")}
                         data-project-rules-history
                       >
                         <History size={13} aria-hidden />
-                        <span>{t("agents.rules.history")}</span>
+                        <span className="max-md:sr-only">{t("agents.rules.history")}</span>
                       </button>
                     )}
                     <button
                       type="button"
                       onClick={() => setRulesFullscreen(true)}
-                      className="inline-flex h-7 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                      className="inline-flex h-9 shrink-0 items-center gap-1 rounded-lg px-2 text-xs font-medium text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                       title={t("agents.editor.expand")}
                       data-project-rules-expand
                     >
                       <Maximize2 size={13} aria-hidden />
-                      <span>{t("agents.editor.expand")}</span>
+                      <span className="max-md:sr-only">{t("agents.editor.expand")}</span>
                     </button>
                   </div>
                 </div>
@@ -395,55 +390,15 @@ function ProjectForm({
                   maxLength={AGENT_MAX_BODY_CHARS}
                   onChange={(e) => set({ rules: e.target.value })}
                   placeholder={t("agents.rules.placeholder")}
-                  className={`${areaClass} min-h-40 flex-1 overflow-y-auto overscroll-contain`}
+                  className={`${areaClass} h-48 min-h-40 resize-none md:flex-1 overflow-y-auto overscroll-contain`}
                   data-project-rules
                 />
               </div>
 
-              {liveProject && removedMembers.length > 0 && (
-                <div className="shrink-0 space-y-1">
-                  <p className="text-xs text-dim">{t("agents.project.removedMembers")}</p>
-                  <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
-                    {removedMembers.map((a) => (
-                      <li key={a.id} className="flex h-11 items-center gap-2.5 px-3 text-sm">
-                        <AgentMark kind={a.kind} size={18} agent={a} />
-                        <button
-                          type="button"
-                          onClick={() => {
-                            onClose();
-                            openAgent(a.identityId, liveProject.id);
-                          }}
-                          className="min-w-0 flex-1 truncate text-left text-dim hover:text-link"
-                          title={a.name}
-                        >
-                          {a.name}
-                        </button>
-                        {canEdit && (
-                          <Button
-                            type="button"
-                            small
-                            variant="plain"
-                            disabled={memberAct.isPending}
-                            onClick={() => memberAct.mutate({ path: `/projects/${liveProject.id}/members/${a.id}`, method: "PUT" })}
-                            data-readd-member={a.name}
-                          >
-                            <UserPlus size={14} />
-                            {t("agents.project.readdMember")}
-                          </Button>
-                        )}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
             </div>
           </fieldset>
-          <ErrorText error={save.error ?? remove.error ?? memberAct.error} />
-        </div>
-
-        <PaneFoot>
           {project && canManage && (
-            <div className="flex items-center gap-2">
+            <div className="flex shrink-0 items-center justify-center gap-2 border-t border-line pt-3">
               <Button
                 type="button"
                 variant="plain"
@@ -471,6 +426,10 @@ function ProjectForm({
               </Button>
             </div>
           )}
+          <ErrorText error={save.error ?? remove.error} />
+        </div>
+
+        <PaneFoot>
           <span className="flex-1" />
           <div className="flex items-center gap-2">
             <Button type="button" variant="plain" onClick={onClose}>

@@ -442,7 +442,7 @@ export function Timeline({
         <div className={`shrink-0 pt-1 pb-3 ${pad}`}>
           <div>
             {current?.project && current.status === "todo" && !current.assigneeAgentId && !current.assigneeAgentIds.length && !current.invited.length && (
-              <ProjectPeople projectId={current.project.id} task={current} />
+              <ProjectPeople task={current} />
             )}
             <Composer
               key={taskId ?? projectId ?? ""}
