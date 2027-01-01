@@ -3192,6 +3192,17 @@ export const Said = memo(function Said({
           {onReferenceToChat && m.body.trim() && (
             <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
           )}
+          {onEdit && onAgain && (
+            <IconButton
+              label={t("agents.chat.edit")}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => onEdit(true)}
+              className="size-8 rounded-lg"
+              data-chat-edit-open=""
+            >
+              <Pencil size={16} />
+            </IconButton>
+          )}
           {onAgain && (
             <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
               <RotateCcw size={16} />

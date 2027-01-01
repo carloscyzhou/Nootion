@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { NodeViewWrapper, type NodeViewProps } from "@tiptap/react";
+import { NodeSelection } from "@tiptap/pm/state";
 import {
   AlignCenter,
   AlignLeft,
@@ -196,7 +197,16 @@ export function ImageBlockView({ node, editor, updateAttributes, deleteNode, get
           onMouseDown={(e) => touch && e.preventDefault()}
           onClick={() => {
             const pos = getPos();
-            if (touch && editable && !selected && typeof pos === "number") editor.commands.setNodeSelection(pos);
+            // Clicking the image picks it alone: a text selection made over it goes away, in the browser and in the
+            // editor, so the words under (or around) the image stay unselected.
+            const picked = window.getSelection();
+            if (picked && !picked.isCollapsed && (frame.current?.contains(picked.anchorNode) || frame.current?.contains(picked.focusNode))) {
+              picked.removeAllRanges();
+            }
+            const sel = editor.state.selection;
+            const overImage =
+              editable && typeof pos === "number" && !(sel instanceof NodeSelection) && !sel.empty && sel.from < pos + (editor.state.doc.nodeAt(pos)?.nodeSize ?? 0) && sel.to > pos;
+            if (editable && typeof pos === "number" && ((touch && !selected) || overImage)) editor.commands.setNodeSelection(pos);
             if (touch) requestAnimationFrame(() => (editor.view.dom as HTMLElement).blur());
           }}
         >

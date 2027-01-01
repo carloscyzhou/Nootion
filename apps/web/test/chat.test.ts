@@ -1162,6 +1162,7 @@ describe("historical conversation per-message reference action", () => {
       }),
     );
     expect(editableHtml).toContain("data-chat-retry");
-    expect(editableHtml).not.toContain("data-chat-edit-open");
+    // A sent message can be edited and run again (bug cc26f69a): the pencil opens the editor.
+    expect(editableHtml).toContain("data-chat-edit-open");
   });
 });

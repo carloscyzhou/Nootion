@@ -1250,6 +1250,12 @@ export async function activate(nootion) {
       .slice(0, 3);
   const remember = (lang) => store.set(LAST_LANGUAGES, [lang, ...recentLanguages().filter((l) => l.name !== lang.name)].slice(0, 3));
 
+  /** The words typed in the composer stay with the page they were typed on: leaving it and coming back keeps them. */
+  const draftOf = (pageId) => (typeof pageId === "string" ? store.get(`assistant-draft:${pageId}`, "") : "");
+  const keepDraft = (pageId, text) => {
+    if (typeof pageId === "string") store.set(`assistant-draft:${pageId}`, text);
+  };
+
   // The models the service offers, read once; the one chosen is remembered on this device.
   let modelList = null;
   const loadModels = () =>
@@ -2237,7 +2243,7 @@ export async function activate(nootion) {
   function Chat({ ctx }) {
     const { chat, running } = useLive();
     const messages = chat.messages;
-    const [draft, setDraft] = React.useState("");
+    const [draft, setDraft] = React.useState(() => draftOf(ctx.pageId));
     const [copied, setCopied] = React.useState(-1);
     // Choosing the language to translate the quote into.
     const [picking, setPicking] = React.useState(false);
@@ -2274,6 +2280,22 @@ export async function activate(nootion) {
     const recorder = React.useRef(null);
     const list = React.useRef(null);
     const box = React.useRef(null);
+
+    // Kept with the page: typed words survive switching pages and reloads, and stay on the page they were typed on.
+    const draftRef = React.useRef(draft);
+    draftRef.current = draft;
+    const draftPage = React.useRef(ctx.pageId);
+    React.useEffect(() => {
+      if (draftPage.current !== ctx.pageId) {
+        keepDraft(draftPage.current, draftRef.current);
+        draftPage.current = ctx.pageId;
+        const next = draftOf(ctx.pageId);
+        draftRef.current = next;
+        setDraft(next);
+        return;
+      }
+      keepDraft(ctx.pageId, draft);
+    }, [draft, ctx.pageId]);
 
     React.useEffect(() => {
       list.current?.scrollTo({ top: list.current.scrollHeight });
