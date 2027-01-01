@@ -193,6 +193,33 @@ it("only attributes linked commits to a chat, even with unrelated local edits", 
   expect(linked.files.map((f) => f.path)).toEqual(["src/app.ts"]);
 });
 
+it("lists only a task's commits, and counts lines of untracked files", async () => {
+  const first = git("rev-parse", "--short", "HEAD").trim();
+  fs.writeFileSync(path.join(repoDir, "src/app.ts"), "export const a = 3;\nexport const b = 2;\n");
+  git("add", ".");
+  git("commit", "-m", "second");
+  const second = git("rev-parse", "--short", "HEAD").trim();
+  fs.writeFileSync(path.join(repoDir, "notes.txt"), "one\ntwo\n");
+  const listed = await listWorkspaceChanges(repoDir, {
+    taskCommitsOnly: true,
+    fallbackCommits: [{ id: first, title: "init" }],
+    commit: second,
+  });
+  expect(listed.commits.map((c) => c.id)).toEqual([first]);
+  expect(listed.files.find((f) => f.path === "notes.txt")).toMatchObject({ status: "untracked", additions: 2, deletions: 0 });
+  const opened = await listWorkspaceChanges(repoDir, {
+    taskCommitsOnly: true,
+    fallbackCommits: [
+      { id: first, title: "init" },
+      { id: second, title: "second" },
+    ],
+    commit: second,
+  });
+  expect(opened.commits.map((c) => c.id).sort()).toEqual([first, second].sort());
+  expect(opened.diffMode).toBe("commit");
+  expect(opened.files.find((f) => f.path === "src/app.ts")).toMatchObject({ additions: 1, deletions: 1 });
+});
+
 describe("the server's own checkout, for a chat of its project", () => {
   const cwd = process.cwd();
   afterEach(() => {

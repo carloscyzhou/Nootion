@@ -1090,6 +1090,19 @@ describe("conversations and command lines", () => {
     expect(await taskOf(task.id)).toMatchObject({ status: "handoff_pending", assigneeAgentIds: [a.id], blockedReason: null, handoff: { stoppedBy: "No key", number: 2 } });
   });
 
+  it("hands a running task to a conversation, which can take it from where it stood", async () => {
+    const { call, join } = await talks(admin);
+    const talk = await join("Lead");
+    const cli = await globalAgent(admin, "codex-a");
+    const task = await newTask(admin, { assigneeAgentIds: [cli.id] });
+    await cli.call("task_claim", { task_id: task.id });
+    await cli.call("task_update_progress", { task_id: task.id, progress_note: "Half", percent: 50 });
+    expect((await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [talk] })).statusCode).toBe(200);
+    expect(await taskOf(task.id)).toMatchObject({ status: "handoff_pending", pendingHandoffToAgentId: talk, progressPercent: 50 });
+    expect((await call("task_claim", { as_agent: talk, task_id: task.id })).error).toBe(false);
+    expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", assigneeAgentId: talk, progressPercent: 50 });
+  });
+
   it("a command line is told its model and effort, a conversation has its own", async () => {
     const { call, join } = await talks(admin);
     const [talk, cli] = [await join("Lead"), await globalAgent(admin, "codex-a")];

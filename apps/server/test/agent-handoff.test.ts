@@ -116,6 +116,21 @@ describe("a task that goes to another agent", () => {
     ]);
   });
 
+  it("hands a running task on when its model or effort changes, and leaves the card when the next agent cannot take it", async () => {
+    const [a, b] = [await agent("A"), await agent("B")];
+    const task = await newTask({ assigneeAgentIds: [a.id], effort: "low" });
+    await a.on(task.id, "claim");
+    await a.on(task.id, "progress", { progressNote: "Half", steps: steps(2) });
+    const retuned = (await admin.patch(url(`/tasks/${task.id}`), { effort: "high" })).json().task as AgentTaskInfo;
+    expect(retuned).toMatchObject({ status: "handoff_pending", assigneeAgentId: a.id, pendingHandoffToAgentId: a.id, effort: "high", progressPercent: 50 });
+    expect((await a.on(task.id, "claim")).task).toMatchObject({ status: "in_progress", effort: "high", assigneeAgentId: a.id });
+
+    await admin.patch(url(`/${b.id}`), { paused: true });
+    const refused = await admin.patch(url(`/tasks/${task.id}`), { assigneeAgentIds: [b.id] });
+    expect(refused.statusCode).toBe(409);
+    expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", assigneeAgentId: a.id, pendingHandoffToAgentId: null, effort: "high" });
+  });
+
   it("whose plan is used up goes on elsewhere; there again, the first one hears that, and gets nothing to do", async () => {
     const [a, b] = [await agent("A"), await agent("B")];
     const task = await newTask({ assigneeAgentIds: [a.id] });

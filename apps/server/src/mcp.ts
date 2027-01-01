@@ -1594,7 +1594,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_files",
     {
       title: "List task changed files and commits",
-      description: "Lists modified files, git status, and recent commits in a task's workspace (or for a specific commit).",
+      description: "Lists modified files with added and removed line counts, and only the commits this task recorded. A commit outside that list is ignored.",
       inputSchema: {
         task_id: id("task"),
         commit: z.string().max(64).optional().describe("Optional commit hash to inspect."),
@@ -1624,7 +1624,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_file",
     {
       title: "Read a task file and diff",
-      description: "Reads the current content and git diff of a specific file path in a task's workspace (or at a specific commit).",
+      description: "Reads the current content and git diff of a specific file path in a task's workspace. A commit counts only when this task recorded it.",
       inputSchema: {
         task_id: id("task"),
         path: z.string().min(1).max(500).describe("Relative file path inside the task workspace."),
@@ -3531,7 +3531,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Update task",
       description:
-        "Approves a 'proposed' task ('todo'), gives a task to someone else, changes its priority, dependencies, pages, deadline, budget, or acceptance criteria, or cancels it: for conversations of the person whose task it is, and for the agent that gave it. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
+        "Approves a 'proposed' task ('todo'), gives a task to someone else, changes its priority, dependencies, pages, deadline, budget, model, thinking effort, or acceptance criteria, or cancels it: for conversations of the person whose task it is, and for the agent that gave it. While the task is running, a new assignee, model or effort hands it on at once; a refusal leaves the card as it was. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
       inputSchema: {
         task_id: id("task"),
         status: z.enum(AGENT_TASK_STATUSES).optional(),

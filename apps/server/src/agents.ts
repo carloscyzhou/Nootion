@@ -536,6 +536,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
   }
 
+  /**
+   * Whether this agent can take the task now. A refusal leaves the card as it was.
+   * @param to Agent named to go on.
+   * @param model Model the task would run with.
+   */
+  function assertCanTake(to: AgentRow, model: string | undefined) {
+    if (to.revokedAt) throw new HttpError(409, "agent_gone", `${to.name} is no longer there.`);
+    if (to.paused) throw new HttpError(409, "agent_paused", `${to.name} is paused.`);
+    if (to.status === "offline") throw new HttpError(409, "agent_offline", `${to.name} is offline.`);
+    if (!model || scopeOf(to.identityId) === "conversation") return;
+    const catalog = catalogOf(identityOf(to.identityId));
+    if (catalog?.models.length && !catalog.models.some((m) => m.id === model || m.aliases?.includes(model))) {
+      throw new HttpError(400, "unknown_model", `${to.name} cannot run ${model}.`);
+    }
+  }
+
   /** Whether a task is new work for an agent, which it leaves while its plan is nearly used up: not one it is on, nor a part of that one. */
   function isNewTo(agentId: string, task: TaskRow): boolean {
     const on = (t: TaskRow | undefined) => t?.assigneeAgentId === agentId && ["claimed", "in_progress"].includes(t.status);
@@ -6389,8 +6405,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (caller.type === "agent") requirePlan(to, now);
     const from = agentRow(task.assigneeAgentId);
     const why = opts.why === "reassigned" && (task.waitsFor === "quota" || (from && quotaOut(quotaOf(from)))) ? "quota" : opts.why;
-    // One it can't take: as the next agent is set.
-    const known = catalogOf(identityOf(to.identityId))?.models.some((m) => m.id === task.model || m.aliases?.includes(task.model));
+    // One it can't take: as the next agent is set. A model named in this handoff is the one that counts.
+    const nextModel = (typeof opts.set?.model === "string" ? opts.set.model : task.model) || "";
+    const known = !nextModel || catalogOf(identityOf(to.identityId))?.models.some((m) => m.id === nextModel || m.aliases?.includes(nextModel));
     const started = begun(task) || !["proposed", "todo"].includes(task.status);
     const place = { ...task, ...(opts.branch !== undefined ? { branch: opts.branch } : {}), ...(opts.worktree !== undefined ? { worktree: opts.worktree } : {}) };
     const updated = db
@@ -6404,7 +6421,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         pendingHandoffToAgentId: to.id,
         handoff: started ? packOf(place, { ...opts, why, to }, now) : task.handoff,
         ...(opts.note !== undefined ? { handoffNote: opts.note } : {}),
-        ...(task.model && !known ? { model: "", effort: "" } : {}),
+        ...(nextModel && !known ? { model: "", effort: "" } : {}),
         blockedReason: null,
         waitsFor: null,
         resumesAt: null,
@@ -6815,9 +6832,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Begun, and given to one other agent: it goes there with all that was done (a queue of several takes it with that, too).
     const next = given?.length === 1 ? agentRow(given[0]!) : undefined;
     const goesOn = moved && !input.status && begun(task) && !["proposed", "in_review", "done", "cancelled"].includes(task.status);
+    const tuneChanged =
+      (input.model !== undefined && input.model !== task.model) || (input.effort !== undefined && input.effort !== task.effort);
+    const retune =
+      !!prevAssignee &&
+      tuneChanged &&
+      !moved &&
+      !input.status &&
+      begun(task) &&
+      ["claimed", "in_progress", "blocked"].includes(task.status);
     // In the queue with nobody on it, there is nobody to hand it on from: the next one takes it from there.
     if (goesOn && next && !(task.status === "todo" && !prevAssignee)) {
       if (task.pendingHandoffToAgentId !== next.id) {
+        assertCanTake(next, (input.model ?? task.model) || undefined);
         tellInvited(caller, task, shared!.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
         const handed = handOn(caller, task, next, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
         syncDependencyRelations();
@@ -6829,6 +6856,15 @@ export function createAgentCollaboration(app: FastifyInstance) {
       tellBudget();
       // Said once more: it waits for that one already.
       return sameWait;
+    }
+    // Same agent, new model or thinking effort: stop the current run and start again with the new settings.
+    if (retune) {
+      const holder = agentRow(prevAssignee)!;
+      assertCanTake(holder, (input.model ?? task.model) || undefined);
+      const handed = handOn(caller, task, holder, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
+      syncDependencyRelations();
+      tellBudget();
+      return handed;
     }
     let updated = db
       .update(agentTasks)

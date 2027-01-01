@@ -4,7 +4,7 @@ import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
 import { chatTaskList, mergeChatMessages, reconcileChatWindow, splitChatTasks } from "../src/agents/ChatView";
 import { buildTaskChain, executorPeople, initiatorPeople, reviewerPeople } from "../src/agents/CollaborationView";
 import { stepsAfter } from "../src/agents/TaskCollabPane";
-import { stepsFromPlan, toolsInWindow } from "../src/agents/ToolLog";
+import { stepsFromPlan, toolsForRound, toolsInWindow } from "../src/agents/ToolLog";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
 import { chatScrollPosition, nextMobileHeaderState } from "../src/agents/mobileHeader";
 
@@ -339,5 +339,18 @@ describe("Stage 2 UI helpers", () => {
     expect(toolsInWindow(tools, "2026-12-31T00:30:00.000Z", "2026-12-31T01:30:00.000Z").map((use) => use.id)).toEqual(["said-1", "plan-1"]);
     expect(stepsFromPlan("[x] 定位\n[ ] 修复").map((step) => step.title)).toEqual(["定位", "修复"]);
     expect(stepsAfter(tools.slice(0, 2), false, []).map((step) => step.status)).toEqual(["done", "running"]);
+  });
+
+  it("opens one round on the thoughts and tools of that round only", () => {
+    const tools = [
+      { id: "said-1", at: "2026-12-31T01:00:00.000Z", startedAt: "2026-12-31T01:00:00.000Z", name: "Thinking", what: "先看", status: "success" as const },
+      { id: "said-2", at: "2026-12-31T03:00:00.000Z", startedAt: "2026-12-31T03:00:00.000Z", name: "Thinking", what: "再改", status: "success" as const },
+    ];
+    const rounds = [
+      { round: 1, kind: "initial" as const, startedAt: "2026-12-31T00:30:00.000Z", submittedAt: "2026-12-31T02:00:00.000Z", finishedAt: "2026-12-31T02:00:00.000Z", agentId: "ag-1", agentName: "A", branch: null, commits: [], filesChanged: [], testResult: null, resultSummary: null, reviewDecision: null, reviewComment: null, tokensUsed: 0, cliSessionId: null, fallbackReason: null },
+      { round: 2, kind: "rework" as const, startedAt: "2026-12-31T02:30:00.000Z", submittedAt: null, finishedAt: null, agentId: "ag-1", agentName: "A", branch: null, commits: [], filesChanged: [], testResult: null, resultSummary: null, reviewDecision: null, reviewComment: null, tokensUsed: 0, cliSessionId: null, fallbackReason: null },
+    ];
+    expect(toolsForRound(tools, rounds[0]!, rounds).map((use) => use.id)).toEqual(["said-1"]);
+    expect(toolsForRound(tools, rounds[1]!, rounds).map((use) => use.id)).toEqual(["said-2"]);
   });
 });

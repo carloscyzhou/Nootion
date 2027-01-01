@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -17,7 +18,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun } from "@nootion/shared";
+import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
@@ -37,6 +38,7 @@ import {
   STEPS,
   stepStates,
   testText,
+  spacePath,
   useAgentAction,
   useAgentSpace,
 } from "./data";
@@ -55,7 +57,8 @@ import { useMobileHeader } from "./mobileHeader";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { TaskCollabPane } from "./TaskCollabPane";
-import { ProgressSection } from "./ToolLog";
+import { ProgressSection, TaskToolSlice, toolsForRound } from "./ToolLog";
+import { api } from "../lib/api";
 import { UsageTable, usageText, withRest } from "./Usage";
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
@@ -154,7 +157,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             <Part title={t("agents.task.rounds")} data="rounds">
               <ul className="divide-y divide-line">
                 {task.rounds.map((r) => (
-                  <RoundRow key={r.round} round={r} />
+                  <RoundRow key={r.round} task={task} round={r} />
                 ))}
               </ul>
             </Part>
@@ -362,8 +365,8 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
         <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.collab.exchanges")}>
-          <h2 className="mb-3 shrink-0 px-4 text-sm font-semibold tracking-tight text-ink">{t("agents.collab.exchanges")}</h2>
-          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} hideLatestProcess={showProgress} />
+          <h2 className={`mb-3 shrink-0 px-4 ${headingClass}`}>{t("agents.collab.exchanges")}</h2>
+          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
         </section>
       </div>
 
@@ -464,8 +467,16 @@ function currentReviewers(task: AgentTaskInfo, agents: AgentInfo[]) {
 }
 
 /** One execution round. The summary stays on one line until opened. */
-function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[number] }) {
+function RoundRow({ task, round }: { task: AgentTaskInfo; round: NonNullable<AgentTaskInfo["rounds"]>[number] }) {
+  const { spaceId } = useAgentSpace();
   const [open, setOpen] = useState(false);
+  const toolsQuery = useQuery({
+    queryKey: ["agents", spaceId, "task-tools", task.id],
+    queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
+    enabled: open,
+  });
+  const knownTools = toolsQuery.data?.tools ?? task.activity?.tools ?? [];
+  const tools = toolsForRound(knownTools, round, task.rounds ?? []);
   return (
     <li className="py-1 text-xs">
       <button
@@ -490,8 +501,8 @@ function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[numbe
       </button>
       {open && (
         <div className="space-y-1.5 px-6 pb-2 text-dim" data-task-round-detail={round.round}>
-          {round.agentName && <p className="text-ink">{round.agentName}</p>}
-          {round.resultSummary && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p>}
+          {round.agentName && <p className="truncate text-ink" title={round.agentName}>{round.agentName}</p>}
+          {round.resultSummary && <Clamp max={120}><p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p></Clamp>}
           {round.reviewComment && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.reviewComment}</p>}
           {round.testResult && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.testResult}</p>}
           <p className="tabular-nums">
@@ -505,6 +516,15 @@ function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[numbe
                 </li>
               ))}
             </ul>
+          )}
+          {toolsQuery.isError ? (
+            <button type="button" className="h-8 text-xs text-bad" onClick={() => void toolsQuery.refetch()}>
+              {toolsQuery.error.message} {t("agents.chat.retry")}
+            </button>
+          ) : toolsQuery.isPending && !knownTools.length ? (
+            <div className="h-8 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+          ) : (
+            <TaskToolSlice task={task} tools={tools} steps={[]} active={false} />
           )}
         </div>
       )}
@@ -603,6 +623,9 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
       ? t("agents.task.budget.space")
       : t("agents.task.budget.by", { name: task.tokenBudgetBy.name ?? t("agents.someone") });
   const ranBy = task.ran && allAgents.find((a) => a.id === (task.assigneeAgentId ?? task.lastSubmittedByAgentId));
+  const ranName = (run: { model: string; effort: string }) => (ranBy ? runsWith({ tuning: ranBy.tuning, ...run }) : "");
+  const ranSet = ranBy ? runFor(ranBy, { ...task, dependsOnCount: task.dependsOn.length, mode: "implement" }) : null;
+  const ranDiffers = !!(task.ran && ranBy && ranSet && isAtWork(task) && !task.ran.saves && !ranSet.saves && ranName(ranSet) !== ranName(task.ran));
   const pr = task.prUrl && /^https?:/.test(task.prUrl) ? task.prUrl : null;
 
   return (
@@ -637,7 +660,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             <EffortPicker agent={run} usual={usual?.effort} task={size} disabled={fixed} onChange={update} className={CELL_PICKER} />
           </Property>
         )}
-        {task.ran && ranBy && (
+        {ranDiffers && task.ran && ranBy && (
           <Property label={t("agents.task.ran")}>
             <Ran task={task} ran={task.ran} agent={ranBy} />
           </Property>

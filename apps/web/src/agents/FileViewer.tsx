@@ -482,8 +482,8 @@ export function WorkspaceFilesDrawer({
                               <span className="block h-4 truncate text-xs text-dim">{dirName}</span>
                             </span>
                             <span className="flex shrink-0 items-center gap-1 font-mono text-xs tabular-nums">
-                              {f.additions ? <span className="text-good">+{f.additions}</span> : null}
-                              {f.deletions ? <span className="text-bad">-{f.deletions}</span> : null}
+                              {f.additions != null ? <span className="text-good">+{f.additions}</span> : null}
+                              {f.deletions != null ? <span className="text-bad">-{f.deletions}</span> : null}
                               <span className={`font-semibold ${meta.tone}`}>{meta.code}</span>
                             </span>
                           </button>
