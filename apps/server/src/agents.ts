@@ -7020,7 +7020,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .get();
 
       if (caller.type === "agent" && threadId.startsWith(`${CHAT_THREAD}:`) && effectiveKind !== "status_update") {
-        app.agentChats?.clearUnresponsive(threadId.slice(`${CHAT_THREAD}:`.length));
+        const chatId = threadId.slice(`${CHAT_THREAD}:`.length);
+        app.agentChats?.keepLiveActivityOnReply(chatId, row.id, now);
+        app.agentChats?.clearUnresponsive(chatId);
       }
       logEvent(spaceId, "message_sent", {
         agentId: caller.type === "agent" ? caller.agentId : null,

@@ -20,7 +20,7 @@ import {
   mergeChatMentionRef,
   modelContextLimit,
   quotaOut,
-  lastTools,
+  capChatTrace,
   leastLeft,
   modelName,
   normalizeChatAutoCompactConfig,
@@ -2139,7 +2139,7 @@ export function createAgentChats(app: FastifyInstance) {
           merged.push(clean);
         }
       }
-      const trimmed = lastTools(merged, 60);
+      const trimmed = capChatTrace(merged);
       if (input.last) {
         const finalized = trimmed.map((t) =>
           t.status === "running" || !t.status
@@ -2186,6 +2186,27 @@ export function createAgentChats(app: FastifyInstance) {
       });
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, count: trimmed.length };
+    },
+
+    /**
+     * Copies the live trace onto the reply so the process stays after waiting ends, even if the last flush fails.
+     * @param id Conversation whose live trace should be kept.
+     * @param messageId Reply that should carry the process.
+     * @param now Clock used to close tools that were still running.
+     */
+    keepLiveActivityOnReply(id: string, messageId: string, now = new Date()): void {
+      const live = liveActivity.get(id);
+      if (!live?.tools.length) return;
+      const nowIso = now.toISOString();
+      const finalized = capChatTrace(live.tools).map((tool) =>
+        tool.status === "running" || !tool.status
+          ? { ...tool, status: "success" as const, finishedAt: tool.finishedAt ?? nowIso }
+          : tool,
+      );
+      db.update(agentMessages)
+        .set({ activity: finalized })
+        .where(and(eq(agentMessages.id, messageId), eq(agentMessages.threadId, threadOf(id))))
+        .run();
     },
 
     /** Clears unresponsive alert state when a chat turn receives an agent reply or finishes. */

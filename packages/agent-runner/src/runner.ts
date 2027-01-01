@@ -13,7 +13,7 @@ import {
   CHAT_WAKEUP_PREFIX,
   evaluateChatAutoCompact,
   isQuotaThresholdReached,
-  lastTools,
+  capChatTrace,
   lightModel,
   modelContextLimit,
   PLAN_TOOL_ID,
@@ -1613,7 +1613,7 @@ export class AgentRunner {
           at: nowIso,
           ...(liveProgressAt ? { progressAt: liveProgressAt } : {}),
           substantive: Boolean(liveProgressAt && liveTools.length),
-          tools: lastTools(liveTools, 60),
+          tools: capChatTrace(liveTools),
           last,
           replyToId: message.id,
           ...(messageId ? { messageId } : {}),
@@ -1623,6 +1623,8 @@ export class AgentRunner {
         if (!last && !(err instanceof HttpStatusError && err.status < 500)) {
           liveDirty = true;
           scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
+        } else if (last) {
+          this.log("warn", `Couldn't keep the conversation process: ${short((err as Error).message)}`);
         }
       }
     };
@@ -1709,7 +1711,7 @@ export class AgentRunner {
         if (entry.id) liveById.set(entry.id, liveTools.length);
         liveTools.push(entry);
         if (liveTools.length > 60) {
-          liveTools.splice(0, liveTools.length, ...lastTools(liveTools, 60));
+          liveTools.splice(0, liveTools.length, ...capChatTrace(liveTools));
           liveById.clear();
           liveTools.forEach((item, i) => {
             if (item.id) liveById.set(item.id, i);

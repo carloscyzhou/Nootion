@@ -19,7 +19,7 @@ import {
   unanswered,
   type AgentChatInfo,
   type AgentMessageKind,
-  lastTools,
+  capChatTrace,
   type AgentToolUse,
   type ChatBackupFileKind,
   type ChatBackupMissingFile,
@@ -151,7 +151,7 @@ function sanitizeFilename(raw: string, fallback = "file"): string {
 
 function sanitizeToolUses(tools: readonly AgentToolUse[] | null | undefined, clean: (s: string) => string): AgentToolUse[] | null {
   if (!tools?.length) return null;
-  return lastTools([...tools], 60).map((item) => ({
+  return capChatTrace([...tools]).map((item) => ({
     ...item,
     name: clean(item.name).slice(0, 120),
     what: clean(item.what).slice(0, 300),

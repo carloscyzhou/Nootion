@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
 import { redactSecrets } from "./agent-redact.js";
 import { t } from "./i18n/index.js";
 
@@ -241,7 +241,7 @@ export const agentChatActivityInput = z.object({
   at: z.string().datetime({ offset: true }),
   progressAt: z.string().datetime({ offset: true }).optional(),
   substantive: z.boolean().optional(),
-  tools: z.array(toolUseInputSchema).max(60).default([]),
+  tools: z.array(toolUseInputSchema).max(CHAT_ACTIVITY_MAX).default([]),
   last: z.boolean().default(false),
   messageId: z.string().trim().min(1).max(64).optional(),
   replyToId: z.string().trim().min(1).max(64).optional(),
@@ -786,7 +786,7 @@ export const chatExportMessageSchema = z.object({
   pageId: z.string().trim().max(64).nullable().optional(),
   createdAt: z.string().datetime({ offset: true }),
   interrupt: z.boolean().optional(),
-  activity: z.array(toolUseInputSchema).max(60).nullable().optional(),
+  activity: z.array(toolUseInputSchema).max(CHAT_ACTIVITY_MAX).nullable().optional(),
 });
 export type ChatExportMessage = z.infer<typeof chatExportMessageSchema>;
 

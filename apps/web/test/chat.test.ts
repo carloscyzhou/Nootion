@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { computeChatAutoCompact, evaluateChatAutoCompact, lastTools, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { capChatTrace, computeChatAutoCompact, evaluateChatAutoCompact, lastTools, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
@@ -760,6 +760,9 @@ it("keeps earlier public thoughts when a chat trace grows past the tool cap", ()
   expect(kept.filter((u) => u.name === "Read")).toHaveLength(60);
   expect(kept.some((u) => u.id === "t0")).toBe(false);
   expect(kept.some((u) => u.id === "t60")).toBe(true);
+  const capped = capChatTrace(tools);
+  expect(capped.map((u) => u.id)).toContain("said-1");
+  expect(capped.length).toBeLessThanOrEqual(200);
 });
 
 it("folds the whole process once the reply is out", () => {

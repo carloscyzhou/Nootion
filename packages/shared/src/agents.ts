@@ -1048,6 +1048,28 @@ export function lastTools<T extends { id?: string; name?: string }>(tools: T[], 
   return tools.filter((use) => keep.has(use));
 }
 
+/** Ordinary tool calls kept in a chat trace, besides the plan and public thoughts. */
+export const CHAT_ORDINARY_TOOLS = 60;
+/** Hard cap on a chat trace, including pinned thoughts, so activity posts stay within the schema. */
+export const CHAT_ACTIVITY_MAX = 200;
+
+/**
+ * Chat trace kept for the live view and for the finished reply.
+ * Keeps {@link CHAT_ORDINARY_TOOLS} ordinary calls plus the plan and public thoughts.
+ * If pinned thoughts still push the trace over {@link CHAT_ACTIVITY_MAX}, oldest items go first and the plan stays.
+ * @param tools Full trace in chronological order.
+ * @returns Trace that fits the chat activity schema.
+ */
+export function capChatTrace<T extends { id?: string; name?: string }>(tools: T[]): T[] {
+  const kept = lastTools(tools, CHAT_ORDINARY_TOOLS);
+  if (kept.length <= CHAT_ACTIVITY_MAX) return kept;
+  const plan = kept.filter((use) => use.id === PLAN_TOOL_ID);
+  const rest = kept.filter((use) => use.id !== PLAN_TOOL_ID);
+  const room = Math.max(0, CHAT_ACTIVITY_MAX - plan.length);
+  const keep = new Set<T>([...plan, ...rest.slice(-room)]);
+  return kept.filter((use) => keep.has(use));
+}
+
 /**
  * A tool a command line used, updated in-place by `id` from "running" -> "success" | "error" | "timeout" | "interrupted".
  * Sensitive values in `input`, `output`, and `what` are sanitized before reporting.

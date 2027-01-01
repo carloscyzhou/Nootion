@@ -346,6 +346,46 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(replyMsg?.activity?.[1]).toMatchObject({ id: "tool-1", name: "run_command", status: "success", output: "clean" });
   });
 
+  it("keeps a long chat process on the reply after public thoughts push the trace past 60", async () => {
+    const lead = await makeAgent("lead-long-activity-chat");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Long process chat" })).json().chat as { id: string };
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "把过程留下来" })).json().message as { id: string };
+    const t0 = new Date().toISOString();
+    const tools = [
+      { id: "plan", at: t0, name: "Plan", what: "", status: "running" as const },
+      { id: "said-1", at: t0, name: "Thinking", what: "先看仓库", output: "先看仓库", status: "success" as const },
+      ...Array.from({ length: 61 }, (_, i) => ({ id: `t${i}`, at: t0, name: "Read", what: `f${i}`, status: "success" as const })),
+      { id: "said-2", at: t0, name: "Thinking", what: "再核对", output: "再核对", status: "success" as const },
+    ];
+    const liveRes = await lead.api("POST", url(`/chats/${chat.id}/activity`), { at: t0, tools, last: false });
+    expect(liveRes.status).toBe(200);
+
+    const replyRes = await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "过程还在。" });
+    expect(replyRes.status).toBe(200);
+    const replyId = (replyRes.message as { id: string }).id;
+    const afterReply = (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      liveActivity: unknown;
+      messages: { id: string; activity?: { id?: string; name: string }[] }[];
+    };
+    expect(afterReply.liveActivity).toBeNull();
+    const kept = afterReply.messages.find((m) => m.id === replyId)?.activity ?? [];
+    expect(kept.map((item) => item.id)).toContain("said-1");
+    expect(kept.map((item) => item.id)).toContain("said-2");
+    expect(kept.filter((item) => item.name === "Read")).toHaveLength(60);
+
+    const lastRes = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
+      at: new Date().toISOString(),
+      tools,
+      last: true,
+      messageId: replyId,
+    });
+    expect(lastRes.status).toBe(200);
+    const flushed = ((await admin.get(url(`/chats/${chat.id}`))).json() as {
+      messages: { id: string; activity?: { id?: string }[] }[];
+    }).messages.find((m) => m.id === replyId);
+    expect(flushed?.activity?.some((item) => item.id === "said-1")).toBe(true);
+  });
+
   it("auto-wakes the originating chat agent when a dispatched task blocks and escalates to human after the loop cap", async () => {
     const lead = await makeAgent("lead-wake-block");
     const worker = await makeAgent("worker-wake-block", "antigravity");
