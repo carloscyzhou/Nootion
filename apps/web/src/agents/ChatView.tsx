@@ -1327,6 +1327,30 @@ function Conversation({
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
+  const queuedBehind = Boolean(answered && answeringAgent && !answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0);
+  const activeOtherChat = queuedBehind && (spaceChats.data ?? chats).find(
+    (candidate) => candidate.id !== chat?.id && answeringAgent?.runningTaskIds.includes(`chat:${candidate.id}`),
+  );
+  const [observedWakeup, setObservedWakeup] = useState<{ waitingId: string; chat: AgentChatInfo; receiptId: string }>();
+  const observed = observedWakeup && observedWakeup.waitingId === answered?.id ? observedWakeup : undefined;
+  const otherChat = activeOtherChat || observed?.chat;
+  const otherTurn = useQuery({
+    queryKey: ["agents", spaceId, "queued-behind-chat", otherChat?.id],
+    queryFn: () => api<Read>(spacePath(spaceId, `/chats/${otherChat!.id}?limit=30`)),
+    enabled: Boolean(otherChat),
+    refetchInterval: (query) => observed && query.state.data?.messages.some((message) => message.replyToId === observed.receiptId) ? false : 1000,
+  });
+  const otherReplyTo = otherTurn.data?.liveActivity?.replyToId
+    ?? (activeOtherChat && otherTurn.data ? turnOf(otherTurn.data.messages).now?.id : undefined);
+  useEffect(() => {
+    if (!activeOtherChat || !answered?.id || !otherReplyTo?.startsWith(CHAT_WAKEUP_PREFIX)) return;
+    setObservedWakeup({ waitingId: answered.id, chat: activeOtherChat, receiptId: otherReplyTo });
+  }, [activeOtherChat, answered?.id, otherReplyTo]);
+  const otherReceiptId = otherReplyTo?.startsWith(CHAT_WAKEUP_PREFIX) ? otherReplyTo : observed?.chat.id === otherChat?.id ? observed?.receiptId : undefined;
+  const otherReceipt = otherTurn.data?.messages.find((message) => message.id === otherReceiptId);
+  const otherReply = otherReceipt && otherTurn.data?.messages.find(
+    (message) => message.fromType === "agent" && message.replyToId === otherReceipt.id,
+  );
   const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
@@ -2013,6 +2037,23 @@ function Conversation({
                       {m === lastTalk && !waiting && chat && (chatFiles.data?.files.length ?? 0) > 0 && m.fromType === "agent" && (
                         <ChangedFilesSummary files={chatFiles.data!.files} onOpenFile={openFilePreview} onReview={openFiles} />
                       )}
+                      {m.id === liveAnchorId && otherChat && otherReceipt && (
+                        <ReceiptCard
+                          key={otherReceipt.id}
+                          message={otherReceipt}
+                          tasks={otherTurn.data?.tasks[otherReceipt.id] ?? NO_TASKS}
+                          reply={otherReply}
+                          onOpenChat={() => setParams((params) => {
+                            const next = new URLSearchParams(params);
+                            next.set("chat", otherChat.id);
+                            next.delete("task");
+                            if (otherChat.projectId) next.set("project", otherChat.projectId);
+                            else next.delete("project");
+                            return next;
+                          })}
+                          chatTitle={otherChat.title}
+                        />
+                      )}
                       {m.id === liveAnchorId && answeringAgent && answered && (
                         <li className="space-y-1.5" role="status" data-chat-waiting={answered.id}>
                           <div className="flex h-6 items-center gap-2 text-xs text-dim">
@@ -2050,7 +2091,7 @@ function Conversation({
                                 active
                                 since={answered.createdAt}
                                 claimed={answeringAgent.runningTaskIds.includes(answered.threadId)}
-                                queuedBehind={!answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0}
+                                queuedBehind={queuedBehind}
                                 updated={!liveReplyToId || liveReplyToId === answered.id ? read.data?.liveActivity?.at : undefined}
                                 heartbeat={!liveReplyToId || liveReplyToId === answered.id ? read.data?.liveActivity?.heartbeatAt : undefined}
                               />
@@ -2698,7 +2739,13 @@ export function PendingQueueBar({
 }
 
 /** Compact single-row collapsible card for task completion/status receipts written back to chat. */
-function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: AgentTaskInfo[] }) {
+function ReceiptCard({ message: m, tasks, onOpenChat, chatTitle, reply }: {
+  message: AgentMessageInfo;
+  tasks: AgentTaskInfo[];
+  onOpenChat?: () => void;
+  chatTitle?: string;
+  reply?: AgentMessageInfo;
+}) {
   const [open, setOpen] = useState(false);
   const parsed = parseReceipt(m.body);
   const toneColor = { good: "text-good", warn: "text-warn", bad: "text-bad", dim: "text-dim" }[parsed.tone];
@@ -2743,6 +2790,12 @@ function ReceiptCard({ message: m, tasks }: { message: AgentMessageInfo; tasks: 
         )}
       </div>
       <Made tasks={tasks} />
+      {reply && <RichText text={reply.body} files={reply.files} className="text-sm" />}
+      {onOpenChat && (
+        <Button variant="ghost" onClick={onOpenChat} className="h-8 max-w-full text-xs">
+          <span className="truncate" title={chatTitle}>{chatTitle}</span>
+        </Button>
+      )}
     </li>
   );
 }
