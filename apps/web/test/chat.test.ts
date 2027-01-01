@@ -28,6 +28,7 @@ import {
   mergeOptimisticMessages,
   messageStates,
   parseReceipt,
+  queuedMessageStillWaiting,
   resolveChatAgent,
   Said,
   turnOf,
@@ -135,6 +136,11 @@ describe("a conversation", () => {
     expect(merged.messages.map((m) => m.id)).toEqual(["m1", "opt-3", "opt-4"]);
     expect(merged.optimisticById.get("opt-3")?.status).toBe("sending");
     expect(merged.optimisticById.get("opt-4")?.status).toBe("failed");
+
+    const first = message("q1", 1);
+    const second = message("q2", 2);
+    expect(queuedMessageStillWaiting([first, second], "q2")).toBe(true);
+    expect(queuedMessageStillWaiting([first, second, answer("r1", 3, "q1")], "q2")).toBe(false);
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {

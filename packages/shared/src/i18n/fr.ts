@@ -4192,6 +4192,7 @@ export const fr: Messages = {
   "agents.chat.queue.promote": "Envoyer immédiatement",
   "agents.chat.queue.remove": "Retirer de la file",
   "agents.chat.queue.edit": "Reprendre pour modifier",
+  "agents.chat.queue.alreadyProcessing": "Ce message est déjà en cours de traitement et ne peut pas être retiré",
   "agents.files.uploading": "Envoi des fichiers {done}/{total}, message possible ensuite",
   "agents.files.uploadFailed": "Échec pour {count} : réessayez ou retirez avant d’envoyer",
   "agents.files.uploaded": "Fichiers envoyés : {count}",

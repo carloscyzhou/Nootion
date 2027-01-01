@@ -477,7 +477,7 @@ export function LazyThumb({
   thumbSrc: string;
   alt: string;
   className?: string;
-  /** `natural` sizes the frame to the picture; `cover` fills a fixed cell. */
+  /** `natural` keeps the reserved frame; `cover` fills a fixed cell. */
   fit?: "cover" | "natural";
 }) {
   const hostRef = useRef<HTMLSpanElement>(null);
@@ -511,8 +511,9 @@ export function LazyThumb({
   return (
     <span
       ref={hostRef}
-      className={fit === "natural" ? "relative inline-flex max-h-72 max-w-full items-center justify-center" : "relative flex size-full items-center justify-center bg-fill"}
+      className="relative flex size-full items-center justify-center bg-fill"
       data-lazy-thumb
+      data-thumb-fit={fit}
       data-thumb-state={failed ? "error" : visible ? "loaded" : "pending"}
     >
       {failed ? (
@@ -550,9 +551,10 @@ export function FileList({ files, align = "start", className = "" }: { files: Ag
           title={pictures[0]!.name}
           aria-label={t("agents.files.open", { name: pictures[0]!.name })}
           onClick={() => open(0)}
-          className="inline-flex max-h-48 max-w-64 overflow-hidden rounded-xl border border-line outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent sm:max-w-72"
+          className="inline-flex h-48 w-64 max-w-full overflow-hidden rounded-xl border border-line outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-accent"
+          data-picture-slot="single"
         >
-          <LazyThumb thumbSrc={thumbOf(pictures[0]!)} alt={pictures[0]!.name} fit="natural" className="block max-h-48 max-w-full object-contain" />
+          <LazyThumb thumbSrc={thumbOf(pictures[0]!)} alt={pictures[0]!.name} fit="natural" className="block size-full object-contain" />
         </button>
       )}
       {pictures.length > 1 && (

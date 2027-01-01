@@ -396,6 +396,28 @@ it("supports pausing an active chat turn and managing queued messages (reorder, 
   expect(tasks).toHaveLength(0);
 });
 
+it("rejects a stale queue retract after the runner has taken the message", async () => {
+  const releases: (() => void)[] = [];
+  const { chat, say } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("收回竞态");
+    await new Promise<void>((done) => releases.push(done));
+    return result("done");
+  });
+  await say("first");
+  await soon(async () => expect(releases).toHaveLength(1));
+  const queued = await say("second");
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: queued.id })).statusCode).toBe(200);
+  const again = await say("second again");
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: again.id })).statusCode).toBe(200);
+  const waiting = await say("now processing");
+  releases[0]!();
+  await soon(async () => expect(releases).toHaveLength(2));
+  const conflict = await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: waiting.id });
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.json()).toMatchObject({ error: "already_processing" });
+  releases[1]!();
+});
+
 it("answers all that waited in one turn, and neither what was taken back nor what is being answered can be taken back again", async () => {
   const prompts: string[] = [];
   const releases: (() => void)[] = [];
@@ -428,8 +450,9 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
   expect(prompts[1]).toContain("last waiting");
   expect(prompts[1]).toContain("spec.txt");
   expect(prompts[1]).not.toContain("changed my mind");
-  expect((await queue(a.id)).statusCode).toBe(404);
-  expect((await queue(c.id)).statusCode).toBe(404);
+  expect((await queue(a.id)).statusCode).toBe(409);
+  expect((await queue(c.id)).statusCode).toBe(409);
+  expect((await queue(a.id)).json()).toMatchObject({ error: "already_processing" });
   // Said while they are answered: a turn of its own, that can still be taken back.
   const d = await say("one more");
   releases[1]!();

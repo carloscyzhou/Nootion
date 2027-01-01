@@ -39,6 +39,29 @@ describe("the files of agents' messages and tasks", () => {
     expect(html).toContain('<img src="/api/attachments/a.png/thumbnail" alt="a.png"');
     expect(html).toContain('<a href="/api/attachments/build.log?download=1" download="build.log"');
     expect(html).not.toContain('<img src="/api/attachments/build.log"');
+    expect(html).toContain('data-picture-slot="single"');
+    expect(html).toContain("h-48");
+    expect(html).toContain("w-64");
+    expect(html).toContain("max-w-full");
+  });
+
+  it("keeps a reserved picture slot for legacy attachments, blob previews, and missing thumbnails", () => {
+    const legacy = shown([{ id: "old", name: "old.png", mimeType: "image/png", size: 12, url: "/api/attachments/old" }]);
+    expect(legacy).toContain('data-picture-slot="single"');
+    expect(legacy).toContain("h-48");
+    expect(legacy).toContain("w-64");
+    const preview = shown([{ id: "blob", name: "shot.png", mimeType: "image/png", size: 12, url: "blob:shot" }]);
+    expect(preview).toContain('data-picture-slot="single"');
+    expect(preview).toContain("blob:shot");
+    const many = shown(
+      [
+        { id: "1", name: "1.png", mimeType: "image/png", size: 12, url: "/api/attachments/1" },
+        { id: "2", name: "2.png", mimeType: "image/png", size: 12, url: "blob:2" },
+      ],
+      "end",
+    );
+    expect(many).toContain('data-picture-grid="2"');
+    expect(many).toContain("size-24");
   });
 
   it("lay out multiple pictures in a uniform fixed-size rounded thumbnail grid and align right for user messages", () => {

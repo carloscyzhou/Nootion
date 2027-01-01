@@ -4189,6 +4189,7 @@ export const es: Catalogue = {
   "agents.chat.queue.promote": "Enviar ahora",
   "agents.chat.queue.remove": "Retirar de la cola",
   "agents.chat.queue.edit": "Recuperar para editar",
+  "agents.chat.queue.alreadyProcessing": "El mensaje ya se está procesando y no se puede retirar",
   "agents.files.uploading": "Subiendo {done}/{total}, podrás enviar al terminar",
   "agents.files.uploadFailed": "{count} sin subir: reintenta o quita antes de enviar",
   "agents.files.uploaded": "Subidos: {count}",

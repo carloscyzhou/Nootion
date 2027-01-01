@@ -4164,6 +4164,7 @@ export const en = {
   "agents.chat.queue.promote": "Send immediately",
   "agents.chat.queue.remove": "Withdraw from queue",
   "agents.chat.queue.edit": "Take back to edit",
+  "agents.chat.queue.alreadyProcessing": "This message has started processing and cannot be recalled",
   "agents.files.uploading": "Uploading {done}/{total}, you can send once done",
   "agents.files.uploadFailed": "{count} failed to upload: retry or remove before sending",
   "agents.files.uploaded": "Uploaded: {count}",
