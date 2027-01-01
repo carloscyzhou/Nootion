@@ -11,6 +11,7 @@ import {
   ChatApprovals,
   ChatBackupPanel,
   ChatBackupPopover,
+  ChatContextPopoverBody,
   ChatContextRing,
   ChatOwnerAvatar,
   ChatQuotaNotice,
@@ -972,16 +973,27 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(markHtml).toContain('title="claude-macmini"');
   });
 
-  it("shows a single native threshold and rejects stale or unsupported context controls", () => {
-    const bar = (native: boolean, contextTokens: number, contextLimit: number | null) =>
-      renderToStaticMarkup(createElement(ChatContextRing, { native, contextTokens, contextLimit, canCompact: true,
+  it("keeps threshold and compact controls inside the context ring popover", () => {
+    const render = (component: typeof ChatContextRing, native: boolean, contextTokens: number, contextLimit: number | null) =>
+      renderToStaticMarkup(createElement(component, { native, contextTokens, contextLimit, canCompact: true,
         canEditConfig: true, onChangeConfig: () => {}, onCompact: () => {} }));
-    expect(bar(true, 46000, 100000)).toContain("46%");
-    expect(bar(true, 46000, 100000)).toContain('value="75"');
-    expect(bar(true, 101000, 100000)).not.toContain("100%");
-    expect(bar(true, 100, null)).not.toContain('type="range"');
-    expect(bar(false, 100, 100000)).not.toContain('type="range"');
-    expect(bar(false, 100, 100000)).toContain("disabled");
+    const ring = render(ChatContextRing, true, 46000, 100000);
+    expect(ring).toContain("46%");
+    expect(ring).toContain('stroke-dashoffset="54"');
+    expect(ring).toContain('aria-expanded="false"');
+    expect(ring).not.toContain('type="range"');
+    expect(ring).not.toContain("data-context-compact-button");
+    expect(render(ChatContextRing, true, 101000, 100000)).not.toContain("100%");
+    const panel = render(ChatContextPopoverBody, true, 46000, 100000);
+    expect(panel).toContain('value="75"');
+    expect(panel).toContain("data-context-compact-button");
+    expect(render(ChatContextPopoverBody, true, 100, null)).not.toContain('type="range"');
+    const unsupported = render(ChatContextPopoverBody, false, 100, 100000);
+    expect(unsupported).not.toContain('type="range"');
+    expect(unsupported).toContain("disabled");
+  });
+
+  it("recalculates auto-compact when switching modes", () => {
     // Optimistic applyChatTune recalculates autoCompact immediately when switching modes
     const tunedChat: AgentChatInfo = {
       id: "c-ac",

@@ -92,7 +92,7 @@ import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButto
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
-import { fmtTokens, UsagePill } from "./Usage";
+import { UsagePill } from "./Usage";
 import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, CopyExternalChatButton, type ChatExportFeedback } from "./ChatTransfer";
 
 const HEAD = "flex h-9 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
@@ -541,18 +541,7 @@ export interface ChatAutoCompactConfigPatch {
   autoCompactUnit: ChatAutoCompactUnit;
 }
 
-export function ChatContextRing({
-  contextTokens,
-  contextLimit,
-  native,
-  autoCompactMode,
-  autoCompactThreshold,
-  canEditConfig,
-  onChangeConfig,
-  canCompact,
-  compacting,
-  onCompact,
-}: {
+interface ChatContextProps {
   contextTokens?: number | null;
   contextLimit?: number | null;
   native: boolean;
@@ -563,18 +552,55 @@ export function ChatContextRing({
   canCompact: boolean;
   compacting?: boolean;
   onCompact: () => void;
-}) {
-  const [draft, setDraft] = useState<number | null>(null);
+}
+
+function contextUsage({ contextLimit, contextTokens }: ChatContextProps) {
   const limit = contextLimit && contextLimit > 0 ? contextLimit : 0;
   const used = contextTokens != null && contextTokens >= 0 && (!limit || contextTokens <= limit) ? contextTokens : null;
   const pct = limit && used != null ? Math.round(100 * used / limit) : null;
+  const usage = t("agents.chat.context.tokens", { current: used == null ? "–" : used.toLocaleString(), max: limit ? limit.toLocaleString() : "–" });
+  return { limit, pct, usage };
+}
+
+export function ChatContextRing(props: ChatContextProps) {
+  const button = useRef<HTMLButtonElement>(null);
+  const [open, setOpen] = useState(false);
+  const { pct, usage } = contextUsage(props);
+  const label = pct == null ? "–" : pct + "%";
+  const tone = pct == null ? "text-dim" : pct >= 95 ? "text-bad" : pct >= 80 ? "text-warn" : "text-accent";
+  return (
+    <>
+      <button ref={button} type="button" aria-haspopup="dialog" aria-expanded={open}
+        aria-label={t("agents.chat.context.title") + " " + label} title={usage}
+        onClick={() => setOpen((v) => !v)}
+        className="flex h-7 w-20 shrink-0 items-center justify-center gap-1.5 rounded-full border border-line bg-card text-xs font-medium whitespace-nowrap text-ink tabular-nums hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent">
+        <svg className={`size-3.5 shrink-0 -rotate-90 ${tone}`} viewBox="0 0 18 18" aria-hidden>
+          <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4" className="opacity-20" />
+          {!!pct && <circle cx="9" cy="9" r="7" fill="none" stroke="currentColor" strokeWidth="2.4"
+            strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - pct}
+            className="transition-all motion-reduce:transition-none" />}
+        </svg>
+        <span>{label}</span>
+      </button>
+      {open && (
+        <Popover anchor={button.current} onClose={() => setOpen(false)} width={336}>
+          <ChatContextPopoverBody {...props} onCompact={() => { setOpen(false); props.onCompact(); }} />
+        </Popover>
+      )}
+    </>
+  );
+}
+
+export function ChatContextPopoverBody(props: ChatContextProps) {
+  const { native, autoCompactMode, autoCompactThreshold, canEditConfig, onChangeConfig, canCompact, compacting, onCompact } = props;
+  const { limit, usage } = contextUsage(props);
+  const [draft, setDraft] = useState<number | null>(null);
   const saved = autoCompactMode === "off" ? 0 : limit && autoCompactThreshold
     ? Math.min(100, Math.round(100 * autoCompactThreshold / limit)) : CHAT_AUTO_COMPACT_TOKEN_RATIO * 100;
   const value = draft ?? saved;
   const threshold = draft == null && autoCompactThreshold ? autoCompactThreshold : Math.min(CHAT_AUTO_COMPACT_MAX_THRESHOLD, Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(limit * value / 100)));
   const effectivePct = value && limit ? Math.round(100 * threshold / limit) : 0;
   const adjustable = native && limit >= CHAT_AUTO_COMPACT_MIN_THRESHOLD && canEditConfig && !!onChangeConfig;
-  const usage = t("agents.chat.context.tokens", { current: used == null ? "–" : used.toLocaleString(), max: limit ? limit.toLocaleString() : "–" });
   const setting = !native ? t("agents.chat.context.cliOnly") : !limit ? t("agents.chat.context.unknownLimit") :
     t("agents.chat.context.autoCompact") + " " + (value ? effectivePct + "% (" + threshold.toLocaleString() + " Token)" : t("agents.chat.context.off"));
   function save() {
@@ -584,26 +610,27 @@ export function ChatContextRing({
     onChangeConfig?.({ autoCompactMode: !draft ? "off" : draft === 75 ? "auto" : "custom",
       autoCompactThreshold: !draft || draft === 75 ? null : threshold, autoCompactUnit: "tokens" });
   }
+  const title = t("agents.chat.context.title");
+  const compactLabel = t("agents.chat.context.compactNow");
   return (
-    <div className="flex h-8 shrink-0 items-center gap-1 text-xs whitespace-nowrap text-dim tabular-nums" title={usage + "\n" + setting}>
-      <div className="relative flex h-8 w-20 items-center sm:w-28">
-        <div className="h-1.5 w-full overflow-hidden rounded-full bg-fill-hover">
-          <div className={`h-full rounded-full transition-all motion-reduce:transition-none ${(pct ?? 0) >= 95 ? "bg-bad" : (pct ?? 0) >= 80 ? "bg-warn" : "bg-accent"}`} style={{ width: (pct ?? 0) + "%" }} />
-        </div>
-        {native && limit > 0 && <input type="range" min={0} max={100} step={1} value={value} disabled={!adjustable}
-          aria-label={t("agents.chat.context.autoCompact")} aria-valuetext={setting}
-          className="absolute inset-0 h-8 w-full cursor-pointer appearance-none rounded-lg bg-transparent focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default [&::-moz-range-thumb]:bg-ink [&::-webkit-slider-thumb]:size-3 [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:rounded-full [&::-webkit-slider-thumb]:bg-ink"
-          onChange={(e) => setDraft(Number(e.target.value))} onPointerUp={save} onPointerCancel={() => setDraft(null)} onKeyUp={save} onBlur={save} />}
+    <div role="dialog" aria-label={title} className="min-w-0 p-3 text-xs whitespace-nowrap text-dim tabular-nums">
+      <div className="flex h-8 min-w-0 items-center justify-between gap-2">
+        <span className="min-w-0 truncate font-medium text-ink" title={title}>{title}</span>
+        <button type="button" data-context-compact-button="" disabled={!native || !canCompact || compacting}
+          className="flex h-8 shrink-0 items-center gap-1 rounded-lg bg-fill px-2 text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+          title={native ? compactLabel : setting} onClick={onCompact}>
+          {compacting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Minimize2 size={16} />}
+          {compactLabel}
+        </button>
       </div>
-      <span className="relative flex h-8 w-10 flex-col items-end justify-center" aria-label={usage}>
-        <span>{draft != null ? effectivePct + "%" : pct == null ? "–" : pct + "%"}</span>
-        {draft != null && <span>{value ? fmtTokens(threshold) : "–"}</span>}
-      </span>
-      <button type="button" data-context-compact-button="" disabled={!native || !canCompact || compacting}
-        className="flex size-7 shrink-0 items-center justify-center rounded-lg hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-        aria-label={native ? t("agents.chat.context.compactNow") : setting} title={native ? t("agents.chat.context.compactNow") : setting} onClick={onCompact}>
-        {compacting ? <Loader2 size={16} className="animate-spin motion-reduce:animate-none" /> : <Minimize2 size={16} />}
-      </button>
+      <div className="h-6 truncate leading-6" title={usage}>{usage}</div>
+      <div className="mt-2 h-6 truncate leading-6" title={setting}>{setting}</div>
+      {native && limit > 0 && (
+        <input type="range" min={0} max={100} step={1} value={value} disabled={!adjustable}
+          aria-label={t("agents.chat.context.autoCompact")} aria-valuetext={setting}
+          className="block h-8 w-full cursor-pointer accent-accent focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-default"
+          onChange={(e) => setDraft(Number(e.target.value))} onPointerUp={save} onPointerCancel={() => setDraft(null)} onKeyUp={save} onBlur={save} />
+      )}
     </div>
   );
 }
