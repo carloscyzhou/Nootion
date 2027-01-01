@@ -282,3 +282,95 @@ describe("a queued retract that lost the race", () => {
     expect(qc.getQueryData<{ liveActivity?: { replyToId?: string; tools?: unknown[] } }>(["agents", "s1", "chat", "c1"])?.liveActivity?.tools).toHaveLength(1);
   });
 });
+
+describe("a queued promote that failed after a live update", () => {
+  it("rolls back only the interrupt flags and keeps fields the server already wrote", async () => {
+    holdQueue = true;
+    const liveUpdated = {
+      chat,
+      messages: [first, { ...second, interrupt: true, interruptAfterSeq: 1, body: "second updated live" }, later],
+      tasks: {},
+      liveActivity: { at, tools: [{ id: "t1", at, name: "Read", what: "ChatView.tsx", status: "running" as const }], replyToId: "q1" },
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (url.includes("/chats/c1/queue") && method === "POST") {
+          if (holdQueue) {
+            await new Promise<void>((resolve) => {
+              releaseQueue = resolve;
+            });
+          }
+          return json({ error: "unavailable", message: "Could not promote this message." }, 503);
+        }
+        if (url.includes("/chats/c1?") || url.endsWith("/chats/c1")) {
+          reads += 1;
+          if (reads === 1) return json(queuedRead);
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+          return json(queuedRead);
+        }
+        if (url.includes("/chats/archived")) return json({ chats: [] });
+        if (url.includes("/chats") && method === "GET") return json({ chats: [chat] });
+        if (url.includes("/files?summary=1")) return json({ files: [] });
+        if (url.includes("/tree")) return json({ available: false, files: [] });
+        if (url.includes("/pages")) return json({ pages: [] });
+        return json({});
+      }),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/agents?chat=c1"] },
+          createElement(
+            QueryClientProvider,
+            { client: qc },
+            createElement(AgentSpaceProvider, {
+              value: space,
+              children: createElement(ChatView, { spaces: [space], project }),
+            }),
+          ),
+        ),
+      );
+    });
+    await flush();
+    const promote = host.querySelector("[data-queue-promote='q2']") as HTMLButtonElement | null;
+    expect(promote).toBeTruthy();
+    await act(async () => {
+      promote!.click();
+    });
+    await flush();
+    expect(releaseQueue).toBeTruthy();
+    await act(async () => {
+      qc.setQueryData(["agents", "s1", "chat", "c1"], liveUpdated);
+    });
+    await flush();
+    expect(host.textContent).toContain("second updated live");
+    await act(async () => {
+      releaseQueue!();
+    });
+    await flush();
+    const cached = qc.getQueryData<{
+      messages: { id: string; body?: string; interrupt?: boolean; interruptAfterSeq?: number | null }[];
+      liveActivity?: { replyToId?: string; tools?: unknown[] };
+    }>(["agents", "s1", "chat", "c1"]);
+    expect(cached?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(cached?.messages.find((m) => m.id === "q2")).toMatchObject({
+      body: "second updated live",
+      interrupt: undefined,
+    });
+    expect(cached?.messages.find((m) => m.id === "q2")?.interrupt).toBeFalsy();
+    expect(cached?.liveActivity?.tools).toHaveLength(1);
+    expect(host.textContent).toContain("second updated live");
+    expect(host.textContent).toContain("kept later message");
+    expect(host.querySelector("[data-queue-promote='q2']")).toBeTruthy();
+  });
+});

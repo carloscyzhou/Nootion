@@ -496,6 +496,7 @@ export type QueueUndo =
 /**
  * Undo one optimistic queue edit on the cache as it is now.
  * Newer messages, live activity, and processed state that arrived during the request stay.
+ * A failed promote only restores the interrupt flags that edit wrote.
  *
  * @param now Cached conversation after any updates that arrived while the request was in flight.
  * @param edit The optimistic edit this request applied.
@@ -524,7 +525,11 @@ export function undoQueueEdit<
     const stillOptimistic = Boolean(current?.interrupt) && current?.interruptAfterSeq === edit.interruptAfterSeq && !edit.message.interrupt;
     return {
       ...now,
-      messages: stillOptimistic ? now.messages.map((item) => (item.id === edit.message.id ? edit.message : item)) : now.messages,
+      messages: stillOptimistic
+        ? now.messages.map((item) =>
+            item.id === edit.message.id ? { ...item, interrupt: edit.message.interrupt, interruptAfterSeq: edit.message.interruptAfterSeq } : item,
+          )
+        : now.messages,
       liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
     };
   }

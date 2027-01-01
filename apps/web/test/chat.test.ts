@@ -174,6 +174,23 @@ describe("a conversation", () => {
     expect(undone?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
     expect(undone?.liveActivity?.replyToId).toBe("q1");
     expect(undone?.liveActivity?.tools).toHaveLength(1);
+
+    const promoted = message("q2", 2, { interrupt: true, interruptAfterSeq: 1, body: "server updated second", answeredAt: null });
+    const rolled = undoQueueEdit(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first, promoted, later],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [{ id: "t2", at: "2026-12-30T00:00:00.000Z", name: "Read", what: "queue.ts", status: "running" }], replyToId: "q1" },
+      },
+      { action: "promote", message: second, interruptAfterSeq: 1, liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" } },
+    );
+    expect(rolled?.messages.find((m) => m.id === "q2")).toMatchObject({
+      body: "server updated second",
+      interrupt: second.interrupt,
+      interruptAfterSeq: second.interruptAfterSeq,
+    });
+    expect(rolled?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(rolled?.liveActivity?.tools).toHaveLength(1);
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {
