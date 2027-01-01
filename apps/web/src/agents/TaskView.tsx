@@ -13,6 +13,7 @@ import {
   FileDiff,
   FileText,
   HelpCircle,
+  Loader2,
   Pause,
   Play,
   UserPlus,
@@ -100,6 +101,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const detailsBody = (
     <div className="@container space-y-5">
       <div className="space-y-3 empty:hidden">
+        <HandingOver task={task} asked={patch.isPending ? patch.variables?.body : undefined} />
         <Invitations task={task} />
         {task.status === "paused" && task.paused && (
           <Notice tone="amber" icon={Pause} data={{ "data-paused": "" }}>
@@ -772,6 +774,23 @@ const Property = ({ label, aside, children }: { label: string; aside?: string; c
   </div>
 );
 
+/** Shown from the click until the next agent has taken over. */
+function HandingOver({ task, asked }: { task: AgentTaskInfo; asked: unknown }) {
+  const { allAgents } = useAgentSpace();
+  const to = (asked as { assigneeAgentIds?: string[] } | undefined)?.assigneeAgentIds;
+  const chosen = to?.find((id) => id !== task.assigneeAgentId);
+  const sending = chosen && task.assigneeAgentId ? allAgents.find((a) => a.id === chosen)?.name : undefined;
+  const waiting = task.status === "handoff_pending" ? task.pendingHandoffToName : null;
+  if (!sending && !waiting) return null;
+  const text = sending ? t("agents.chat.switching", { name: sending }) : t("agents.handoff.waiting", { name: waiting! });
+  return (
+    <div role="status" className={`${cardClass} flex h-12 min-w-0 items-center gap-2.5 px-4 text-sm font-medium text-ink`} data-handing-over={sending ? "sending" : "waiting"}>
+      <Loader2 size={16} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+      <span className="min-w-0 truncate" title={text}>{text}</span>
+    </div>
+  );
+}
+
 /** From whom to whom it went, and what went with it: whoever goes on reads this, not all that was before. */
 function Handoff({ task }: { task: AgentTaskInfo }) {
   const h = task.handoff!;
@@ -886,12 +905,14 @@ function SwitchAgent({ task }: { task: AgentTaskInfo }) {
     .filter((a) => a.id !== task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId && !a.paused && a.status !== "offline" && leftOrHalf(a) > LOW)
     .sort((a, b) => leftOrHalf(b) - leftOrHalf(a));
   if (!others.length) return null;
+  const goingTo = others.find((a) => a.id === (act.variables?.body as { assigneeAgentIds?: string[] } | undefined)?.assigneeAgentIds?.[0])?.name;
   return (
     <div className="mt-3 flex justify-center" data-switch-agent>
       <button type="button" ref={trigger} aria-haspopup="dialog" aria-expanded={open} disabled={act.isPending}
         className="h-9 max-w-full truncate rounded-lg bg-fill px-3 text-sm font-medium text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
         onClick={() => setOpen(!open)}>
-        {t("agents.handoff.switchTo")}
+        {act.isPending && <Loader2 size={14} className="mr-1.5 inline animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
+        {act.isPending && goingTo ? t("agents.chat.switching", { name: goingTo }) : t("agents.handoff.switchTo")}
       </button>
       {open && (
         <Popover anchor={trigger.current} width={CASCADE_POPOVER_WIDTH} onClose={close}>

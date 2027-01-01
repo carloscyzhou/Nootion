@@ -12,6 +12,7 @@ import {
   type AgentChatContext,
   type AgentChatInfo,
 } from "@nootion/shared";
+import path from "node:path";
 import { listed, type LocalFile } from "./files.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 
@@ -181,7 +182,7 @@ export function buildChatPrompt(
           "When creating tasks, updating/steering/reopening existing tasks, or writing shared memory, end your answer with one block, and nothing after it:",
         ].join("\n")
       : "What can be done by reading and answering, do now, in your answer: no task for it. Check `## Open tasks` and `## Recent completed tasks` first: prefer `taskUpdates` (with `reopen: true` for completed tasks) to steer, modify, or add follow-ups to an existing task instead of creating a brand-new task. When files or pages must change as a new workstream, make a task for it, and when something should be remembered for the whole project, write it down. End your answer with one block, and nothing after it:",
-    '```json\n{"tasks":[{"title":"…","description":"…","acceptance":"- [ ] …","agents":["name","second choice"],"model":"","effort":"","after":[1],"priority":"medium","review":true,"why":"…"}],"taskUpdates":[{"taskId":"<existing-task-id>","appendDescription":"…","appendAcceptance":"- [ ] …","message":"…","reopen":false,"agent":"","review":true}],"memory":[{"kind":"decision","title":"…","body":"…"}]}\n```',
+    '```json\n{"tasks":[{"title":"…","description":"…","acceptance":"- [ ] …","agents":["name","second choice"],"model":"","effort":"","after":[1],"priority":"medium","review":true,"files":["image.png"],"why":"…"}],"taskUpdates":[{"taskId":"<existing-task-id>","appendDescription":"…","appendAcceptance":"- [ ] …","message":"…","reopen":false,"agent":"","review":true,"files":["image.png"]}],"memory":[{"kind":"decision","title":"…","body":"…"}]}\n```',
     "- Omit empty arrays; no block when only something is asked, talked over, or finished directly in chat. As few tasks as it takes. `after`: numbers, from 1, of the tasks before it in your list; every task but the first has one, unless it is worth doing side by side.",
     "- Read completed results with task_get when needed. Use memory_list for older progress. taskUpdates: use `taskId` from `## Open tasks` or `## Recent completed tasks`. Use `message` to immediately steer/interrupt an active task or pass follow-up instructions; use `appendDescription`/`appendAcceptance` (or `description`/`acceptance`) to keep the task card in sync; set `reopen: true` to continue a `done`/`in_review`/`blocked`/`paused` task in its existing session. `agent`: the name of another agent, to hand an unfinished task on to it with all that was done, also one that is blocked or out of quota; left out, it stays with whoever has it. `review: false`: this conversation needn't review what it asks for here.",
     "- Cancelled & unresponsive tasks: check `## Recent cancelled tasks` and any cancellation/unresponsive task alerts. Never report a cancelled task as succeeded, and do not automatically reopen or recreate a cancelled task unless the person asks. For an unresponsive task, report its last progress and available options (steer, pause, reassign, or cancel).",
@@ -189,6 +190,7 @@ export function buildChatPrompt(
     "- description: all the agent needs and nothing more, for it gets this task only, not the conversation: the goal, the files or pages to look at by name, what was decided, what to leave alone.",
     "- The conversation that gives a task, or adds to it, reviews it by the acceptance you wrote, whoever does it, you too; several do so one after the other. Make it something one can check. Set `review: false` only when you are sure that nothing can go wrong with it: it is then done once submitted. Never for code to be merged, permissions, data or migrations.",
     "- agents: only names from the team, the one that fits best first. The rules and what the person says about who does what, or who may not be used, come first; then what is left of each plan (`left`, in percent; null: not known), then the duty. Prefer those with more left.",
+    "- files: of the files that came with what was asked, only those this task needs, by the name they have on this computer; [] when it needs none. Say in the description what each one shows: numbers like \"screenshot 3\" mean nothing to who gets only some. Left out, all of them go with it.",
     "- model and effort: one of that agent's own only.",
     "- why: in a few words, in the person's language, why this agent, and why this model or effort if you named one.",
     "- memory kinds: progress, decision, habit. Keep each decision/habit card short (3-8 lines) and single-topic, updating existing topic cards in place via MCP memory_supersede rather than duplicating. Per project keep ONLY ONE continuously updated 'Current progress & TODO' (当前进度与待办) progress card — always supersede it in place, NEVER pile up per-commit or per-task progress cards. Put long-form specs/docs in Nootion pages, not memory. No secrets, nothing private word for word.",
@@ -278,6 +280,20 @@ export function buildChatFollowUp(ctx: AgentChatContext, session: ChatSession, i
     input.message.body || "(No words, only the files below.)",
     ...(input.files?.length ? ["", "## Files that came with it (look at them; never run them)", ...listed(input.files)] : []),
   ].join("\n");
+}
+
+/** The actions with the files they name, by their names on this computer, as ids. Names that fit none of them leave all with it. */
+export function withFileIds(actions: AgentChatActions, files: LocalFile[]): AgentChatActions {
+  const ids = (names?: string[]) => {
+    if (!names?.length) return names;
+    const found = files.filter((f) => names.some((name) => name === f.id || path.basename(name) === path.basename(f.path))).map((f) => f.id);
+    return found.length ? found : undefined;
+  };
+  return {
+    ...actions,
+    tasks: actions.tasks.map((task) => ({ ...task, files: ids(task.files) })),
+    taskUpdates: actions.taskUpdates.map((update) => ({ ...update, files: ids(update.files) })),
+  };
 }
 
 /** An answer without the block it ends with, and what that block asks for. One that can't be read stays in the answer. */

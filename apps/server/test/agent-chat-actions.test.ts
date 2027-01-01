@@ -697,6 +697,10 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(Object.keys(now).sort()).toEqual([answer.id, chat.id].sort());
     expect(now[answer.id]).toMatchObject([{ threadId: asked.threadId, count: 2 }]);
     expect(now[chat.id]).toMatchObject([{ threadId: again.threadId, count: 1 }]);
+    // A page of older ones that ends with what was answered after it has nothing open.
+    const older = (await admin.get(url(`/chats/${chat.id}?beforeSeq=${answer.seq}`))).json() as { messages: AgentMessageInfo[]; talks: object };
+    expect(older.messages.map((m) => m.id)).toContain(first.id);
+    expect(older.talks).toEqual({});
     const context = (await lead.api("GET", url(`/chats/${chat.id}/context`))).context as AgentChatContext;
     expect(context.recentQuestions).toEqual([{ threadId: asked.id, to: "helper-turn", question: "Which figure?" }]);
     const follow = await post(lead, { toAgentId: helper.id, kind: "question", replyToId: asked.id, body: "Why?" });

@@ -12,6 +12,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI agents: on a phone a conversation opens on its newest messages, not on its tasks, and is found again where it was left.
+  What agents discuss with each other stands where it took place. A task's messages end at the bottom, above the message
+  box. Handing a task on shows at once that it is under way, and a task made in a conversation gets only the pictures and
+  files it needs.
 - AI agents: the accounts page also holds editing a CLI's model and effort, terminal access, MCP, chat agents and archived
   CLIs, in place of the CLI list of the sidebar. Limits are told per model, and a computer's working directory shows each
   project checkout, to copy.

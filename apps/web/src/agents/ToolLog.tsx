@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { ArrowDown, Ban, CheckCircle2, ChevronRight, Circle, Clock, Loader2, Terminal, XCircle } from "lucide-react";
-import { PLAN_TOOL_ID, t, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { PLAN_TOOL_ID, t, type AgentChatTalkInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { isAtWork, TaskProgress } from "./Board";
@@ -781,6 +781,28 @@ function revealAboveStickyDock(target: HTMLElement | null) {
 }
 
 /**
+ * What was discussed with other agents, each between the tools before and after it.
+ * @param tools Process items in order.
+ * @param talks Discussions of this turn.
+ */
+export function placeTalks(tools: AgentToolUse[], talks: AgentChatTalkInfo[]): ({ tools: AgentToolUse[] } | { talks: AgentChatTalkInfo[] })[] {
+  const parts: ReturnType<typeof placeTalks> = [];
+  let rest = tools;
+  for (const talk of [...talks].sort((a, b) => a.first.createdAt.localeCompare(b.first.createdAt))) {
+    const began = Date.parse(talk.first.createdAt);
+    const next = rest.findIndex((use) => Date.parse(use.startedAt ?? use.at) > began);
+    const before = next < 0 ? rest : rest.slice(0, next);
+    rest = rest.slice(before.length);
+    if (before.length) parts.push({ tools: before });
+    const last = parts.at(-1);
+    if (last && "talks" in last) last.talks.push(talk);
+    else parts.push({ talks: [talk] });
+  }
+  if (rest.length) parts.push({ tools: rest });
+  return parts;
+}
+
+/**
  * How an answer comes, or came, about, in a line: for how long, and what it does now. Its plan, where the agent made one,
  * is under it while it works; its thoughts and tools are for who opens it.
  */
@@ -793,9 +815,14 @@ export function ChatProcessLog({
   updated,
   heartbeat,
   defaultOpen,
+  talks = [],
+  renderTalks,
 }: {
   tools: AgentToolUse[];
   active: boolean;
+  /** Discussions with other agents: where they took place among the tools, or under the line while that is closed. */
+  talks?: AgentChatTalkInfo[];
+  renderTalks?: (talks: AgentChatTalkInfo[]) => ReactNode;
   /** When it was asked. */
   since?: string;
   claimed?: boolean;
@@ -954,7 +981,6 @@ export function ChatProcessLog({
           </div>
         );
   };
-  const bursts = groupProcessBursts(tools);
   const renderBurst = (burst: AgentToolUse[]) =>
     groupProcessSegments(burst).map((seg) => renderOpenSegment(seg, expanded, setExpanded, renderItem, active, "chat"));
   const list = (
@@ -967,7 +993,13 @@ export function ChatProcessLog({
       }}
       data-chat-process-list
     >
-      {bursts.map((burst) => renderBurst(burst))}
+      {placeTalks(tools, renderTalks ? talks : []).map((part) =>
+        "talks" in part ? (
+          <Fragment key={`talk-${part.talks[0]!.threadId}-${part.talks[0]!.first.id}`}>{renderTalks?.(part.talks)}</Fragment>
+        ) : (
+          groupProcessBursts(part.tools).map((burst) => renderBurst(burst))
+        ),
+      )}
     </div>
   );
 
@@ -1020,7 +1052,7 @@ export function ChatProcessLog({
           {progress}
         </p>
       )}
-      {open && tools.length > 0 && list}
+      {open && tools.length > 0 ? list : talks.length > 0 && renderTalks?.(talks)}
       {steps.length > 0 && (active || open) && <StepList steps={steps} />}
     </div>
   );

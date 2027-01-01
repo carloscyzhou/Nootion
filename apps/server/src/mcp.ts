@@ -1446,7 +1446,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     .array(z.string().min(1).max(64))
     .max(AGENT_MAX_FILES)
     .optional()
-    .describe("Pictures and files that go with it: ids from file_upload, of files you were given, or of files of pages of the space.");
+    .describe("Pictures and files that go with it, only those it needs: ids from file_upload, of files you were given, or of files of pages of the space.");
   const CUT_SHORT = "… (whole: context_pack)";
   const taskModelParam = z.string().max(120).optional().describe("For this task only: the model, as agent_list's tuning names it. Left out: as its agent is set. A dearer one only when the person asked.");
   const taskEffortParam = z.string().max(30).optional().describe("For this task only: how hard it thinks. Left out: as its agent is set.");

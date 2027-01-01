@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { t, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
@@ -59,7 +59,7 @@ export function TaskCollabPane({
   task: AgentTaskInfo;
   sendBack?: number;
   onSentBack?: () => void;
-  onScrollTop?: (scrollTop: number, metrics?: { scrollHeight: number; clientHeight: number }) => void;
+  onScrollTop?: (scrollTop: number, metrics?: { scrollHeight: number; clientHeight: number; programmatic?: boolean }) => void;
 }) {
   const { spaceId, canComment, allAgents } = useAgentSpace();
   const users = useUserDirectory();
@@ -81,23 +81,44 @@ export function TaskCollabPane({
   const error = thread.error;
   const loading = !error && !thread.data;
 
+  // The newest is at the bottom, by the message box: in view at first, and as long as nobody scrolls up.
+  const scroller = useRef<HTMLDivElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const atBottom = useRef(true);
+  const programmatic = useRef(false);
+  const follow = () => {
+    const el = scroller.current;
+    if (!el?.clientHeight || !atBottom.current) return;
+    programmatic.current = true;
+    el.scrollTop = el.scrollHeight;
+    requestAnimationFrame(() => {
+      programmatic.current = false;
+    });
+  };
+  useLayoutEffect(follow, [messages]);
+  // Pictures that come in, a message box that grows, a pane shown later.
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(follow);
+    if (scroller.current) observer.observe(scroller.current);
+    if (list.current) observer.observe(list.current);
+    return () => observer.disconnect();
+  }, []);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-task-collab-pane>
-      {mayDiscuss && (
-        <div className="shrink-0 px-4 pt-1 pb-3">
-          {task.project && task.status === "todo" && !task.assigneeAgentId && !task.assigneeAgentIds.length && !task.invited.length && <ProjectPeople task={task} />}
-          <TaskComposer taskId={task.id} projectId={task.project?.id ?? null} replyTo={null} onReplied={() => undefined} sendBack={sendBack} onSentBack={onSentBack} />
-        </div>
-      )}
       <div
-        className="ag-scroll min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 pb-4"
-        onScroll={(event) =>
-          onScrollTop?.(event.currentTarget.scrollTop, {
-            scrollHeight: event.currentTarget.scrollHeight,
-            clientHeight: event.currentTarget.clientHeight,
-          })
-        }
+        ref={scroller}
+        className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 pb-4"
+        onScroll={(event) => {
+          const el = event.currentTarget;
+          if (!el.clientHeight) return;
+          atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 24;
+          onScrollTop?.(el.scrollTop, { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, programmatic: programmatic.current });
+        }}
+        data-collab-scroller
       >
+        <div ref={list}>
         {error ? (
           <button type="button" className="h-9 text-xs text-bad" onClick={() => void thread.refetch()}>
             {error.message} {t("agents.chat.retry")}
@@ -147,7 +168,11 @@ export function TaskCollabPane({
                         {long && (
                           <button
                             type="button"
-                            onClick={() => setExpanded((prev) => ({ ...prev, [message.id]: !prev[message.id] }))}
+                            onClick={() => {
+                              // Read from where it begins, not from its end.
+                              atBottom.current = false;
+                              setExpanded((prev) => ({ ...prev, [message.id]: !prev[message.id] }));
+                            }}
                             className="mt-1.5 inline-flex h-7 items-center text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
                           >
                             {t(bodyOpen ? "agents.collab.collapseMessage" : "agents.collab.expandMessage")}
@@ -161,7 +186,24 @@ export function TaskCollabPane({
             })}
           </ol>
         )}
+        </div>
       </div>
+      {mayDiscuss && (
+        <div className="shrink-0 border-t border-line px-4 pt-3 pb-3">
+          {task.project && task.status === "todo" && !task.assigneeAgentId && !task.assigneeAgentIds.length && !task.invited.length && <ProjectPeople task={task} />}
+          <TaskComposer
+            taskId={task.id}
+            projectId={task.project?.id ?? null}
+            replyTo={null}
+            onReplied={() => {
+              atBottom.current = true;
+              follow();
+            }}
+            sendBack={sendBack}
+            onSentBack={onSentBack}
+          />
+        </div>
+      )}
     </div>
   );
 }

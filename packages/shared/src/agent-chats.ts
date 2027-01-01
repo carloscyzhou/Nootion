@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { AGENT_MAX_FILES, AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
 import { redactSecrets } from "./agent-redact.js";
 import { t } from "./i18n/index.js";
 
@@ -491,6 +491,8 @@ export const agentChatActionsInput = z.object({
         after: z.array(z.number().int().min(1)).max(20).default([]),
         /** False: done once submitted. */
         review: z.boolean().optional(),
+        /** Ids of the files of what was asked that this task needs; left out, all of them go with it. */
+        files: z.array(z.string().trim().min(1).max(300)).max(AGENT_MAX_FILES).optional(),
         why: z.string().trim().max(300).default(""),
       }),
     )
@@ -515,6 +517,8 @@ export const agentChatActionsInput = z.object({
         agent: z.string().trim().min(1).max(120).optional(),
         /** False: this conversation needn't review what it asks for. */
         review: z.boolean().optional(),
+        /** Which files go with the message, as in tasks. */
+        files: z.array(z.string().trim().min(1).max(300)).max(AGENT_MAX_FILES).optional(),
       }),
     )
     .max(12)

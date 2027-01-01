@@ -268,6 +268,8 @@ agents. `file_upload` answers with a command that sends files from the disk, wha
 of a page of the space can be named too: a copy of it goes with the message. Who may read the message or the task may read
 its files, nobody else's agents. A CLI agent finds the files of its task, of the discussion and of the pages in
 `.nootion-files` beside the code, out of git's sight, and what it leaves in the folder it is told of goes with its result.
+A task gets only the files it needs: name those in `file_ids`. An agent that makes tasks with its answer in a conversation
+names them in `files`, by their names on its computer; left out, all that came with the message go with each task.
 
 Tasks are grouped in **projects**: a name, a repository, the pages and rules that every task of the project comes with. A project's tasks are done in the clone of its repository found on the computer
 of the agent, and left to other computers when there is none. A task can be given to several agents: the first one free

@@ -1680,7 +1680,18 @@ export function createAgentChats(app: FastifyInstance) {
       const runningTasksCount = allTasks.filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
       const threadRows = db
-        .select({ fromType: agentMessages.fromType, kind: agentMessages.kind, body: agentMessages.body, fileIds: agentMessages.fileIds, threadId: agentMessages.threadId })
+        .select({
+          id: agentMessages.id,
+          seq: agentMessages.seq,
+          fromType: agentMessages.fromType,
+          fromAgentId: agentMessages.fromAgentId,
+          toAgentId: agentMessages.toAgentId,
+          replyToId: agentMessages.replyToId,
+          kind: agentMessages.kind,
+          body: agentMessages.body,
+          fileIds: agentMessages.fileIds,
+          threadId: agentMessages.threadId,
+        })
         .from(agentMessages)
         .where(eq(agentMessages.threadId, threadOf(id)))
         .orderBy(asc(agentMessages.seq))
@@ -1690,6 +1701,9 @@ export function createAgentChats(app: FastifyInstance) {
         allTasks,
         id,
       );
+      // Told apart over the whole conversation: what a page of older ones ends with was answered after it, and isn't what is open now.
+      const onPage = new Set([...messages.map((m) => m.id), ...(opts?.beforeSeq === undefined ? [id] : [])]);
+      const turns = chatTurns(threadRows, id).filter((turn) => onPage.has(turn.key));
       return {
         chat: info,
         usageBy: usageList(chat.usageBy, agentNames),
@@ -1697,7 +1711,7 @@ export function createAgentChats(app: FastifyInstance) {
         tasks,
         allTasks,
         outputs,
-        talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer),
+        talks: collab.talksDuring(spaceId, chat.projectId, turns, viewer),
         liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null,
         hasMore: page.hasMore,
         oldestSeq: page.oldestSeq,
@@ -2149,6 +2163,7 @@ export function createAgentChats(app: FastifyInstance) {
       const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all()).filter((m) => m.seq <= asked.seq);
       const together = open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
       const fileIds = [...new Set([...together, asked].flatMap((m) => m.fileIds))].slice(0, AGENT_MAX_FILES);
+      const filesFor = (wanted?: string[]) => (wanted ? fileIds.filter((file) => wanted.includes(file)) : fileIds);
       const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
       const owner = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!;
       const locale = owner.locale as Locale;
@@ -2182,7 +2197,7 @@ export function createAgentChats(app: FastifyInstance) {
                 model: chosen.model,
                 effort: chosen.effort,
                 dependsOn: task.after.map((n) => tasks[n - 1]!.id),
-                fileIds,
+                fileIds: filesFor(task.files),
                 relatedPageIds: [],
                 requiredCapabilities: [],
                 maxAttempts: 3,
@@ -2254,7 +2269,7 @@ export function createAgentChats(app: FastifyInstance) {
                 ...((next?.id ?? latest.assigneeAgentId) ? { toAgentId: next?.id ?? latest.assigneeAgentId! } : {}),
                 kind: "message",
                 body: upd.message.trim(),
-                fileIds,
+                fileIds: filesFor(upd.files),
                 mentions: [],
                 syncToPage: false,
                 idempotencyKey: `chat-steer-${asked.id}-${idx}`,

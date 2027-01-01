@@ -45,7 +45,7 @@ import { readCodexSessionContext, type PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
 import { compactCodex } from "./native-compact.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, type ChatSession } from "./chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, withFileIds, type ChatSession } from "./chat.js";
 import { canAnswer, readLocalCodexModelContextLimit } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
@@ -1912,8 +1912,9 @@ export class AgentRunner {
     const sentFiles = batch.flatMap((m, i) => (m.files ?? []).map((file) => ({ file, from: batch.length > 1 ? `message ${i + 1}` : "the message" })));
     const folder = sentFiles.length ? filesFolder(cwd, message.id) : null;
     let text: string;
+    let files: LocalFile[] = [];
     try {
-      const files = folder ? await this.fetchFiles(sentFiles, folder) : [];
+      files = folder ? await this.fetchFiles(sentFiles, folder) : [];
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
@@ -1963,7 +1964,7 @@ export class AgentRunner {
     let said = answer.text;
     if (answer.actions) {
       try {
-        const { tasks, updatedTasks = [] } = await this.api<{ tasks: AgentTaskInfo[]; updatedTasks?: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, answer.actions);
+        const { tasks, updatedTasks = [] } = await this.api<{ tasks: AgentTaskInfo[]; updatedTasks?: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, withFileIds(answer.actions, files));
         if (!said) {
           const parts: string[] = [];
           if (tasks.length) parts.push(say(`已创建 ${tasks.length} 个任务`, `Made ${tasks.length} task(s)`));

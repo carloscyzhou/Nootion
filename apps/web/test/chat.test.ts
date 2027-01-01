@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { capChatTrace, chatAddressOf, evaluateChatAutoCompact, lastTools, unanswered, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
+  reconcileChatWindow,
   applyChatTune,
   chatPreviewContextLimit,
   buildChatSlashCommands,
@@ -57,7 +58,7 @@ import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, CopyMarkdownB
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
-import { ChatProcessLog, burstsForSteps, groupProcessBursts, groupProcessSegments, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
+import { ChatProcessLog, burstsForSteps, groupProcessBursts, groupProcessSegments, placeTalks, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
 const answer = (id: string, seq: number, replyToId: string) => message(id, seq, { fromType: "agent", replyToId });
@@ -760,6 +761,30 @@ it("shows what agents discussed for an answer as a closed card: who asked whom, 
   expect(grouped).toContain('data-chat-talks="2"');
   expect(grouped).toContain("(4)");
   expect(shown([])).toBe("");
+});
+
+it("puts what was discussed between the tools before and after it, and under the line while that is closed", () => {
+  const use = (id: string, at: string) => ({ id, at, name: "Bash", what: id, status: "success" }) as AgentToolUse;
+  const talk = (threadId: string, createdAt: string) => ({ threadId, count: 1, first: message(threadId, 1, { createdAt }) }) as AgentChatTalkInfo;
+  const tools = [use("a", "2026-12-30T08:00:00Z"), use("b", "2026-12-30T08:02:00Z")];
+  const shape = (talks: AgentChatTalkInfo[]) => placeTalks(tools, talks).map((part) => ("talks" in part ? part.talks.map((x) => x.threadId) : part.tools.map((x) => x.id)).join());
+  expect(shape([talk("m", "2026-12-30T08:01:00Z")])).toEqual(["a", "m", "b"]);
+  expect(shape([talk("n", "2026-12-30T08:03:00Z"), talk("m", "2026-12-30T08:02:30Z")])).toEqual(["a,b", "m,n"]);
+  expect(shape([])).toEqual(["a,b"]);
+  const html = (open: boolean) =>
+    renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: open, talks: [talk("m", "2026-12-30T08:01:00Z")], renderTalks: () => createElement("i", null, "TALK") }));
+  expect(html(true).split("TALK")).toHaveLength(2);
+  expect(html(true).split("TALK")[1]).toContain("data-chat-process-item");
+  expect(html(false).split("TALK")).toHaveLength(2);
+});
+
+it("keeps what is discussed in the turn still open when the conversation is read again, and lets it go once answered", () => {
+  const asked = message("h", 1);
+  const open = [{ threadId: "t", count: 1, first: message("t", 2) }] as AgentChatTalkInfo[];
+  const now = { messages: [asked], tasks: {}, talks: { chat: open }, oldestSeq: 1, latestSeq: 1 };
+  expect(reconcileChatWindow(now, now).talks).toEqual({ chat: open });
+  const answered = { messages: [asked, message("r", 3)], tasks: {}, talks: { r: open }, oldestSeq: 1, latestSeq: 3 };
+  expect(reconcileChatWindow(now, answered).talks).toEqual({ r: open });
 });
 
 it("renders AgentCascadeMenu with mobile step navigation, dual 5h/7d quota, and drill-down controls alongside desktop columns", () => {

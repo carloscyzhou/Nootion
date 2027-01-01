@@ -520,7 +520,7 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
     prompts.push(prompt!);
     await new Promise<void>((done) => releases.push(done));
     return prompts.length === 2
-      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","agents":["claude"],"why":"x"}]}\n```')
+      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","agents":["claude"],"why":"x"},{"title":"Needs none","acceptance":"- [ ] Done","agents":["claude"],"files":[]}]}\n```')
       : result(`answer ${prompts.length}`);
   });
   const form = new FormData();
@@ -559,6 +559,8 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
   expect(prompts).toHaveLength(3);
   const tasks = (await admin.get(url("/tasks"))).json().tasks as { title: string; files: { name: string }[] }[];
   expect(tasks.find((x) => x.title === "Use the file")!.files.map((f) => f.name)).toEqual(["spec.txt"]);
+  // Only what it names goes with a task.
+  expect(tasks.find((x) => x.title === "Needs none")!.files).toEqual([]);
 });
 
 it("lets go of messages it couldn't answer together, so that they can be taken back", async () => {

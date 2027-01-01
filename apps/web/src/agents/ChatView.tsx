@@ -992,9 +992,8 @@ export function reconcileChatWindow(
     if (presentIds.has(id)) talks[id] = list;
   }
   for (const m of latest.messages) delete talks[m.id];
-  for (const [id, list] of Object.entries(latest.talks ?? {})) {
-    if (presentIds.has(id)) talks[id] = list;
-  }
+  // Those of the turn still open are under the conversation's own id, which is none of a message.
+  Object.assign(talks, latest.talks);
   const oldestSeq = messages[0]?.seq ?? latest.oldestSeq ?? null;
   const latestSeq = messages.at(-1)?.seq ?? latest.latestSeq ?? null;
   const hasMore = keptEarlier.length > 0 ? Boolean(prev.hasMore) : Boolean(latest.hasMore);
@@ -1442,6 +1441,21 @@ function Conversation({
   const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
   const [tasksPref, setTasksPref] = useState<"open" | "closed" | null>(null);
+  // As the container query that puts the panels beside the messages (@5xl).
+  const root = useRef<HTMLElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const el = root.current?.closest<HTMLElement>("[data-chat-view]");
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth) setWide(el.clientWidth >= 64 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   const openFilePreview = useCallback((target: FileLinkTarget) => {
@@ -1617,7 +1631,8 @@ function Conversation({
   );
   const convTasks = useMemo(() => chatTaskList(mergedTasks, liveTasks, read.data?.allTasks), [mergedTasks, liveTasks, read.data?.allTasks]);
   const tasksActive = convTasks.some((task) => task.status !== "done" && task.status !== "cancelled");
-  const tasksOpen = tasksPref === "open" || (tasksPref === null && tasksActive);
+  // By itself only beside the messages: where there is no room for both it would cover them.
+  const tasksOpen = tasksPref === "open" || (tasksPref === null && tasksActive && wide);
   const showTasksDesktop = Boolean(chat && !memory && tasksOpen);
   const showTasksMobile = Boolean(chat && !memory && tasksOpen);
   const toggleTasksPanel = () => {
@@ -1632,6 +1647,7 @@ function Conversation({
   const programmaticScrollRef = useRef(false);
   const [nearBottom, setNearBottom] = useState(true);
   const atBottomRef = useRef(true);
+  const lastTopRef = useRef(0);
   const updateBottomDistance = useCallback((distance: number) => {
     // A short upward swipe must stop following before the jump button appears.
     atBottomRef.current = distance <= 1;
@@ -1652,6 +1668,7 @@ function Conversation({
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const openTalks = (chat && mergedTalks[chat.id]) || NO_TALKS;
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
   const queuedBehind = Boolean(answered && answeringAgent && !answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0);
   const activeOtherChat = queuedBehind && (spaceChats.data ?? chats).find(
@@ -2028,6 +2045,15 @@ function Conversation({
     const observer = new ResizeObserver(() => {
       const previous = height;
       height = el.clientHeight;
+      if (height && !previous) {
+        // Shown again after a panel covered it: the browser has forgotten where it was.
+        programmaticScrollRef.current = true;
+        el.scrollTop = atBottomRef.current ? el.scrollHeight : lastTopRef.current;
+        requestAnimationFrame(() => {
+          programmaticScrollRef.current = false;
+        });
+        return;
+      }
       if (!height || !previous || previous === height || window.innerWidth >= 768) return;
       const top = chatScrollPosition(el, previous, atBottomRef.current);
       if (Math.abs(top - el.scrollTop) > 1) el.scrollTop = top;
@@ -2185,7 +2211,7 @@ function Conversation({
 
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
-      <section className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
+      <section ref={root} className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
         <div className={`${HEAD} ${mobileHeader.compact ? "max-md:hidden" : ""}`}>
           {listCollapsed && (
             <IconButton
@@ -2364,7 +2390,10 @@ function Conversation({
             data-chat-scroller=""
             onScroll={(e) => {
               const el = e.currentTarget;
+              // Hidden under a panel: not a place anyone scrolled to.
+              if (!el.clientHeight) return;
               const top = chatScrollPosition(el);
+              lastTopRef.current = top;
               updateBottomDistance(el.scrollHeight - top - el.clientHeight);
               if (selection) setSelection(null);
               reportScroll(top, {
@@ -2491,13 +2520,15 @@ function Conversation({
                           ) : quotaOut(answeringAgent.quota) ? (
                             <>
                               <ChatQuotaNotice agent={answeringAgent} />
-                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={answered.createdAt} />}
+                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={answered.createdAt} talks={openTalks} renderTalks={renderTalks} />}
                             </>
                           ) : (
                             answeringAgent.status !== "offline" && (
                               <ChatProcessLog
                                 tools={liveTools}
                                 active
+                                talks={openTalks}
+                                renderTalks={renderTalks}
                                 since={answered.createdAt}
                                 claimed={answeringAgent.runningTaskIds.includes(answered.threadId)}
                                 queuedBehind={queuedBehind}
@@ -2506,7 +2537,7 @@ function Conversation({
                               />
                             )
                           )}
-                          <AgentTalks talks={mergedTalks[answered.threadId.slice("chat:".length)] ?? NO_TALKS} />
+                          {(handingOver || (quotaOut(answeringAgent.quota) ? !liveTools.length : answeringAgent.status === "offline")) && <AgentTalks talks={openTalks} />}
                         </li>
                       )}
                     </Fragment>
@@ -3283,6 +3314,8 @@ export function ChatQuotaNotice({ agent }: { agent: Pick<AgentInfo, "name" | "qu
   );
 }
 
+const renderTalks = (talks: AgentChatTalkInfo[]) => <AgentTalks talks={talks} />;
+
 /** What the agent discussed with others for an answer: a line or two each, all that was said once opened. */
 export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
   const { allAgents } = useAgentSpace();
@@ -3544,8 +3577,7 @@ export const Said = memo(function Said({
             </button>
           )}
         </div>
-        {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
-        <AgentTalks talks={talks} />
+        {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} talks={talks} renderTalks={renderTalks} /> : <AgentTalks talks={talks} />}
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
           <RichText text={markdown} files={m.files} className="text-sm" />
         </div>

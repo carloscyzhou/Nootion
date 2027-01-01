@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatTextLength, dispatch, evaluateChatAutoCompact, knownModelContextLimit, modelCatalog, modelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress } from "../src/chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress, withFileIds } from "../src/chat.js";
 import { canResumeAnswer, defaultsOf } from "../src/clis.js";
 import { sendLinked } from "../src/files.js";
 
@@ -521,4 +521,16 @@ describe("referenced project conversations in chat prompts and follow-ups", () =
     expect(partialPrompt).toContain("chat_id: ref-msg; selected messages (1); read-only shared; agents: antigravity");
     expect(partialPrompt).toContain("Root cause was race condition.");
   });
+});
+
+it("gives a task only the files it names, by their names on this computer", () => {
+  const files = ["image.png", "image-2.png"].map((name, i) => ({ id: `f${i + 1}`, path: `/tmp/x/${name}`, name: "image.png", from: "the message" }));
+  const block = (part: string) => `\`\`\`json\n{"tasks":[{"title":"Build"${part}}]}\n\`\`\``;
+  const filesOf = (part: string) => withFileIds(readChatAnswer(block(part), "m1").actions!, files).tasks[0]!.files;
+  expect(filesOf(',"files":["image-2.png"]')).toEqual(["f2"]);
+  expect(filesOf(',"files":["/tmp/x/image.png"]')).toEqual(["f1"]);
+  expect(filesOf(',"files":[]')).toEqual([]);
+  // Left out, or named wrongly: better all than none.
+  expect(filesOf("")).toBeUndefined();
+  expect(filesOf(',"files":["screenshot 1"]')).toBeUndefined();
 });
