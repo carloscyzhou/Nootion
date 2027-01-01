@@ -387,6 +387,8 @@ export function usageJsonPlan(stdout: string, now = new Date()): AgentPlan | nul
         minutes: null,
         usedPercent: Math.min(100, Math.max(0, Math.round((row.usedCents / row.limitCents) * 1000) / 10)),
         resetsAt: null,
+        usedCents: Math.max(0, Math.round(row.usedCents)),
+        limitCents: Math.max(0, Math.round(row.limitCents)),
       });
     }
   }

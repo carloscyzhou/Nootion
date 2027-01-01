@@ -109,6 +109,8 @@ function purpose(input: Event, cwd: string): string {
     return sanitizeSensitiveText(relative.startsWith("..") ? path.basename(file) : relative, 120);
   }
   if (typeof input.description === "string") return sanitizeSensitiveText(input.description.replace(/\s+/g, " "), 120);
+  const hint = [input.pattern, input.query, input.glob, input.toolName, input.name].find((v) => typeof v === "string" && v.trim()) as string | undefined;
+  if (hint) return sanitizeSensitiveText(hint.replace(/\s+/g, " "), 120);
   const command = [input.command, input.CommandLine].find((v) => typeof v === "string") as string | undefined;
   // Codex wraps commands in a login shell. Show only the program, never its arguments.
   const inner = command?.trim().replace(/^(?:[\w./-]+\/)?(?:zsh|bash|sh)\s+-l?c\s+['"]?/, "");
@@ -934,6 +936,57 @@ export const watchToolStream = (
 const count = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v > 0 ? Math.round(v) : 0);
 
 /**
+ * Reads a Grok `function` call's arguments, which arrive as a JSON string or as an object.
+ * @param raw Arguments from the stream.
+ * @returns Argument object the rest of the watcher already understands.
+ */
+function grokFunctionArgs(raw: unknown): Event {
+  if (raw && typeof raw === "object") return raw as Event;
+  if (typeof raw !== "string" || !raw.trim()) return {};
+  try {
+    return record(JSON.parse(raw));
+  } catch {
+    return { arguments: raw };
+  }
+}
+
+/**
+ * Picks the tool Grok named on a `tool_call` line.
+ * Read and shell use `readToolCall` / `shellToolCall`; every other tool uses `function` with its own `name`.
+ * @param call The `tool_call` object from the stream.
+ * @returns Display name, arguments, and result body.
+ */
+function grokToolBody(call: Event): { name: string; args: unknown; result: Event } {
+  const key = Object.keys(call).find((k) => k.endsWith("ToolCall") || k === "function") ?? "";
+  const body = record(call[key]);
+  if (key === "function") {
+    const named = typeof body.name === "string" && body.name.trim() ? body.name.trim() : "function";
+    return { name: normalizeName(named), args: grokFunctionArgs(body.arguments ?? body.args), result: record(body.result) };
+  }
+  const raw = key.replace(/ToolCall$/, "") || "tool";
+  const name = raw === "mcp" ? String(record(body.args).toolName ?? record(body.args).name ?? "mcp") : raw.charAt(0).toUpperCase() + raw.slice(1);
+  return { name, args: body.args, result: record(body.result) };
+}
+
+/**
+ * Turns a Grok tool result into text. Missing output is not a failure: only an explicit error, failure, or rejection is.
+ * @param result Result object from a completed `tool_call`.
+ * @returns Whether the call failed, and the text to show.
+ */
+function grokToolOutcome(result: Event): { ok: boolean; content: string } {
+  const failed = "error" in result || "failure" in result || "spawnError" in result || "rejected" in result;
+  const raw = failed ? (result.error ?? result.failure ?? result.spawnError ?? result.rejected) : result.success;
+  if (typeof raw === "string") return { ok: !failed, content: raw };
+  if (raw == null && !failed) return { ok: true, content: "" };
+  const detail = record(raw ?? result);
+  const content =
+    [detail.stdout, detail.stderr, detail.content, detail.output, detail.message, detail.errorMessage, detail.error]
+      .filter((v) => typeof v === "string" && v)
+      .join("\n") || (Object.keys(detail).length ? JSON.stringify(detail) : "");
+  return { ok: !failed, content };
+}
+
+/**
  * Grok Build (`--output-format stream-json`) streams private `thinking` deltas and `tool_call` started/completed events.
  * Thinking stays out of the live log: the chat already shows the public sentences the agent writes between tools.
  * Tool calls are told as the Claude Code shapes the watcher already knows, so they show live.
@@ -942,20 +995,13 @@ export function grokEvent(event: Event | null): Event | null {
   if (!event) return event;
   if (event.type === "thinking") return null;
   if (event.type === "tool_call" && typeof event.call_id === "string") {
-    const call = record(event.tool_call);
-    const key = Object.keys(call).find((k) => k.endsWith("ToolCall")) ?? "";
-    const body = record(call[key]);
-    const raw = key.replace(/ToolCall$/, "") || "tool";
-    const name = raw === "mcp" ? String(record(body.args).toolName ?? record(body.args).name ?? "mcp") : raw.charAt(0).toUpperCase() + raw.slice(1);
+    const { name, args, result } = grokToolBody(record(event.tool_call));
     const id = event.call_id.replace(/\s+/g, "_").slice(0, 128);
     if (event.subtype === "started") {
-      return { type: "assistant", message: { content: [{ type: "tool_use", id, name, input: body.args }] } };
+      return { type: "assistant", message: { content: [{ type: "tool_use", id, name, input: args }] } };
     }
     if (event.subtype === "completed") {
-      const result = record(body.result);
-      const ok = "success" in result;
-      const detail = record(ok ? result.success : (result.error ?? result.failure ?? result.rejected ?? result));
-      const content = [detail.stdout, detail.stderr, detail.content, detail.output, detail.message].filter((v) => typeof v === "string" && v).join("\n") || JSON.stringify(detail);
+      const { ok, content } = grokToolOutcome(result);
       return { type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: !ok, content }] } };
     }
   }

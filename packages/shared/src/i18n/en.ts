@@ -3787,6 +3787,8 @@ export const en = {
   "agents.plan.limit": "Limit",
   "agents.plan.payAsYouGo": "Extra usage cap",
   "agents.plan.left": "{percent} left",
+  "agents.plan.leftMoney": "{amount} left",
+  "agents.plan.spentOf": "{used} used of {limit}",
   "agents.plan.unsaid": "Not told how much is left",
   "agents.plan.begun": "Started over since, nothing told yet",
   "agents.plan.resets": "resets {time}",

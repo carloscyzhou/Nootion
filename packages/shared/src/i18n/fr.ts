@@ -3815,6 +3815,8 @@ export const fr: Messages = {
   "agents.plan.limit": "Limite",
   "agents.plan.payAsYouGo": "Plafond d'usage supplémentaire",
   "agents.plan.left": "{percent} restants",
+  "agents.plan.leftMoney": "{amount} restants",
+  "agents.plan.spentOf": "{used} utilisés sur {limit}",
   "agents.plan.unsaid": "Reste non communiqué",
   "agents.plan.begun": "Réinitialisé depuis, rien de communiqué encore",
   "agents.plan.resets": "réinitialisation : {time}",

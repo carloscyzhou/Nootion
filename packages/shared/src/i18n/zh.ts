@@ -3724,6 +3724,8 @@ export const zh: Catalogue = {
   "agents.plan.limit": "限额",
   "agents.plan.payAsYouGo": "额外用量上限",
   "agents.plan.left": "剩余 {percent}",
+  "agents.plan.leftMoney": "剩余 {amount}",
+  "agents.plan.spentOf": "已用 {used} / 上限 {limit}",
   "agents.plan.unsaid": "未报告剩余比例",
   "agents.plan.begun": "已重置，尚无新数据",
   "agents.plan.resets": "{time} 重置",

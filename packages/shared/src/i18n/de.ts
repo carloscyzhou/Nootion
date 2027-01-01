@@ -3816,6 +3816,8 @@ export const de: Catalogue = {
   "agents.plan.limit": "Limit",
   "agents.plan.payAsYouGo": "Zusätzliches Nutzungslimit",
   "agents.plan.left": "{percent} übrig",
+  "agents.plan.leftMoney": "{amount} übrig",
+  "agents.plan.spentOf": "{used} von {limit} genutzt",
   "agents.plan.unsaid": "Rest nicht gemeldet",
   "agents.plan.begun": "Inzwischen zurückgesetzt, noch nichts gemeldet",
   "agents.plan.resets": "Zurücksetzung {time}",

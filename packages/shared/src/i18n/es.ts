@@ -3812,6 +3812,8 @@ export const es: Catalogue = {
   "agents.plan.limit": "Límite",
   "agents.plan.payAsYouGo": "Tope de uso extra",
   "agents.plan.left": "Queda {percent}",
+  "agents.plan.leftMoney": "Queda {amount}",
+  "agents.plan.spentOf": "{used} usados de {limit}",
   "agents.plan.unsaid": "No se indica cuánto queda",
   "agents.plan.begun": "Reiniciado desde entonces, aún sin datos",
   "agents.plan.resets": "se reinicia: {time}",

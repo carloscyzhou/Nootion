@@ -3,6 +3,7 @@ import { Fragment, useEffect, useId, useRef, useState, type ComponentProps, type
 import { AlertTriangle, Archive, ArchiveRestore, Bot, Check, ChevronDown, Copy, Loader2 } from "lucide-react";
 import {
   agentKindTitle,
+  extraUsageCents,
   intlLocale,
   isChatWork,
   isKnownKind,
@@ -431,8 +432,13 @@ export function quotaWindowDetails(windows: readonly AgentPlanWindow[], quota?: 
       const scope = quotaWindowScopeLabel(w.minutes);
       const period = quotaWindowPeriod(w.minutes);
       const scopeWithPeriod = scope && period ? `${scope} (${period})` : scope || period;
-      const label = [scopeWithPeriod, w.name.trim()].filter(Boolean).join(" ") || t("agents.quota.panel.title");
-      const val = left !== null ? `${Math.max(0, Math.min(100, Math.round(left)))}%` : "–";
+      const money = extraUsageCents(w);
+      const label = [scopeWithPeriod, money ? t("agents.plan.payAsYouGo") : w.name.trim()].filter(Boolean).join(" ") || t("agents.quota.panel.title");
+      const val = money
+        ? new Intl.NumberFormat(intlLocale(), { style: "currency", currency: "USD" }).format(money.leftCents / 100)
+        : left !== null
+          ? `${Math.max(0, Math.min(100, Math.round(left)))}%`
+          : "–";
       const reset = w.resetsAt
         ? ` (${t(begun ? "agents.plan.resetAt" : "agents.quota.until", { time: clock(w.resetsAt) })})`
         : "";

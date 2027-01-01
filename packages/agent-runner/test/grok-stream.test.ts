@@ -35,4 +35,24 @@ describe("Grok Build stream-json", () => {
   it("reads Grok's camelCase usage", () => {
     expect(readUsage({ inputTokens: 100, outputTokens: 20, cacheReadTokens: 50 })).toMatchObject({ inputTokens: 100, outputTokens: 20 });
   });
+
+  it("names each parallel function tool and does not fail a call that finished without output", () => {
+    const seen: { id?: string; name: string; status?: string; what?: string; output?: string }[] = [];
+    const feed = watchToolStream("/tmp", (a) => seen.push(a as (typeof seen)[number]));
+    const events = [
+      { type: "tool_call", subtype: "started", call_id: "call-g", tool_call: { function: { name: "Grep", arguments: "{\"pattern\":\"extraUsageCents\"}" }, startedAtMs: "1" } },
+      { type: "tool_call", subtype: "started", call_id: "call-m", tool_call: { function: { name: "GetDynamicTools", arguments: "{\"namespace\":\"cursor\"}" }, startedAtMs: "1" } },
+      { type: "tool_call", subtype: "completed", call_id: "call-g", tool_call: { function: { name: "Grep", arguments: "{\"pattern\":\"extraUsageCents\"}", result: { success: "apps/web/src/agents/PlanUsage.tsx" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "call-m", tool_call: { function: { name: "GetDynamicTools", arguments: "{\"namespace\":\"cursor\"}", result: { success: "" } } } },
+    ];
+    feed(Buffer.from(events.map((l) => JSON.stringify(l)).join("\n") + "\n"));
+    const grep = seen.filter((a) => a.id === "call-g");
+    const mcp = seen.filter((a) => a.id === "call-m");
+    expect(grep[0]).toMatchObject({ name: "Grep", status: "running", what: "extraUsageCents" });
+    expect(grep.at(-1)).toMatchObject({ status: "success", output: "apps/web/src/agents/PlanUsage.tsx" });
+    expect(mcp[0]).toMatchObject({ name: "GetDynamicTools", status: "running" });
+    expect(mcp.at(-1)).toMatchObject({ status: "success" });
+    expect(mcp.at(-1)?.status).not.toBe("error");
+    expect(seen.some((a) => a.name === "Tool")).toBe(false);
+  });
 });

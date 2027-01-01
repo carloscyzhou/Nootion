@@ -408,6 +408,25 @@ export interface AgentPlanWindow {
   /** How much of it is used, from 0 to 100 and beyond; null when the app only says when it begins anew. */
   usedPercent: number | null;
   resetsAt: string | null;
+  /** Extra paid usage already spent, in US cents, when the CLI reports money rather than a share. */
+  usedCents?: number;
+  /** Extra paid usage cap, in US cents, when the CLI reports money rather than a share. */
+  limitCents?: number;
+}
+
+/**
+ * Extra paid usage of a plan window, when the CLI reported cents.
+ * @param window Plan window that may carry pay-as-you-go amounts.
+ * @returns Spent, cap and remaining cents, or null when this window is not a money cap.
+ */
+export function extraUsageCents(
+  window: Pick<AgentPlanWindow, "name" | "usedCents" | "limitCents">,
+): { usedCents: number; limitCents: number; leftCents: number } | null {
+  if (!/^pay-as-you-go$/i.test(window.name.trim())) return null;
+  if (typeof window.usedCents !== "number" || typeof window.limitCents !== "number" || window.limitCents <= 0) return null;
+  const usedCents = Math.max(0, window.usedCents);
+  const limitCents = window.limitCents;
+  return { usedCents, limitCents, leftCents: Math.max(0, limitCents - usedCents) };
 }
 /** How much of the plan of an agent's app was used at a moment. */
 export interface AgentPlan {
@@ -1780,6 +1799,8 @@ export const agentHeartbeatInput = z.object({
             minutes: z.number().int().min(1).max(1_000_000).nullable(),
             usedPercent: z.number().min(0).max(1000).nullable(),
             resetsAt: isoDate.nullable(),
+            usedCents: z.number().int().min(0).max(100_000_000).optional(),
+            limitCents: z.number().int().min(0).max(100_000_000).optional(),
           }),
         )
         .max(8),
@@ -2217,6 +2238,8 @@ export const runnerAccountSyncInput = z
               minutes: z.number().int().min(1).max(1_000_000).nullable(),
               usedPercent: z.number().min(0).max(1000).nullable(),
               resetsAt: isoDate.nullable(),
+              usedCents: z.number().int().min(0).max(100_000_000).optional(),
+              limitCents: z.number().int().min(0).max(100_000_000).optional(),
             }),
           )
           .max(8),

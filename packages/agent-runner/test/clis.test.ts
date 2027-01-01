@@ -413,7 +413,7 @@ describe("the account of a command line", () => {
     );
     expect(plan?.windows).toMatchObject([
       { name: "Pro+", minutes: 30 * 24 * 60, usedPercent: 43.6 },
-      { name: "pay-as-you-go", usedPercent: 0 },
+      { name: "pay-as-you-go", usedPercent: 0, usedCents: 0, limitCents: 500 },
     ]);
   });
 });

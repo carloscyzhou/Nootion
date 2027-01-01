@@ -71,6 +71,17 @@ describe("the plans of the agents", () => {
     expect(windowName({ name: "", minutes: null })).toBe("Limit");
   });
 
+  it("shows extra paid usage as money, not as a remaining percentage", () => {
+    const html = renderToStaticMarkup(
+      createElement(Limit, { window: { name: "pay-as-you-go", minutes: null, usedPercent: 0, resetsAt: null, usedCents: 0, limitCents: 500 } }),
+    );
+    expect(html).toContain("Extra usage cap");
+    expect(html).toContain("$5.00 left");
+    expect(html).toContain("$0.00 used of $5.00");
+    expect(html).not.toContain("100% left");
+    expect(html).not.toContain("% left");
+  });
+
   it("say why there is nothing to show", () => {
     expect(whyNoPlan({ kind: "codex", plan: { at: now.toISOString(), windows: [limit] } })).toBe("");
     expect(whyNoPlan({ kind: "codex", plan: null })).toContain("Nothing told yet");

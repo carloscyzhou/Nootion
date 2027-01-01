@@ -1,4 +1,4 @@
-import { intlLocale, LOW, leftOf, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
+import { extraUsageCents, intlLocale, LOW, leftOf, PLAN_TOLD_BY, sortPlanWindows, t, type AgentInfo, type AgentPlanWindow } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 import { Progress } from "../ui/progress";
@@ -31,6 +31,24 @@ export function windowName(w: Pick<AgentPlanWindow, "name" | "minutes">): string
 /** "60% left". */
 export const leftText = (percent: number) =>
   t("agents.plan.left", { percent: new Intl.NumberFormat(intlLocale(), { style: "percent" }).format(percent / 100) });
+
+/**
+ * Formats US cents as a currency amount in the current interface language.
+ * @param cents Amount in US cents.
+ * @returns Localized money text, such as "$5.00".
+ */
+export const moneyText = (cents: number) =>
+  new Intl.NumberFormat(intlLocale(), { style: "currency", currency: "USD" }).format(cents / 100);
+
+/**
+ * Remaining extra paid usage as money, when the CLI reported cents.
+ * @param window Plan window shown on the quota card.
+ * @returns Localized remaining amount, or null when this window is still a percentage.
+ */
+export function extraUsageLeftText(window: AgentPlanWindow): string | null {
+  const money = extraUsageCents(window);
+  return money ? t("agents.plan.leftMoney", { amount: moneyText(money.leftCents) }) : null;
+}
 
 /** Why nothing is shown of an agent's plan; empty when there is something. */
 export function whyNoPlan({ kind, plan }: Pick<AgentInfo, "kind" | "plan">): string {
@@ -170,37 +188,42 @@ export function resetSpan(at: string, now = new Date()): string | null {
 
 export function Limit({ window: w }: { window: AgentPlanWindow }) {
   const { percent, begun } = leftOf(w);
+  const money = extraUsageCents(w);
   const name = windowName(w);
   const { length, name: of } = windowParts(w);
-  const left = percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid");
+  const left = extraUsageLeftText(w) ?? (percent !== null ? leftText(percent) : t(begun ? "agents.plan.begun" : "agents.plan.unsaid"));
+  const shownPercent = money ? Math.round((money.leftCents / money.limitCents) * 100) : percent;
   const time = w.resetsAt ? clock(w.resetsAt) : "";
   const span = !begun && time ? resetSpan(w.resetsAt!) : null;
-  const resets = begun
-    ? time && t("agents.plan.resetAt", { time })
-    : span
-      ? t("agents.plan.resetsIn", { span })
-      : time && t("agents.plan.resets", { time });
+  const spent = money ? t("agents.plan.spentOf", { used: moneyText(money.usedCents), limit: moneyText(money.limitCents) }) : "";
+  const resets = money
+    ? spent
+    : begun
+      ? time && t("agents.plan.resetAt", { time })
+      : span
+        ? t("agents.plan.resetsIn", { span })
+        : time && t("agents.plan.resets", { time });
   return (
     <li className={CELL}>
       <p className="flex min-w-0 items-center gap-2 text-xs text-dim" title={name}>
         <span className="truncate">{length}</span>
         {of && <span className="truncate rounded-md bg-fill px-1.5 py-0.5 text-ink">{of}</span>}
       </p>
-      {percent === null ? (
+      {shownPercent === null ? (
         <p className="truncate text-sm leading-7 text-dim" title={left}>
           {left}
         </p>
       ) : (
-        <p className={`truncate text-lg font-semibold tabular-nums ${percent > LOW ? "text-ink" : "text-bad"}`}>{left}</p>
+        <p className={`truncate text-lg font-semibold tabular-nums ${shownPercent > LOW ? "text-ink" : "text-bad"}`}>{left}</p>
       )}
-      {percent === null ? (
+      {shownPercent === null ? (
         <div className="mt-2 h-1" />
       ) : (
-        <Progress value={percent} low={percent <= LOW} role="meter" aria-label={name} aria-valuetext={left} className="mt-1.5" />
+        <Progress value={shownPercent} low={shownPercent <= LOW} role="meter" aria-label={name} aria-valuetext={left} className="mt-1.5" />
       )}
       <p className="mt-1.5 flex min-w-0 gap-2 text-xs text-dim tabular-nums" title={resets || undefined}>
         <span className="truncate">{resets}</span>
-        {span && <span className="shrink-0">{time}</span>}
+        {!money && span && <span className="shrink-0">{time}</span>}
       </p>
     </li>
   );

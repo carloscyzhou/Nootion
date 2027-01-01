@@ -1909,7 +1909,7 @@ export function RemoteLoginModal({
   const isRunning = command && (command.status === "pending" || command.status === "running" || command.status === "waiting_callback");
 
   return (
-    <Modal title={t("agents.runner.cli.loginTitle", { cli: kindName(kind) })} onClose={onClose}>
+    <Modal title={t("agents.runner.cli.loginTitle", { cli: kindName(kind) })} onClose={onClose} wide="full">
       <div className="flex min-h-0 flex-1 flex-col gap-4" data-remote-login-modal={command?.status ?? "idle"}>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-1 -m-1">
           {!commandId ? (
