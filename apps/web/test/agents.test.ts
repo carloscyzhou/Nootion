@@ -888,6 +888,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
         mkAgent("id-gone", "old-no-account", { revokedAt: now.toISOString() }),
         mkAgent("id-chat", "chat-helper", { scope: "conversation", status: "offline" }),
         mkAgent("id-live-chat", "live-chat", { scope: "conversation", status: "online" }),
+        mkAgent("id-review", "review-sub", { scope: "conversation", status: "offline", parentAgentId: "ag-id-chat" }),
       ],
       [],
       now,

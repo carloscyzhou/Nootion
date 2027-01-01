@@ -192,7 +192,8 @@ export function groupAccountsByRunnerAndCli(
     const conversation = row.shown?.scope === "conversation";
     const hasAccount = Boolean(row.account || row.shown?.plan?.account?.fingerprint || row.shown?.sharedAccount?.fingerprint);
     if (conversation) {
-      // Conversation agents have no CLI account; inactive ones stay findable under removed agents.
+      // Sub-agents are temporary. Inactive conversation agents stay findable under removed agents.
+      if (row.shown?.parentAgentId) continue;
       if (row.shown?.revokedAt || row.shown?.archived || row.shown?.status === "offline") removed.push(row);
       continue;
     }
@@ -304,7 +305,7 @@ export function RunnerControlSection({
   onDeleteAccount: (a: RunnerAccountInfo) => void;
   onRemoveAgent: (a: AgentInfo) => void;
   onEditThreshold: (row: UnifiedAccountRow) => void;
-  onRenameAccount: (row: UnifiedAccountRow, name: string) => void;
+  onRenameAccount: (row: UnifiedAccountRow, name: string) => void | Promise<unknown>;
 }) {
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
@@ -941,7 +942,7 @@ export function RunnerAccountBlock({
   onDelete: (a: RunnerAccountInfo) => void;
   onRemove: (() => void) | null;
   onEditThreshold: () => void;
-  onRename?: (name: string) => void;
+  onRename?: (name: string) => void | Promise<unknown>;
 }) {
   const [usageOpen, setUsageOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -1008,20 +1009,18 @@ export function RunnerAccountBlock({
                 </span>
               )}
               {onRename && shown && !renaming && (
-                <Button
-                  size="sm"
-                  variant="plain"
+                <IconButton
+                  label={t("agents.accounts.rename")}
                   disabled={busy}
                   onClick={() => {
                     setNameDraft(r.name);
                     setRenaming(true);
                   }}
-                  className="h-7 px-2"
+                  className="size-8 rounded-lg"
                   data-account-rename={r.key}
                 >
-                  <SquarePen size={14} />
-                  <span>{t("agents.accounts.rename")}</span>
-                </Button>
+                  <SquarePen size={16} />
+                </IconButton>
               )}
               <Badge variant={badge.variant}>{t(badge.label)}</Badge>
               {env && <Badge variant="neutral" className="@max-sm:hidden">{t(env)}</Badge>}
@@ -1126,8 +1125,14 @@ export function RunnerAccountBlock({
           onSubmit={(event) => {
             event.preventDefault();
             const next = nameDraft.trim();
-            if (next && next !== r.name) onRename(next);
-            setRenaming(false);
+            if (!next || next === r.name) {
+              setRenaming(false);
+              return;
+            }
+            void Promise.resolve(onRename(next)).then(
+              () => setRenaming(false),
+              () => undefined,
+            );
           }}
         >
           <input

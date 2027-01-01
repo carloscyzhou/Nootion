@@ -2326,16 +2326,24 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const overrides: AgentOverrides = ownRules ? { rules: ownRules } : {};
 
     if (input.name !== undefined) {
-      // The same name in all its spaces, when its owner gives it (excluding each membership's own row from collision checks).
-      const everywhere = row.ownerUserId === actorUserId ? membershipsOf(row.identityId) : [row];
+      // The same name in all its spaces, when its owner gives it. Revoked rows stay renameable so a later login can reuse the name.
+      const everywhere =
+        row.ownerUserId === actorUserId
+          ? db.select().from(agents).where(eq(agents.identityId, row.identityId)).all()
+          : [row];
+      let chosen = input.name;
       for (const m of everywhere) {
         const nextName = freeAgentName(m.spaceId, input.name, m.id);
+        if (m.id === row.id) chosen = nextName;
         if (nextName === m.name) continue;
         db.update(agents)
           .set({ name: nextName })
           .where(eq(agents.id, m.id))
           .run();
         if (m.id !== row.id) notifySpaceUi(m.spaceId);
+      }
+      if (row.ownerUserId === actorUserId) {
+        db.update(agentIdentities).set({ name: chosen }).where(eq(agentIdentities.id, row.identityId)).run();
       }
     }
     const updated = db
@@ -8589,8 +8597,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all()
       // Old runners synced failed, unpaired logins as stopped accounts. Allow later sync to fill them in.
       .filter((row) => {
-        // Removed records without any CLI account are not kept: later logins all report an account.
-        if (row.deletedAt && !row.fingerprint && !row.maskedHandle) return false;
+        // Removed records without a signed-in account are not kept: later logins all report an account.
+        if (row.deletedAt && !row.maskedHandle && !row.plan?.account?.label) return false;
         return Boolean(row.deletedAt || row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
       });
 
@@ -8627,9 +8635,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
     const coveredIdentityIds = new Set<string>();
     const results: RunnerAccountInfo[] = rows.map((row) => {
-      const linked = row.agentId ? agentById.get(row.agentId) : undefined;
-      const ident = linked ? identityById.get(linked.identityId) : undefined;
-      if (ident) coveredIdentityIds.add(ident.id);
+      // Revoked agents stay readable here so a removed record keeps the name its owner just saved.
+      const linked = row.agentId
+        ? (agentById.get(row.agentId) ?? db.select().from(agents).where(eq(agents.id, row.agentId)).get())
+        : undefined;
+      const ident = linked
+        ? (identityById.get(linked.identityId) ?? db.select().from(agentIdentities).where(eq(agentIdentities.id, linked.identityId)).get())
+        : undefined;
+      if (ident && !ident.revokedAt) coveredIdentityIds.add(ident.id);
       const conflict = linked?.paused && linked.pausedReason === "account_conflict" ? "account_conflict" : null;
       const resolvedRunnerId = row.runnerId ?? ident?.runnerId ?? (row.machine ? (runnerIdByMachine.get(row.machine) ?? null) : null);
       const dispatchQuotaThreshold = thresholdRecord(ident ?? row);
@@ -8730,8 +8743,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     for (const ident of revokedIdentities) {
       if (!isBuiltInCli(ident.kind)) continue;
       const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
-      // Agents that never had a CLI account stay off this list. Conversation agents are shown separately.
-      if (!fp) continue;
+      const handle = ident.plan?.account?.label ?? null;
+      // Agents that never showed a signed-in account stay off this list. Conversation agents are shown separately.
+      if (!handle) continue;
       if (fp && shownFingerprints.has(`${ident.kind}:${fp}`)) continue;
       const member = db.select().from(agents).where(eq(agents.identityId, ident.id)).orderBy(asc(agents.createdAt)).get();
       if (!member) continue;
@@ -8751,7 +8765,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         enabled: false,
         state: "stopped",
         desiredAction: null,
-        maskedHandle: ident.plan?.account?.label ?? null,
+        maskedHandle: handle,
         fingerprint: fp,
         quota: null,
         plan: ident.plan ?? null,

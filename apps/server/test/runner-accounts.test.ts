@@ -323,4 +323,38 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
     const live = (list.json().accounts as { fingerprint: string | null; deletedAt: string | null }[]).filter((row) => !row.deletedAt && row.fingerprint === "samefp0123456789");
     expect(live).toHaveLength(1);
   });
+
+  it("renames a revoked agent so a later login can reuse the old name", async () => {
+    const created = await createAgent("old-cli", "claude-code");
+    const sync = await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${created.token}` },
+      payload: {
+        accountId: "old-cli",
+        label: "Old CLI",
+        kind: "claude-code",
+        machine: "mac-mini",
+        agentId: created.agent.id,
+        enabled: true,
+        state: "online",
+        maskedHandle: "claude-code · ol***d@example.com",
+        fingerprint: "revokedrename0001",
+      },
+    });
+    expect(sync.statusCode).toBe(200);
+    expect((await admin.delete(`/api/spaces/${spaceId}/agents/${created.agent.id}/token`)).statusCode).toBeLessThan(300);
+
+    const renamed = await admin.patch(`/api/spaces/${spaceId}/agents/${created.agent.id}`, { name: "freed-name" });
+    expect(renamed.statusCode).toBe(200);
+    expect(renamed.json().agent.name).toBe("freed-name");
+
+    const listed = (await admin.get(`/api/spaces/${spaceId}/agents?includeRevoked=1`)).json().agents as { id: string; name: string; revokedAt: string | null }[];
+    expect(listed.find((agent) => agent.id === created.agent.id)).toMatchObject({ name: "freed-name" });
+    expect(listed.find((agent) => agent.id === created.agent.id)?.revokedAt).toBeTruthy();
+
+    const accounts = (await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { fingerprint: string | null; agentName: string | null; label: string }[];
+    const removed = accounts.find((account) => account.fingerprint === "revokedrename0001");
+    expect(removed?.agentName || removed?.label).toBe("freed-name");
+  });
 });

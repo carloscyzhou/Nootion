@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, SquarePen, Trash2 } from "lucide-react";
 import {
   estimateTaskTokens,
   LOW,
@@ -200,10 +200,13 @@ export function QuotaView({
     },
   });
 
+  /** Saves a new agent name and keeps the editor open when the server refuses it. */
+  const saveRename = (row: UnifiedAccountRow, name: string) => renameAccount.mutateAsync({ row, name });
+
   const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
   const rows = grouped.allRows;
-  /** Removed CLI records that once had an account. Records with no fingerprint and no handle are dropped. */
-  const disconnected = accounts.filter((account) => account.deletedAt && (account.fingerprint || account.maskedHandle));
+  /** Removed CLI records that once showed a signed-in account. Fingerprint-only leftovers stay hidden. */
+  const disconnected = accounts.filter((account) => account.deletedAt && Boolean(account.maskedHandle || account.plan?.account?.label));
   const seenConversations = new Set(grouped.removed.map((row) => row.key));
   const removedConversations = [
     ...grouped.removed,
@@ -212,6 +215,7 @@ export function QuotaView({
       .filter(
         (agent) =>
           agent.scope === "conversation" &&
+          !agent.parentAgentId &&
           agent.ownerUserId === userId &&
           (agent.revokedAt || agent.archived || agent.status === "offline") &&
           !seenConversations.has(agent.identityId),
@@ -297,7 +301,7 @@ export function QuotaView({
               saveThreshold.reset();
               setThresholdTarget(row);
             }}
-            onRenameAccount={(row, name) => renameAccount.mutate({ row, name })}
+            onRenameAccount={(row, name) => saveRename(row, name)}
           />
         </Section>
 
@@ -329,7 +333,7 @@ export function QuotaView({
                     saveThreshold.reset();
                     setThresholdTarget(row);
                   }}
-                  onRename={row.shown ? (name) => renameAccount.mutate({ row, name }) : undefined}
+                  onRename={row.shown ? (name) => saveRename(row, name) : undefined}
                 />
               ))}
             </ul>
@@ -356,11 +360,12 @@ export function QuotaView({
                 <ul className="divide-y divide-line border-t border-line">
                   {disconnected.map((account) => {
                     const agent = account.agentId ? spaces.flatMap((space) => space.allAgents).find((item) => item.id === account.agentId) : null;
+                    const shownName = agent?.name || account.agentName || account.label;
                     return (
                       <li key={account.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-disconnected-account={account.id}>
                         <div className="min-w-0 flex-1">
-                          <p className="truncate text-sm font-medium text-ink" title={account.agentName || account.label}>
-                            {account.agentName || account.label}
+                          <p className="truncate text-sm font-medium text-ink" title={shownName}>
+                            {shownName}
                           </p>
                           <p className="truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
                             {account.maskedHandle || account.kind}
@@ -371,8 +376,8 @@ export function QuotaView({
                             name={agent.name}
                             busy={renameAccount.isPending}
                             onRename={(name) =>
-                              renameAccount.mutate({
-                                row: {
+                              saveRename(
+                                {
                                   key: agent.identityId,
                                   name: agent.name,
                                   kind: agent.kind,
@@ -387,7 +392,7 @@ export function QuotaView({
                                   thresholdReached: false,
                                 },
                                 name,
-                              })
+                              )
                             }
                           />
                         )}
@@ -403,12 +408,13 @@ export function QuotaView({
                         <p className="truncate text-xs text-dim">{t("agents.quota.conversationAgent")}</p>
                       </div>
                       {row.shown && row.shown.ownerUserId === userId && (
-                        <RemovedRename name={row.name} busy={renameAccount.isPending} onRename={(name) => renameAccount.mutate({ row, name })} />
+                        <RemovedRename name={row.name} busy={renameAccount.isPending} onRename={(name) => saveRename(row, name)} />
                       )}
                     </li>
                   ))}
                 </ul>
               )}
+              <ErrorText error={renameAccount.error} />
             </div>
           </Section>
         )}
@@ -731,24 +737,23 @@ function RowMain({
 }
 
 /** Compact rename control for a removed agent, so a later login can reuse the old name. */
-function RemovedRename({ name, busy, onRename }: { name: string; busy: boolean; onRename: (name: string) => void }) {
+function RemovedRename({ name, busy, onRename }: { name: string; busy: boolean; onRename: (name: string) => void | Promise<unknown> }) {
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState(name);
   if (!editing) {
     return (
-      <Button
-        size="sm"
-        variant="plain"
+      <IconButton
+        label={t("agents.accounts.rename")}
         disabled={busy}
-        className="h-7 shrink-0 px-2"
+        className="size-8 rounded-lg"
         onClick={() => {
           setDraft(name);
           setEditing(true);
         }}
         data-removed-rename
       >
-        {t("agents.accounts.rename")}
-      </Button>
+        <SquarePen size={16} />
+      </IconButton>
     );
   }
   return (
@@ -757,19 +762,31 @@ function RemovedRename({ name, busy, onRename }: { name: string; busy: boolean; 
       onSubmit={(event) => {
         event.preventDefault();
         const next = draft.trim();
-        if (next && next !== name) onRename(next);
-        setEditing(false);
+        if (!next || next === name) {
+          setEditing(false);
+          return;
+        }
+        void Promise.resolve(onRename(next)).then(
+          () => setEditing(false),
+          () => undefined,
+        );
       }}
     >
       <input
         value={draft}
         onChange={(event) => setDraft(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === "Escape") {
+            event.preventDefault();
+            setEditing(false);
+          }
+        }}
         className="h-8 w-28 rounded-lg border border-line bg-canvas px-2 text-xs text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
         maxLength={80}
         autoFocus
         data-removed-rename-input
       />
-      <Button size="sm" type="submit" disabled={busy || !draft.trim()} className="h-7 px-2">
+      <Button size="sm" type="submit" disabled={busy || !draft.trim()} className="h-8 px-2">
         {t("common.save")}
       </Button>
     </form>
