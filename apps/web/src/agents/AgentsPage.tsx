@@ -1179,7 +1179,6 @@ function AgentsDetailChrome({
             <PanelLeftOpen size={16} />
           </IconButton>
         )}
-        {!inside && view !== QUOTA && <div className="hidden min-w-0 shrink-0 @2xl:block">{viewSegments()}</div>}
         {inside ? (
           <button
             type="button"
@@ -1193,6 +1192,7 @@ function AgentsDetailChrome({
         ) : (
           <div className={`flex min-w-0 items-center gap-1.5 ${compact ? "max-md:hidden" : ""}`}>
             <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight">{place}</h1>
+            {view !== QUOTA && <div className="hidden shrink-0 @2xl:block">{viewSegments()}</div>}
             {project && (
               <IconButton label={t("agents.project.settings")} onClick={() => onEditProject(project)} className="size-8" data-edit-project={project.name}>
                 <Settings2 size={16} />
