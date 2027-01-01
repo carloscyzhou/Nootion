@@ -38,7 +38,7 @@ import { formatWorkDirBytes, keyLoginText, groupAccountsByRunnerAndCli, runnerNe
 import { ConnectAgentsDialog } from "../src/agents/ConnectAgents";
 import { blocksOf } from "../src/agents/RichText";
 import { mentionedAgents } from "../src/agents/Mentions";
-import { defaultOf, effortWith, settingsDefaultModel } from "../src/agents/ModelPicker";
+import { ModelPicker, defaultOf, effortWith, settingsDefaultModel } from "../src/agents/ModelPicker";
 import { hasSavedCliOrder, moveCliKind, placeCliKind, readCliOrder, reorderDisplayedCliKinds, shiftDisplayedCliKind, sortAgentsForPicker } from "../src/agents/cliOrder";
 import { asOne, withoutItem } from "../src/agents/NewTask";
 import { foldTalks, groupFeedByTask, newestFirst, sentence, Timeline } from "../src/agents/Timeline";
@@ -561,6 +561,14 @@ it("redacts OAuth URLs, cookies, bearer tokens, and private keys before reportin
 
 describe("what runs where nothing is chosen", () => {
   const tuning = { model: true, models: [{ id: "claude-opus-5-6" }, { id: "claude-haiku-5-5" }], efforts: ["low", "medium", "high"], defaults: { model: "claude-opus-5-6" } };
+  it("sets a concrete agent default and labels inherited selections with it", () => {
+    const picker = (model: string, setsDefault: boolean, usual?: string) =>
+      renderToStaticMarkup(createElement(ModelPicker, { agent: { model, effort: "", tuning }, setsDefault, usual, disabled: false, onChange: () => {} }));
+    expect(picker("", true)).toContain("Default model: Choose a model");
+    expect(picker("claude-haiku-5-5", true)).toContain("Default model: Claude Haiku 5.5");
+    expect(picker("", false, "claude-haiku-5-5")).toContain("Default (Claude Haiku 5.5)");
+  });
+
   it("is said as the runner decides it, by the size of the task and the settings of the computer", () => {
     expect(defaultOf({ model: "", effort: "", tuning })).toEqual({ model: "claude-opus-5-6", effort: "medium" });
     expect(defaultOf({ model: "", effort: "", tuning }, { title: "Fix a typo" })).toEqual({ model: "claude-haiku-5-5", effort: "low" });

@@ -3346,6 +3346,8 @@ export const en = {
   "agents.work.stopped": "Stopped",
   "agents.work.finished": "Finished",
   "agents.work.subs": "Sub-agents",
+  "agents.model.setting": "Default model",
+  "agents.model.choose": "Choose a model",
   "agents.model": "Model",
   "agents.model.default": "Default",
   "agents.model.reconnect": "Run the connect command again on this computer to choose the model and the thinking effort.",

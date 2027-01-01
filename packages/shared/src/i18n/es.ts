@@ -3371,6 +3371,8 @@ export const es: Catalogue = {
   "agents.work.stopped": "Detenidas",
   "agents.work.finished": "Terminadas",
   "agents.work.subs": "Subagentes",
+  "agents.model.setting": "Modelo predeterminado",
+  "agents.model.choose": "Elegir modelo",
   "agents.model": "Modelo",
   "agents.model.default": "Predeterminado",
   "agents.model.reconnect": "Vuelve a ejecutar el comando de conexión en este equipo para elegir el modelo y el esfuerzo de razonamiento.",

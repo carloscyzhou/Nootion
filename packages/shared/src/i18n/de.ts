@@ -3375,6 +3375,8 @@ export const de: Catalogue = {
   "agents.work.stopped": "Angehalten",
   "agents.work.finished": "Erledigt",
   "agents.work.subs": "Unteragenten",
+  "agents.model.setting": "Standardmodell",
+  "agents.model.choose": "Modell auswählen",
   "agents.model": "Modell",
   "agents.model.default": "Standard",
   "agents.model.reconnect": "Führe den Verbindungsbefehl auf diesem Computer erneut aus, um Modell und Denkaufwand zu wählen.",

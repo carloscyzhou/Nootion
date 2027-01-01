@@ -3283,6 +3283,8 @@ export const zh: Catalogue = {
   "agents.work.stopped": "停下等待",
   "agents.work.finished": "已完成",
   "agents.work.subs": "子 Agent",
+  "agents.model.setting": "默认模型",
+  "agents.model.choose": "选择模型",
   "agents.model": "模型",
   "agents.model.default": "默认",
   "agents.model.reconnect": "在这台电脑上重新运行一次连接命令，就能选择模型和思考强度。",

@@ -469,8 +469,8 @@ function Settings({
           {tuning || agent.model || agent.effort ? (
             <>
               {canChooseModel(agent) && (
-                <Line label={t("agents.model")} data-agent-model="">
-                  <ModelPicker agent={agent} disabled={!canEdit} onChange={update} className="mx-0" />
+                <Line label={t("agents.model.setting")} data-agent-model="">
+                  <ModelPicker setsDefault agent={agent} disabled={!canEdit} onChange={update} className="mx-0" />
                 </Line>
               )}
               {canChooseEffort(agent) && (
@@ -506,7 +506,7 @@ function Settings({
                 <span className="shrink-0 font-medium text-ink">{t(labelKey)}</span>
                 <span className="flex min-w-0 max-w-full flex-1 flex-wrap items-center justify-end gap-x-3 gap-y-1">
                   {canChooseModel(presetAgent) && (
-                    <ModelPicker agent={presetAgent} task={sample} disabled={!canEdit} onChange={setPreset} className="mx-0" />
+                    <ModelPicker agent={presetAgent} usual={agent.model} task={sample} disabled={!canEdit} onChange={setPreset} className="mx-0" />
                   )}
                   {canChooseEffort(presetAgent) && (
                     <EffortPicker agent={presetAgent} task={sample} disabled={!canEdit} onChange={setPreset} className="mx-0" />

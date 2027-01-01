@@ -3374,6 +3374,8 @@ export const fr: Messages = {
   "agents.work.stopped": "Arrêtées",
   "agents.work.finished": "Terminées",
   "agents.work.subs": "Sous-agents",
+  "agents.model.setting": "Modèle par défaut",
+  "agents.model.choose": "Choisir un modèle",
   "agents.model": "Modèle",
   "agents.model.default": "Par défaut",
   "agents.model.reconnect": "Relancez la commande de connexion sur cet ordinateur pour choisir le modèle et l’effort de réflexion.",

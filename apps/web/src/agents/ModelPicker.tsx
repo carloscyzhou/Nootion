@@ -67,11 +67,11 @@ interface Props {
 }
 
 /** Its model: each once, the usual one first, then by series; found by its other names too. */
-export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange, className, chip }: Props) {
+export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange, className, chip, setsDefault }: Props & { setsDefault?: boolean }) {
   const { model, effort } = chosenModel(agent);
   const models = agent.tuning?.models ?? [];
   // Shown is what would run if this one were not chosen.
-  const usual = elsewhere || defaultOf({ ...agent, model: "" }, task).model;
+  const usual = setsDefault ? "" : elsewhere || defaultOf({ ...agent, model: "" }, task).model;
   const own = model && !models.some((m) => m.id === model) ? [{ value: model, label: modelName(model), keywords: model }] : [];
   return (
     <Picker
@@ -81,20 +81,23 @@ export function ModelPicker({ agent, task, usual: elsewhere, disabled, onChange,
       disabled={disabled}
       menuWidth={360}
       className={className}
-      label={t("agents.model")}
+      label={t(setsDefault ? "agents.model.setting" : "agents.model")}
+      placeholder={setsDefault ? t("agents.model.choose") : undefined}
       options={[
-        {
-          value: "",
-          label: defaultText(usual && (models.find((m) => m.id === usual || m.aliases?.includes(usual))?.name ?? modelName(usual))),
-          keywords: usual,
-          extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={usual || undefined} />,
-        },
+        ...(setsDefault ? [] : [
+          {
+            value: "",
+            label: defaultText(usual && (models.find((m) => m.id === usual || m.aliases?.includes(usual))?.name ?? modelName(usual))),
+            keywords: usual,
+            extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={usual || undefined} />,
+          },
+        ]),
         ...own,
         ...[...models]
           .sort((a, b) => modelVendorIndex(a.id) - modelVendorIndex(b.id) || (a.name ?? a.id).localeCompare(b.name ?? b.id))
           .map((m) => ({
             value: m.id,
-            label: m.name ?? m.id,
+            label: m.name ?? modelName(m.id),
             group: m.group,
             keywords: [m.id, ...(m.aliases ?? [])].join(" "),
             extra: <QuotaRing plan={agent.plan} quota={agent.quota} kind={agent.kind} model={m.id} />,
@@ -467,7 +470,7 @@ export function AgentCascadeMenu({
                       isFocusedModel ? "bg-fill" : "hover:bg-fill"
                     }`}
                   >
-                    <span className="min-w-0 flex-1 truncate">{m.name ?? m.id}</span>
+                    <span className="min-w-0 flex-1 truncate">{m.name ?? modelName(m.id)}</span>
                     <QuotaRing plan={activeAgent.plan} quota={activeAgent.quota} kind={activeAgent.kind} model={m.id} />
                     {hasEfforts ? (
                       <ChevronRight size={13} className="hidden shrink-0 text-dim sm:block" aria-hidden />
@@ -478,7 +481,7 @@ export function AgentCascadeMenu({
                   {hasEfforts && (
                     <button
                       type="button"
-                      aria-label={`${m.name ?? m.id} ${t("agents.effort")}`}
+                      aria-label={`${m.name ?? modelName(m.id)} ${t("agents.effort")}`}
                       onClick={() => {
                         setActiveModelId(m.id);
                         setMobileStep("effort");

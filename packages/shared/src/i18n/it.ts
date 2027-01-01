@@ -3370,6 +3370,8 @@ export const it: Catalogue = {
   "agents.work.stopped": "Ferme",
   "agents.work.finished": "Completate",
   "agents.work.subs": "Sotto-agenti",
+  "agents.model.setting": "Modello predefinito",
+  "agents.model.choose": "Scegli un modello",
   "agents.model": "Modello",
   "agents.model.default": "Predefinito",
   "agents.model.reconnect": "Esegui di nuovo il comando di connessione su questo computer per scegliere il modello e lo sforzo di ragionamento.",
