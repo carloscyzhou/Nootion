@@ -1,6 +1,8 @@
 import { visibleCliKinds, visibleCli } from "../src/agents/cliOrder";
 import { describe, expect, it } from "vitest";
-import { buildRunnerCommand, pairingCodeFromCommand, predictedAccountId, type BuildRunnerCommandInput } from "../src/agents/RunnerGuide";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { RunnerGuide, buildRunnerCommand, pairingCodeFromCommand, predictedAccountId, type BuildRunnerCommandInput } from "../src/agents/RunnerGuide";
 
 const base: BuildRunnerCommandInput = {
   mode: "login",
@@ -18,10 +20,11 @@ const base: BuildRunnerCommandInput = {
 };
 
 describe("RunnerGuide command builder", () => {
-  it("offers only maintained providers while preserving legacy command generation", () => {
-    expect(visibleCliKinds).toEqual(["codex", "grok-build", "antigravity"]);
-    expect(visibleCli("claude-code")).toBe(false);
+  it("offers Claude Code in the accounts and terminal guide", () => {
+    expect(visibleCliKinds).toEqual(["codex", "claude-code", "grok-build", "antigravity"]);
+    expect(visibleCli("claude-code")).toBe(true);
     expect(visibleCli("gemini-cli")).toBe(false);
+    expect(renderToStaticMarkup(createElement(RunnerGuide, { windows: false }))).toContain('data-guide-cli="claude-code"');
   });
   it("extracts pairing code from connect command", () => {
     expect(pairingCodeFromCommand("curl -fsSL https://nootion.example.com/api/agents/connect/ABCDEFGHJKLMNPQRSTUV | sh")).toBe("ABCDEFGHJKLMNPQRSTUV");

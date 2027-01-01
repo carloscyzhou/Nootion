@@ -4,7 +4,7 @@ import { AGENT_CLI_KINDS, isApiKeyAccountLabel, leastLeft, modelVendorKind, type
 export const CLI_ORDER_KEY = "nootion-cli-order";
 
 /** Limit new UI choices without changing registered accounts or persisted order. */
-export const visibleCliKinds: readonly AgentCliKind[] = ["codex", "grok-build", "antigravity"];
+export const visibleCliKinds: readonly AgentCliKind[] = ["codex", "claude-code", "grok-build", "antigravity"];
 export const visibleCli = (kind: string) => visibleCliKinds.some((k) => k === kind);
 
 export const DEFAULT_CLI_ORDER: AgentCliKind[] = [...AGENT_CLI_KINDS];

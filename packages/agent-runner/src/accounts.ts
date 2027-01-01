@@ -531,8 +531,8 @@ function checkApiKeyLogin(kind: AgentKind, result: LoginRunnerResult & { output?
   const text = `${result.output ?? ""} ${result.error ?? ""}`;
   if (kind === "claude-code") {
     try {
-      const parsed = JSON.parse(text.trim().split("\n").filter(Boolean).at(-1) ?? "") as { loggedIn?: boolean };
-      if (parsed.loggedIn) return { ok: true, status: 0 };
+      const parsed = JSON.parse(result.output ?? result.error ?? "") as { loggedIn?: boolean };
+      if (result.ok && parsed.loggedIn === true) return { ok: true, status: 0 };
     } catch {
       // Fall through to the shared failure.
     }
@@ -550,12 +550,13 @@ function checkApiKeyLogin(kind: AgentKind, result: LoginRunnerResult & { output?
 
 /**
  * Runs a short CLI login/status command without printing secrets.
- * Combined stdout and stderr are returned in `error` so the caller can read the status text; `ok` follows the exit code.
+ * Keep stdout separate for JSON status commands and bound the combined text used for diagnostics.
  */
 function runCliLogin(binary: string, args: string[], env: NodeJS.ProcessEnv, stdin?: string): Promise<LoginRunnerResult & { output?: string }> {
   return new Promise((resolve) => {
     const child = spawn(binary, args, { env, stdio: ["pipe", "pipe", "pipe"] });
     let out = "";
+    let stdout = "";
     const timer = setTimeout(() => {
       try {
         child.kill("SIGKILL");
@@ -566,10 +567,11 @@ function runCliLogin(binary: string, args: string[], env: NodeJS.ProcessEnv, std
     }, 30_000);
     timer.unref?.();
     child.stderr?.on("data", (buf) => {
-      out += String(buf);
+      out = (out + String(buf)).slice(0, 400);
     });
     child.stdout?.on("data", (buf) => {
-      out += String(buf);
+      stdout = (stdout + String(buf)).slice(0, 16_384);
+      out = (out + String(buf)).slice(0, 400);
     });
     child.on("error", (e) => {
       clearTimeout(timer);
@@ -577,8 +579,7 @@ function runCliLogin(binary: string, args: string[], env: NodeJS.ProcessEnv, std
     });
     child.on("close", (code) => {
       clearTimeout(timer);
-      const text = out.trim().slice(0, 400);
-      resolve({ ok: code === 0, status: code, error: text, output: text });
+      resolve({ ok: code === 0, status: code, error: out.trim(), output: stdout.trim() });
     });
     child.stdin?.on("error", () => {
       clearTimeout(timer);
