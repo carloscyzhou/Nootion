@@ -766,18 +766,33 @@ export function isolatedCliSpawnEnv(
   return nextEnv;
 }
 
-/** Points pnpm/npm at the machine package store so isolated CLI homes do not download a second copy. */
+/** Points package managers, language caches, and browser binaries at the host machine's shared stores so isolated CLI homes do not duplicate gigabytes of caches. */
 export function sharedPackageStoreEnv(realHome: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const isMac = process.platform === "darwin";
+  const cacheRoot = isMac ? path.join(realHome, "Library", "Caches") : path.join(realHome, ".cache");
   const store =
     env.PNPM_STORE_DIR?.trim() ||
     env.npm_config_store_dir?.trim() ||
-    (process.platform === "darwin" ? path.join(realHome, "Library", "pnpm", "store") : path.join(realHome, ".local", "share", "pnpm", "store"));
+    (isMac ? path.join(realHome, "Library", "pnpm", "store") : path.join(realHome, ".local", "share", "pnpm", "store"));
   const cache = env.npm_config_cache?.trim() || path.join(realHome, ".npm");
   return {
     PNPM_STORE_DIR: store,
     npm_config_store_dir: store,
     npm_config_cache: cache,
-    PNPM_HOME: process.platform === "darwin" ? path.join(realHome, "Library", "pnpm") : path.join(realHome, ".local", "share", "pnpm"),
+    PNPM_HOME: env.PNPM_HOME?.trim() || (isMac ? path.join(realHome, "Library", "pnpm") : path.join(realHome, ".local", "share", "pnpm")),
+    YARN_CACHE_FOLDER: env.YARN_CACHE_FOLDER?.trim() || path.join(cacheRoot, "Yarn"),
+    BUN_INSTALL_CACHE_DIR: env.BUN_INSTALL_CACHE_DIR?.trim() || path.join(realHome, ".bun", "install", "cache"),
+    COREPACK_HOME: env.COREPACK_HOME?.trim() || path.join(cacheRoot, "node", "corepack"),
+    PIP_CACHE_DIR: env.PIP_CACHE_DIR?.trim() || path.join(cacheRoot, "pip"),
+    UV_CACHE_DIR: env.UV_CACHE_DIR?.trim() || path.join(cacheRoot, "uv"),
+    PLAYWRIGHT_BROWSERS_PATH: env.PLAYWRIGHT_BROWSERS_PATH?.trim() || path.join(cacheRoot, "ms-playwright"),
+    PUPPETEER_CACHE_DIR: env.PUPPETEER_CACHE_DIR?.trim() || path.join(cacheRoot, "puppeteer"),
+    CYPRESS_CACHE_FOLDER: env.CYPRESS_CACHE_FOLDER?.trim() || path.join(cacheRoot, "Cypress"),
+    ELECTRON_CACHE: env.ELECTRON_CACHE?.trim() || path.join(cacheRoot, "electron"),
+    GOMODCACHE: env.GOMODCACHE?.trim() || path.join(realHome, "go", "pkg", "mod"),
+    GOCACHE: env.GOCACHE?.trim() || path.join(cacheRoot, "go-build"),
+    CARGO_HOME: env.CARGO_HOME?.trim() || path.join(realHome, ".cargo"),
+    TURBO_CACHE_DIR: env.TURBO_CACHE_DIR?.trim() || path.join(cacheRoot, "turbo"),
   };
 }
 
