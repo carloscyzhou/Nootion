@@ -1350,7 +1350,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ? CHAT_WAKEUP_MAX_REVIEW
           : status === "unresponsive"
             ? CHAT_WAKEUP_MAX_UNRESPONSIVE
-            : status === "recovered"
+            : status === "recovered" || status === "done"
               ? 0
               : 1;
     const lastApproved = task.rounds?.filter((r) => r.reviewDecision === "approve").at(-1)?.finishedAt;
