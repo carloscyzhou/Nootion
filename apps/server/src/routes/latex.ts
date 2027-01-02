@@ -30,6 +30,7 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { ImportLimitError, MIME, unzip } from "../import-files.js";
 import {
   changeLatexFiles,
+  createManualLatexSnapshot,
   diffLatexVersion,
   latestLatexPdf,
   latexFile,
@@ -47,6 +48,12 @@ import {
   updateLatexProject,
   type LatexBody,
 } from "../latex.js";
+import {
+  flushLatexProjectCollab,
+  readLatexCollabText,
+  syncLatexFileToCollab,
+  syncLatexProjectToCollab,
+} from "../collab.js";
 import { compileLatex } from "../latex-engine.js";
 import { parseSynctex, synctexForward, synctexReverse, type Synctex } from "../latex-parse.js";
 import { assertUnlocked } from "../locks.js";
@@ -130,7 +137,8 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
   app.get<Project>("/:id/file", async (req) => {
     const { page } = access(req);
     const row = latexFile(db, page.id, parseBody(latexPathQuery, req.query).path);
-    return { file: { ...toLatexFile(row), content: row.content } };
+    const liveContent = row.kind === "text" ? readLatexCollabText(app.collab, page.id, row.path) : undefined;
+    return { file: { ...toLatexFile(row), content: liveContent ?? row.content } };
   });
 
   // A file as it is, pictures shown by the browser.
@@ -149,7 +157,9 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
   app.put<Project>("/:id/file", { bodyLimit: 16 * 1024 * 1024 }, async (req) => {
     const { page, by } = editing(req);
     const { path: at, content, baseVersion } = parseBody(writeLatexFileInput, req.body);
-    return { file: toLatexFile(changeLatexFiles(db, page.id, { ...by, change: "edit" }, (files) => files.put(at, { kind: "text", content }, { baseVersion }))) };
+    const saved = changeLatexFiles(db, page.id, { ...by, change: "edit" }, (files) => files.put(at, { kind: "text", content }, { baseVersion }));
+    await syncLatexFileToCollab(app.collab, page.id, at, content);
+    return { file: toLatexFile(saved) };
   });
 
   app.post<Project>("/:id/folder", async (req) => {
@@ -163,6 +173,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     const { page, by } = editing(req);
     const { from, to } = parseBody(moveLatexFileInput, req.body);
     changeLatexFiles(db, page.id, { ...by, change: "move" }, (files) => files.move(from, to));
+    await syncLatexProjectToCollab(app.collab, db, page.id);
     return { project: latexProject(db, page.id), files: listLatexFiles(db, page.id) };
   });
 
@@ -171,6 +182,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     const { page, by } = editing(req);
     const { path: at } = parseBody(latexPathQuery, req.query);
     changeLatexFiles(db, page.id, { ...by, change: "delete" }, (files) => files.remove(at));
+    await syncLatexProjectToCollab(app.collab, db, page.id);
     return { ok: true };
   });
 
@@ -182,7 +194,9 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     return holdFiles([fileId], () =>
       withUpload(req, maxUploadMb, async (sent) => {
         const body = await bodyOf(at, sent.disk, sent.size, fileId, sent.mimeType);
-        return { file: toLatexFile(changeLatexFiles(db, page.id, { ...by, change: "edit" }, (files) => files.put(at, body))) };
+        const saved = changeLatexFiles(db, page.id, { ...by, change: "edit" }, (files) => files.put(at, body));
+        if (body.kind === "text") await syncLatexFileToCollab(app.collab, page.id, at, body.content);
+        return { file: toLatexFile(saved) };
       }),
     );
   });
@@ -231,6 +245,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
                 if (main) updateLatexProject(tx, page.id, { mainFile: main });
               }
             });
+            await syncLatexProjectToCollab(app.collab, db, page.id);
             return { imported: found.length, skipped, project: latexProject(db, page.id), files: listLatexFiles(db, page.id) };
           },
         );
@@ -243,7 +258,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
   app.get<Project>("/:id/export", async (req, reply) => {
     const { page } = access(req);
     const zip = new yazl.ZipFile();
-    for (const f of latexSources(db, dataDir, page.id)) {
+    for (const f of latexSources(db, dataDir, page.id, (p) => readLatexCollabText(app.collab, page.id, p))) {
       if (f.kind === "folder") zip.addEmptyDirectory(f.path);
       else zip.addBuffer(Buffer.from((await f.data()) ?? ""), f.path);
     }
@@ -266,7 +281,11 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     if (compiling.has(page.id)) throw new HttpError(409, "compiling", t("latex.error.compiling"));
     compiling.add(page.id);
     try {
-      const run = await compileLatex(app.config, { compiler, mainFile, files: latexSources(db, dataDir, page.id) });
+      const run = await compileLatex(app.config, {
+        compiler,
+        mainFile,
+        files: latexSources(db, dataDir, page.id, (p) => readLatexCollabText(app.collab, page.id, p)),
+      });
       // The project may have been deleted meanwhile.
       access(req, "editor");
       const { log: _log, ...saved } = await saveLatexCompile(db, dataDir, page.id, user.id, mainFile, compiler, run);
@@ -337,6 +356,13 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<Project>("/:id/history", async (req) => ({ versions: listLatexVersions(db, access(req).page.id) }));
 
+  app.post<Project>("/:id/history", async (req) => {
+    const { page, by } = editing(req);
+    flushLatexProjectCollab(app.collab, db, page.id, by.userId);
+    const version = createManualLatexSnapshot(db, page.id, by);
+    return { version, versions: listLatexVersions(db, page.id) };
+  });
+
   app.get<Version>("/:id/history/:versionId", async (req) => ({ files: latexVersionFiles(db, access(req).page.id, req.params.versionId) }));
 
   app.get<Version>("/:id/history/:versionId/diff", async (req) => {
@@ -348,6 +374,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
   app.post<Version>("/:id/history/:versionId/restore", async (req) => {
     const { page, by } = editing(req);
     restoreLatexVersion(db, page.id, req.params.versionId, by);
+    await syncLatexProjectToCollab(app.collab, db, page.id);
     return { project: latexProject(db, page.id), files: listLatexFiles(db, page.id) };
   });
 };

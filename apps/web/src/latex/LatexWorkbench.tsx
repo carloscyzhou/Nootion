@@ -3,9 +3,11 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  History,
   Loader2,
   Lock,
   LockOpen,
+  MessageSquare,
   MoreHorizontal,
   PanelLeft,
   PanelRight,
@@ -17,6 +19,7 @@ import {
 import {
   atLeast,
   LATEX_COMPILERS,
+  parseLatexCommentAnchor,
   t,
   type LatexCompile,
   type LatexCompiler,
@@ -24,6 +27,7 @@ import {
   type PageDetail,
 } from "@nootion/shared";
 import { api } from "../lib/api";
+import { useSession } from "../lib/session";
 import { keys, useRefreshPages, useWorkspacePages } from "../lib/queries";
 import { PageGlyph } from "../lib/icons";
 import { focusTitle, takeNewPage, useNameNewPages } from "../lib/newPage";
@@ -43,14 +47,19 @@ import {
   latexKeys,
   moveLatexFile,
   saveLatexFile,
+  synctexForward,
+  synctexReverse,
   updateLatexSettings,
   uploadLatexFile,
   useLatexFile,
   useLatexProject,
 } from "./api";
-import { LatexEditor, type JumpTarget } from "./LatexEditor";
+import { useComments } from "../comments/queries";
+import { LatexCommentsPanel } from "./LatexCommentsPanel";
+import { LatexEditor, type EditorLineComment, type InlineCommentDraft, type JumpTarget } from "./LatexEditor";
 import { LatexFileTree } from "./LatexFileTree";
-import { LatexPreview } from "./LatexPreview";
+import { LatexHistoryDialog } from "./LatexHistoryDialog";
+import { LatexPreview, type PdfSyncTarget } from "./LatexPreview";
 import { isTexFile, joinLatexPath, resolveProblemFile } from "./tree";
 
 const TREE_WIDTH_KEY = "nootion.latex.treeWidth";
@@ -71,20 +80,29 @@ type MobileTab = "files" | "editor" | "preview";
 export function LatexWorkbench({ page }: { page: PageDetail }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const { user } = useSession();
   const refreshPages = useRefreshPages();
   const workspacePages = useWorkspacePages(page.workspaceId);
   const nameNewPages = useNameNewPages().enabled;
 
   const canWrite = atLeast(page.role, "editor");
   const canEdit = canWrite && !page.locked;
+  const canComment = atLeast(page.role, "commenter");
   const canManage = page.role === "full";
 
   const projectQuery = useLatexProject(page.id);
+  const commentsQuery = useComments(page.id);
   const data = projectQuery.data;
 
   const [title, setTitle] = useState(page.title);
   const titleRef = useRef<HTMLInputElement>(null);
   const [sharing, setSharing] = useState(false);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
+  const [commentDraft, setCommentDraft] = useState<InlineCommentDraft | null>(null);
+  const [pdfSyncTarget, setPdfSyncTarget] = useState<PdfSyncTarget | null>(null);
+  const [collabUnsynced, setCollabUnsynced] = useState(0);
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
@@ -168,6 +186,27 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
       (p) => resolveProblemFile(p.file, data.files, data.project.mainFile) === activeFile.path,
     );
   }, [activeFile, data]);
+
+  const openCommentCount = useMemo(
+    () => (commentsQuery.data ?? []).filter((th) => !th.resolvedAt).length,
+    [commentsQuery.data],
+  );
+
+  const activeFileComments = useMemo<EditorLineComment[]>(() => {
+    if (!activeFile || activeFile.kind !== "text") return [];
+    const list: EditorLineComment[] = [];
+    for (const th of commentsQuery.data ?? []) {
+      const parsed = parseLatexCommentAnchor(th.anchor);
+      if (!parsed || parsed.path !== activeFile.path) continue;
+      list.push({
+        id: th.id,
+        startLine: parsed.startLine,
+        endLine: parsed.endLine,
+        resolved: !!th.resolvedAt,
+      });
+    }
+    return list;
+  }, [activeFile, commentsQuery.data]);
 
   const refreshProject = useCallback(async () => {
     await qc.invalidateQueries({ queryKey: latexKeys.project(page.id) });
@@ -359,9 +398,66 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     if (!data) return;
     const resolved = resolveProblemFile(problem.file, data.files, data.project.mainFile);
     if (resolved) setSelectedPath(resolved);
-    setJumpTarget((prev) => ({ line: problem.line ?? 1, seq: (prev?.seq ?? 0) + 1 }));
+    setJumpTarget((prev) => ({ file: resolved ?? undefined, line: problem.line ?? 1, seq: (prev?.seq ?? 0) + 1 }));
     setMobileTab("editor");
   };
+
+  const handleForwardSync = useCallback(
+    async (filePath: string, line: number) => {
+      if (!data?.pdf) return;
+      setBannerError(null);
+      try {
+        const places = await synctexForward(page.id, filePath, line);
+        if (!places.length) {
+          setBannerError(t("latex.synctexNoMatch"));
+          return;
+        }
+        setShowPreview(true);
+        setMobileTab("preview");
+        setPdfSyncTarget((prev) => ({ places, seq: (prev?.seq ?? 0) + 1 }));
+      } catch (e) {
+        setBannerError(e instanceof Error ? e.message : t("latex.synctexUnavailable"));
+      }
+    },
+    [data?.pdf, page.id],
+  );
+
+  const handleReverseSync = useCallback(
+    async (pdfPage: number, xPt: number, yPt: number) => {
+      if (!data) return;
+      setBannerError(null);
+      try {
+        const source = await synctexReverse(page.id, pdfPage, xPt, yPt);
+        if (!source) {
+          setBannerError(t("latex.synctexNoMatch"));
+          return;
+        }
+        const resolved = resolveProblemFile(source.file, data.files, data.project.mainFile) ?? source.file;
+        setSelectedPath(resolved);
+        setJumpTarget((prev) => ({
+          file: resolved,
+          line: source.line,
+          seq: (prev?.seq ?? 0) + 1,
+          highlight: true,
+        }));
+        setMobileTab("editor");
+      } catch (e) {
+        setBannerError(e instanceof Error ? e.message : t("latex.synctexUnavailable"));
+      }
+    },
+    [data, page.id],
+  );
+
+  const handleJumpToCommentLine = useCallback((filePath: string, line: number) => {
+    setSelectedPath(filePath);
+    setJumpTarget((prev) => ({
+      file: filePath,
+      line,
+      seq: (prev?.seq ?? 0) + 1,
+      highlight: true,
+    }));
+    setMobileTab("editor");
+  }, []);
 
   const handleToggleLock = async () => {
     if (!canWrite) return;
@@ -510,7 +606,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             data-latex-title
           />
           <span className="hidden shrink-0 text-xs text-dim sm:inline" data-latex-save-state>
-            {saving
+            {saving || collabUnsynced > 0
               ? t("latex.saving")
               : dirtyPaths.size > 0
                 ? t("latex.unsaved")
@@ -562,6 +658,33 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             {isCompiling ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
             <span>{isCompiling ? t("latex.compiling") : t("latex.compile")}</span>
           </Button>
+
+          <button
+            type="button"
+            onClick={() => setCommentsOpen((v) => !v)}
+            className={`relative inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink ${
+              commentsOpen ? "bg-fill text-ink" : ""
+            }`}
+            title={t("latex.commentsTitle")}
+            aria-label={t("latex.commentsTitle")}
+            data-latex-comments-open
+          >
+            <MessageSquare className="size-4" />
+            {openCommentCount > 0 && (
+              <span className="text-xs font-medium text-ink tabular-nums">{openCommentCount}</span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setHistoryOpen(true)}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink"
+            title={t("latex.historyTitle")}
+            aria-label={t("latex.historyTitle")}
+            data-latex-history-open
+          >
+            <History className="size-4" />
+          </button>
 
           <button
             type="button"
@@ -766,14 +889,30 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             content={activeContent}
             loading={activeFile?.kind === "text" && fileQuery.isLoading && activeContent === null}
             readOnly={!canEdit}
+            canComment={canComment}
+            canSyncPdf={!!data.pdf}
             errors={activeErrors}
             warnings={activeWarnings}
+            comments={activeFileComments}
+            activeCommentId={activeCommentId}
             jumpTarget={jumpTarget}
-            onChange={(val) => {
+            onChange={(val, collaborative) => {
               if (!activeFile) return;
-              setDrafts((prev) => ({ ...prev, [activeFile.path]: val }));
+              if (!collaborative) {
+                setDrafts((prev) => ({ ...prev, [activeFile.path]: val }));
+              }
             }}
             onSaveAndCompile={() => void handleCompile()}
+            onSyncToPdf={(fp, ln) => void handleForwardSync(fp, ln)}
+            onAddComment={(draft) => {
+              setCommentDraft(draft);
+              setCommentsOpen(true);
+            }}
+            onSelectComment={(threadId) => {
+              setActiveCommentId(threadId);
+              setCommentsOpen(true);
+            }}
+            onCollabState={(st) => setCollabUnsynced(st.unsynced)}
           />
         </section>
 
@@ -802,11 +941,47 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             lastCompile={data.lastCompile}
             compiling={isCompiling}
             canEdit={canEdit}
+            syncTarget={pdfSyncTarget}
             onCompile={() => void handleCompile()}
             onJumpToProblem={handleJumpToProblem}
+            onReverseSync={(p, x, y) => void handleReverseSync(p, x, y)}
           />
         </aside>
+
+        {/* Inline comments slide-over / side panel */}
+        {commentsOpen && (
+          <div className="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm md:static md:z-auto md:w-auto md:max-w-none">
+            <LatexCommentsPanel
+              pageId={page.id}
+              activePath={activeFile?.path ?? null}
+              currentUserId={user?.id ?? null}
+              canComment={canComment}
+              activeThreadId={activeCommentId}
+              draft={commentDraft}
+              onSelectThread={setActiveCommentId}
+              onJumpToLine={handleJumpToCommentLine}
+              onClearDraft={() => setCommentDraft(null)}
+              onClose={() => setCommentsOpen(false)}
+            />
+          </div>
+        )}
       </div>
+
+      {historyOpen && (
+        <LatexHistoryDialog
+          pageId={page.id}
+          pageTitle={pageTitle(page.title)}
+          canEdit={canEdit}
+          onRestored={async () => {
+            setDrafts({});
+            await Promise.all([
+              refreshProject(),
+              qc.invalidateQueries({ queryKey: ["latex", "file", page.id] }),
+            ]);
+          }}
+          onClose={() => setHistoryOpen(false)}
+        />
+      )}
 
       {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
     </div>

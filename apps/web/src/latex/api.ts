@@ -1,11 +1,23 @@
 import { useQuery } from "@tanstack/react-query";
-import type { LatexCompile, LatexCompiler, LatexFile, LatexPdfPlace, LatexProject, LatexProjectResponse } from "@nootion/shared";
+import type {
+  LatexCompile,
+  LatexCompiler,
+  LatexFile,
+  LatexFileDiff,
+  LatexPdfPlace,
+  LatexProject,
+  LatexProjectResponse,
+  LatexVersion,
+} from "@nootion/shared";
 import { api, ApiError } from "../lib/api";
 
 export const latexKeys = {
   project: (pageId: string) => ["latex", "project", pageId] as const,
   file: (pageId: string, path: string) => ["latex", "file", pageId, path] as const,
   compileLog: (pageId: string, compileId: string) => ["latex", "compile", pageId, compileId] as const,
+  history: (pageId: string) => ["latex", "history", pageId] as const,
+  versionDiff: (pageId: string, versionId: string, toId: string | null) =>
+    ["latex", "history-diff", pageId, versionId, toId ?? "current"] as const,
 };
 
 export interface LatexFileContent extends LatexFile {
@@ -116,6 +128,40 @@ export function synctexReverse(pageId: string, page: number, x: number, y: numbe
   return api<{ source: { file: string; line: number } | null }>(
     `/latex/${pageId}/synctex/reverse?page=${page}&x=${x}&y=${y}`,
   ).then((r) => r.source);
+}
+
+export function useLatexVersions(pageId: string, enabled = true) {
+  return useQuery({
+    queryKey: latexKeys.history(pageId),
+    queryFn: () => api<{ versions: LatexVersion[] }>(`/latex/${pageId}/history`).then((r) => r.versions),
+    enabled: enabled && !!pageId,
+    staleTime: 0,
+  });
+}
+
+export function useLatexVersionDiff(pageId: string, versionId: string | null, toId: string | null = null, enabled = true) {
+  return useQuery({
+    queryKey: latexKeys.versionDiff(pageId, versionId ?? "", toId),
+    queryFn: () => {
+      const q = toId ? `?to=${encodeURIComponent(toId)}` : "";
+      return api<{ files: LatexFileDiff[] }>(`/latex/${pageId}/history/${versionId}/diff${q}`).then((r) => r.files);
+    },
+    enabled: enabled && !!pageId && !!versionId,
+  });
+}
+
+export function createLatexSnapshot(pageId: string) {
+  return api<{ version: LatexVersion; versions: LatexVersion[] }>(`/latex/${pageId}/history`, {
+    method: "POST",
+    body: {},
+  });
+}
+
+export function restoreLatexVersionApi(pageId: string, versionId: string) {
+  return api<{ project: LatexProject; files: LatexFile[] }>(`/latex/${pageId}/history/${versionId}/restore`, {
+    method: "POST",
+    body: {},
+  });
 }
 
 export const latexRawUrl = (pageId: string, path: string) =>

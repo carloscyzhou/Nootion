@@ -17,7 +17,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from "lucide-react";
-import { t, type LatexCompile, type LatexProblem } from "@nootion/shared";
+import { t, type LatexCompile, type LatexPdfPlace, type LatexProblem } from "@nootion/shared";
 import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { openPdf, type PDFDocumentProxy } from "../pdf/pdfjs";
@@ -28,14 +28,21 @@ const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
 const ZOOM_STEP = 0.15;
 
+export interface PdfSyncTarget {
+  places: LatexPdfPlace[];
+  seq: number;
+}
+
 interface LatexPreviewProps {
   pageId: string;
   pdf: { url: string; size: number; compileId: string } | null;
   lastCompile: LatexCompile | null;
   compiling: boolean;
   canEdit: boolean;
+  syncTarget?: PdfSyncTarget | null;
   onCompile: () => void;
   onJumpToProblem: (problem: LatexProblem) => void;
+  onReverseSync?: (page: number, xPt: number, yPt: number) => void;
 }
 
 export function LatexPreview({
@@ -44,8 +51,10 @@ export function LatexPreview({
   lastCompile,
   compiling,
   canEdit,
+  syncTarget,
   onCompile,
   onJumpToProblem,
+  onReverseSync,
 }: LatexPreviewProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
@@ -58,6 +67,7 @@ export function LatexPreview({
   const [containerWidth, setContainerWidth] = useState(640);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logTab, setLogTab] = useState<"problems" | "log">("problems");
+  const [activeSyncPlaces, setActiveSyncPlaces] = useState<LatexPdfPlace[]>([]);
 
   const compileId = pdf?.compileId ?? null;
   const pdfSrc = useMemo(
@@ -138,6 +148,21 @@ export function LatexPreview({
     const el = viewportRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${clamped}"]`);
     el?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
+
+  // Scroll to target page and briefly highlight target regions on forward SyncTeX jump.
+  useEffect(() => {
+    if (!syncTarget || !syncTarget.places.length) return;
+    const targetPage = syncTarget.places[0]!.page;
+    setActiveSyncPlaces(syncTarget.places);
+    if (numPages > 0) {
+      const clamped = Math.min(Math.max(1, targetPage), numPages);
+      setCurrentPage(clamped);
+      const el = viewportRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${clamped}"]`);
+      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+    const timer = window.setTimeout(() => setActiveSyncPlaces([]), 2600);
+    return () => window.clearTimeout(timer);
+  }, [syncTarget, numPages]);
 
   const handleViewportScroll = () => {
     const root = viewportRef.current;
@@ -296,7 +321,15 @@ export function LatexPreview({
         ) : (
           <div className="flex flex-col items-center gap-4">
             {pageNumbers.map((num) => (
-              <PdfPage key={`${compileId}-${num}`} doc={doc} number={num} width={pageWidth} eager={num <= 2} />
+              <PdfPage
+                key={`${compileId}-${num}`}
+                doc={doc}
+                number={num}
+                width={pageWidth}
+                eager={num <= 2}
+                syncPlaces={activeSyncPlaces.filter((p) => p.page === num)}
+                onDoubleClickPage={onReverseSync}
+              />
             ))}
           </div>
         )}

@@ -231,23 +231,25 @@ const snapshotFiles = (db: DbLike, pageId: string): SnapshotFile[] =>
  * on editing, one is enough for some minutes.
  * shortcut: each version holds the whole text, compressed; store texts once by hash if projects of many MB are common.
  */
-function recordLatexVersion(db: DbLike, pageId: string, by: LatexChange, now = new Date()) {
+function recordLatexVersion(db: DbLike, pageId: string, by: LatexChange, opts: { now?: Date; force?: boolean } = {}): string | null {
+  const now = opts.now ?? new Date();
   const last = db
-    .select({ hash: latexSnapshots.hash, agent: latexSnapshots.agent, createdAt: latexSnapshots.createdAt })
+    .select({ id: latexSnapshots.id, hash: latexSnapshots.hash, agent: latexSnapshots.agent, createdAt: latexSnapshots.createdAt })
     .from(latexSnapshots)
     .where(eq(latexSnapshots.pageId, pageId))
     .orderBy(desc(latexSnapshots.createdAt))
     .limit(1)
     .get();
-  if (by.change === "edit" && last && last.agent === by.agent && now.getTime() - last.createdAt.getTime() < SNAPSHOT_INTERVAL) return;
+  if (!opts.force && by.change === "edit" && last && last.agent === by.agent && now.getTime() - last.createdAt.getTime() < SNAPSHOT_INTERVAL) return null;
   const { mainFile, compiler } = latexProject(db, pageId);
   const files = snapshotFiles(db, pageId);
   const json = JSON.stringify(files);
   const hash = createHash("sha256").update(JSON.stringify([mainFile, compiler])).update(json).digest("hex");
-  if (last?.hash === hash) return;
+  if (!opts.force && last?.hash === hash) return null;
+  const id = randomUUID();
   db.insert(latexSnapshots)
     .values({
-      id: randomUUID(),
+      id,
       pageId,
       files: gzipSync(json),
       hash,
@@ -267,8 +269,15 @@ function recordLatexVersion(db: DbLike, pageId: string, by: LatexChange, now = n
     .where(eq(latexSnapshots.pageId, pageId))
     .orderBy(desc(latexSnapshots.createdAt))
     .all();
-  const drop = [...new Set([...thinOut(rows, now), ...rows.slice(MAX_VERSIONS).map((r) => r.id)])];
+  const drop = [...new Set([...thinOut(rows, now), ...rows.slice(MAX_VERSIONS).map((r) => r.id)])].filter((dropId) => dropId !== id);
   if (drop.length) db.delete(latexSnapshots).where(inArray(latexSnapshots.id, drop)).run();
+  return id;
+}
+
+/** Records a manual snapshot of the project's current state immediately. */
+export function createManualLatexSnapshot(db: Db, pageId: string, by: Omit<LatexChange, "change">): LatexVersion {
+  const id = db.transaction((tx) => recordLatexVersion(tx, pageId, { ...by, change: "manual" }, { force: true }))!;
+  return listLatexVersions(db, pageId).find((v) => v.id === id)!;
 }
 
 export function listLatexVersions(db: Db, pageId: string): LatexVersion[] {
@@ -474,11 +483,20 @@ export async function saveLatexCompile(db: Db, dataDir: string, pageId: string, 
 // --- Elsewhere ---
 
 /** The files of a project as they are, for a compilation or an archive. */
-export function latexSources(db: Db, dataDir: string, pageId: string): LatexSource[] {
+export function latexSources(
+  db: Db,
+  dataDir: string,
+  pageId: string,
+  liveText?: (filePath: string) => string | undefined,
+): LatexSource[] {
   return snapshotFiles(db, pageId).map((f) =>
     f.kind === "folder"
       ? { path: f.path, kind: "folder" }
-      : { path: f.path, kind: "file", data: async () => (f.kind === "text" ? f.content : fileStore(dataDir).read(f.fileId!)) },
+      : {
+          path: f.path,
+          kind: "file",
+          data: async () => (f.kind === "text" ? (liveText?.(f.path) ?? f.content) : fileStore(dataDir).read(f.fileId!)),
+        },
   );
 }
 

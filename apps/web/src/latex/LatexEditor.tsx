@@ -1,13 +1,17 @@
-import { useEffect, useMemo, useRef } from "react";
-import { Download, File, FileCode2 } from "lucide-react";
-import { EditorState, Compartment } from "@codemirror/state";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Download, File, FileCode2, LocateFixed, MessageSquarePlus, Users } from "lucide-react";
+import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
+  Decoration,
   EditorView,
+  GutterMarker,
   drawSelection,
+  gutter,
   highlightActiveLine,
   highlightActiveLineGutter,
   keymap,
   lineNumbers,
+  type DecorationSet,
 } from "@codemirror/view";
 import {
   HighlightStyle,
@@ -23,11 +27,15 @@ import { search, searchKeymap } from "@codemirror/search";
 import { lintGutter, setDiagnostics, type Diagnostic } from "@codemirror/lint";
 import { stex } from "@codemirror/legacy-modes/mode/stex";
 import { tags } from "@lezer/highlight";
-import { t, type LatexFile, type LatexProblem } from "@nootion/shared";
+import { HocuspocusProvider } from "@hocuspocus/provider";
+import * as Y from "yjs";
+import { LATEX_COLLAB_FIELD, latexCollabDocName, t, type LatexFile, type LatexProblem } from "@nootion/shared";
+import { useSession } from "../lib/session";
 import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { latexRawUrl } from "./api";
-import { formatBytes, isBibFile, isImageFile } from "./tree";
+import { formatBytes, isBibFile, isImageFile, isTexFile } from "./tree";
+import { createYCollabExtension, listOnlinePeers, peerColorIndex, type CollabPeer } from "./yCollab";
 
 /** Lightweight BibTeX syntax tokenizer for .bib files. */
 const bibtexLanguage = StreamLanguage.define({
@@ -116,11 +124,115 @@ const editorTheme = EditorView.theme({
     backgroundImage: "none",
     textDecoration: "underline wavy var(--ag-warn)",
   },
+  ".cm-commentGutter": {
+    width: "16px",
+  },
 });
 
+function collabUrl(): string {
+  return `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/collab`;
+}
+
+// Temporary SyncTeX line highlight effect/field.
+const setSyncHighlight = StateEffect.define<number | null>();
+const syncHighlightField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let next = decos.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(setSyncHighlight)) {
+        if (e.value === null) {
+          next = Decoration.none;
+        } else {
+          const lineNum = Math.min(Math.max(1, e.value), tr.state.doc.lines);
+          const line = tr.state.doc.line(lineNum);
+          next = Decoration.set([Decoration.line({ class: "cm-synctex-line" }).range(line.from)]);
+        }
+      }
+    }
+    return next;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+// Inline comment line highlights & gutter markers.
+export interface EditorLineComment {
+  id: string;
+  startLine: number;
+  endLine: number;
+  resolved: boolean;
+}
+
+const setCommentLines = StateEffect.define<{ comments: EditorLineComment[]; activeId: string | null }>();
+
+const commentLinesField = StateField.define<{ comments: EditorLineComment[]; activeId: string | null }>({
+  create: () => ({ comments: [], activeId: null }),
+  update(value, tr) {
+    for (const e of tr.effects) if (e.is(setCommentLines)) return e.value;
+    return value;
+  },
+});
+
+const commentDecorationsField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(decos, tr) {
+    let changed = false;
+    let payload: { comments: EditorLineComment[]; activeId: string | null } | null = null;
+    for (const e of tr.effects) {
+      if (e.is(setCommentLines)) {
+        changed = true;
+        payload = e.value;
+      }
+    }
+    if (!changed && !tr.docChanged) return decos;
+    const state = payload ?? tr.state.field(commentLinesField);
+    const activeLines = new Set<number>();
+    const openLines = new Set<number>();
+    for (const c of state.comments) {
+      if (c.resolved && c.id !== state.activeId) continue;
+      for (let ln = c.startLine; ln <= c.endLine; ln++) {
+        if (c.id === state.activeId) activeLines.add(ln);
+        else openLines.add(ln);
+      }
+    }
+    const allLines = [...new Set([...openLines, ...activeLines])].sort((a, b) => a - b);
+    const builder = new RangeSetBuilder<Decoration>();
+    for (const ln of allLines) {
+      if (ln < 1 || ln > tr.state.doc.lines) continue;
+      const line = tr.state.doc.line(ln);
+      const cls = activeLines.has(ln) ? "cm-comment-line-active" : "cm-comment-line";
+      builder.add(line.from, line.from, Decoration.line({ class: cls }));
+    }
+    return builder.finish();
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+class CommentDotMarker extends GutterMarker {
+  constructor(private readonly threadId: string) {
+    super();
+  }
+  toDOM() {
+    const dot = document.createElement("span");
+    dot.className = "cm-comment-marker";
+    dot.dataset.commentGutterThread = this.threadId;
+    dot.title = t("latex.openCommentThread");
+    return dot;
+  }
+}
+
 export interface JumpTarget {
+  file?: string;
   line: number;
   seq: number;
+  highlight?: boolean;
+}
+
+export interface InlineCommentDraft {
+  path: string;
+  startLine: number;
+  endLine: number;
+  quote: string;
 }
 
 interface LatexEditorProps {
@@ -129,11 +241,19 @@ interface LatexEditorProps {
   content: string | null;
   loading: boolean;
   readOnly: boolean;
+  canComment?: boolean;
+  canSyncPdf?: boolean;
   errors: LatexProblem[];
   warnings: LatexProblem[];
+  comments?: EditorLineComment[];
+  activeCommentId?: string | null;
   jumpTarget: JumpTarget | null;
-  onChange: (value: string) => void;
+  onChange: (value: string, collaborative: boolean) => void;
   onSaveAndCompile: () => void;
+  onSyncToPdf?: (filePath: string, line: number) => void;
+  onAddComment?: (draft: InlineCommentDraft) => void;
+  onSelectComment?: (threadId: string) => void;
+  onCollabState?: (state: { connected: boolean; synced: boolean; unsynced: number; peers: CollabPeer[] }) => void;
 }
 
 export function LatexEditor({
@@ -142,28 +262,121 @@ export function LatexEditor({
   content,
   loading,
   readOnly,
+  canComment = false,
+  canSyncPdf = false,
   errors,
   warnings,
+  comments = [],
+  activeCommentId = null,
   jumpTarget,
   onChange,
   onSaveAndCompile,
+  onSyncToPdf,
+  onAddComment,
+  onSelectComment,
+  onCollabState,
 }: LatexEditorProps) {
+  const { user } = useSession();
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const readOnlyComp = useRef(new Compartment());
   const langComp = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
   const onSaveRef = useRef(onSaveAndCompile);
+  const onSyncRef = useRef(onSyncToPdf);
+  const onSelectCommentRef = useRef(onSelectComment);
+  const onCollabStateRef = useRef(onCollabState);
   onChangeRef.current = onChange;
   onSaveRef.current = onSaveAndCompile;
+  onSyncRef.current = onSyncToPdf;
+  onSelectCommentRef.current = onSelectComment;
+  onCollabStateRef.current = onCollabState;
 
   const isText = file?.kind === "text";
   const filePath = file?.path ?? "";
   const fileIsBib = useMemo(() => isBibFile(filePath), [filePath]);
+  const fileIsTex = useMemo(() => isTexFile(filePath), [filePath]);
 
-  // Mount CodeMirror 6 when editing a text file.
+  const [collab, setCollab] = useState<{
+    doc: Y.Doc;
+    provider: HocuspocusProvider;
+    synced: boolean;
+    connected: boolean;
+    unsynced: number;
+    peers: CollabPeer[];
+  } | null>(null);
+  const [fallbackReady, setFallbackReady] = useState(false);
+
+  // Connect Hocuspocus Yjs document for the currently open text file.
   useEffect(() => {
-    if (!isText || loading || content === null || !hostRef.current) return;
+    if (!isText || !filePath || typeof window === "undefined" || typeof WebSocket === "undefined") {
+      setCollab(null);
+      setFallbackReady(true);
+      return;
+    }
+    setFallbackReady(false);
+    const doc = new Y.Doc();
+    const provider = new HocuspocusProvider({
+      url: collabUrl(),
+      name: latexCollabDocName(pageId, filePath),
+      document: doc,
+      token: "session",
+    });
+
+    let connected = false;
+    const refresh = () => {
+      const peers = provider.awareness ? listOnlinePeers(provider.awareness) : [];
+      const next = {
+        doc,
+        provider,
+        synced: provider.isSynced,
+        connected,
+        unsynced: provider.unsyncedChanges,
+        peers,
+      };
+      setCollab(next);
+      onCollabStateRef.current?.({
+        connected: next.connected,
+        synced: next.synced,
+        unsynced: next.unsynced,
+        peers: next.peers,
+      });
+    };
+
+    provider.on("synced", refresh);
+    provider.on("status", ({ status }: { status: string }) => {
+      connected = status === "connected";
+      refresh();
+    });
+    provider.on("unsyncedChanges", refresh);
+    provider.awareness?.on("change", refresh);
+    refresh();
+
+    // If WebSocket is unavailable (e.g. offline), allow falling back to REST content.
+    const fallbackTimer = window.setTimeout(() => {
+      if (!provider.isSynced) setFallbackReady(true);
+    }, 1200);
+
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      provider.awareness?.off("change", refresh);
+      provider.destroy();
+      doc.destroy();
+      setCollab(null);
+      onCollabStateRef.current?.({ connected: false, synced: false, unsynced: 0, peers: [] });
+    };
+  }, [pageId, filePath, isText]);
+
+  const collabReady = !!collab?.synced;
+  const canMountEditor = isText && (collabReady || (!loading && content !== null && fallbackReady));
+
+  // Mount CodeMirror 6 when editing a text file (collaborative via Yjs when synced, else REST fallback).
+  useEffect(() => {
+    if (!canMountEditor || !hostRef.current) return;
+
+    const useYjs = !!(collab && collab.synced);
+    const ytext = useYjs ? collab.doc.getText(LATEX_COLLAB_FIELD) : null;
+    const initialDoc = useYjs ? ytext!.toString() : (content ?? "");
 
     const saveKeymap = keymap.of([
       {
@@ -182,52 +395,95 @@ export function LatexEditor({
           return true;
         },
       },
+      {
+        key: "Mod-Shift-j",
+        preventDefault: true,
+        run: (view) => {
+          if (!onSyncRef.current || !filePath) return false;
+          const ln = view.state.doc.lineAt(view.state.selection.main.head).number;
+          onSyncRef.current(filePath, ln);
+          return true;
+        },
+      },
     ]);
 
-    const state = EditorState.create({
-      doc: content,
-      extensions: [
-        lineNumbers(),
-        highlightActiveLineGutter(),
-        highlightActiveLine(),
-        history(),
-        drawSelection(),
-        foldGutter(),
-        indentOnInput(),
-        bracketMatching(),
-        search({ top: true }),
-        lintGutter(),
-        langComp.current.of(fileIsBib ? bibtexLanguage : texLanguage),
-        readOnlyComp.current.of(EditorState.readOnly.of(readOnly)),
-        syntaxHighlighting(semanticHighlight),
-        editorTheme,
-        EditorView.lineWrapping,
-        saveKeymap,
-        keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, ...foldKeymap, indentWithTab]),
-        EditorView.updateListener.of((update) => {
-          if (update.docChanged) onChangeRef.current(update.state.doc.toString());
-        }),
-      ],
+    const commentGutter = gutter({
+      class: "cm-commentGutter",
+      lineMarker(view, line) {
+        const state = view.state.field(commentLinesField, false);
+        if (!state) return null;
+        const lineNum = view.state.doc.lineAt(line.from).number;
+        const match = state.comments.find((c) => (!c.resolved || c.id === state.activeId) && c.startLine === lineNum);
+        return match ? new CommentDotMarker(match.id) : null;
+      },
+      domEventHandlers: {
+        click(view, line) {
+          const state = view.state.field(commentLinesField, false);
+          if (!state) return false;
+          const lineNum = view.state.doc.lineAt(line.from).number;
+          const match = state.comments.find((c) => (!c.resolved || c.id === state.activeId) && c.startLine === lineNum);
+          if (match) {
+            onSelectCommentRef.current?.(match.id);
+            return true;
+          }
+          return false;
+        },
+      },
     });
 
+    const extensions = [
+      lineNumbers(),
+      commentGutter,
+      highlightActiveLineGutter(),
+      highlightActiveLine(),
+      ...(useYjs
+        ? [
+            createYCollabExtension(ytext!, collab.provider.awareness, {
+              name: user?.name ?? t("latex.unknownAuthor"),
+              colorIndex: peerColorIndex(user?.id ?? user?.name ?? "me"),
+            }),
+          ]
+        : [history()]),
+      drawSelection(),
+      foldGutter(),
+      indentOnInput(),
+      bracketMatching(),
+      search({ top: true }),
+      lintGutter(),
+      syncHighlightField,
+      commentLinesField,
+      commentDecorationsField,
+      langComp.current.of(fileIsBib ? bibtexLanguage : texLanguage),
+      readOnlyComp.current.of(EditorState.readOnly.of(readOnly)),
+      syntaxHighlighting(semanticHighlight),
+      editorTheme,
+      EditorView.lineWrapping,
+      saveKeymap,
+      keymap.of([...defaultKeymap, ...(useYjs ? [] : historyKeymap), ...searchKeymap, ...foldKeymap, indentWithTab]),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged) onChangeRef.current(update.state.doc.toString(), useYjs);
+      }),
+    ];
+
+    const state = EditorState.create({ doc: initialDoc, extensions });
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
     return () => {
       view.destroy();
       viewRef.current = null;
     };
-    // Re-create editor only when switching files or finishing initial load.
+    // Re-mount only when switching files or transitioning into collaborative sync mode.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filePath, isText, loading]);
+  }, [filePath, isText, canMountEditor, collabReady]);
 
-  // Sync external content changes (e.g. after reload or restore) without clobbering cursor.
+  // Sync external REST content changes when not in collaborative Yjs mode.
   useEffect(() => {
     const view = viewRef.current;
-    if (!view || content === null) return;
+    if (!view || collabReady || content === null) return;
     if (view.state.doc.toString() !== content) {
       view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: content } });
     }
-  }, [content]);
+  }, [content, collabReady]);
 
   // Sync read-only state and language mode.
   useEffect(() => {
@@ -240,6 +496,13 @@ export function LatexEditor({
       ],
     });
   }, [readOnly, fileIsBib]);
+
+  // Sync inline comment line markers into CodeMirror.
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !isText) return;
+    view.dispatch({ effects: setCommentLines.of({ comments, activeId: activeCommentId }) });
+  }, [comments, activeCommentId, isText, filePath, collabReady]);
 
   // Push inline compile diagnostics into CodeMirror.
   useEffect(() => {
@@ -260,20 +523,52 @@ export function LatexEditor({
     for (const err of errors) pushProblem(err, "error");
     for (const warn of warnings) pushProblem(warn, "warning");
     view.dispatch(setDiagnostics(view.state, diags));
-  }, [errors, warnings, isText, filePath]);
+  }, [errors, warnings, isText, filePath, collabReady]);
 
-  // Jump to target line when clicking an error or warning.
+  // Jump to target line (from diagnostics, reverse SyncTeX, or comment click) and optionally highlight.
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !jumpTarget) return;
+    if (jumpTarget.file && jumpTarget.file !== filePath) return;
     const lineNum = Math.min(Math.max(1, jumpTarget.line), view.state.doc.lines);
     const line = view.state.doc.line(lineNum);
     view.dispatch({
       selection: { anchor: line.from, head: line.to },
-      effects: EditorView.scrollIntoView(line.from, { y: "center" }),
+      effects: [
+        EditorView.scrollIntoView(line.from, { y: "center" }),
+        ...(jumpTarget.highlight ? [setSyncHighlight.of(lineNum)] : []),
+      ],
     });
     view.focus();
-  }, [jumpTarget]);
+    if (!jumpTarget.highlight) return;
+    const timer = window.setTimeout(() => {
+      if (viewRef.current === view) view.dispatch({ effects: setSyncHighlight.of(null) });
+    }, 2200);
+    return () => window.clearTimeout(timer);
+  }, [jumpTarget, filePath, collabReady]);
+
+  const handleSyncClick = () => {
+    if (!onSyncToPdf || !filePath) return;
+    const view = viewRef.current;
+    const line = view ? view.state.doc.lineAt(view.state.selection.main.head).number : 1;
+    onSyncToPdf(filePath, line);
+  };
+
+  const handleAddCommentClick = () => {
+    if (!onAddComment || !filePath) return;
+    const view = viewRef.current;
+    if (!view) return;
+    const sel = view.state.selection.main;
+    const startLine = view.state.doc.lineAt(sel.from).number;
+    const endLine = view.state.doc.lineAt(sel.to).number;
+    const selectedText = sel.empty ? view.state.doc.line(startLine).text : view.state.doc.sliceString(sel.from, sel.to);
+    onAddComment({
+      path: filePath,
+      startLine,
+      endLine,
+      quote: selectedText.trim().slice(0, 300),
+    });
+  };
 
   if (!file) {
     return (
@@ -332,15 +627,62 @@ export function LatexEditor({
     );
   }
 
+  const peers = collab?.peers ?? [];
+  const headerBtn =
+    "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink disabled:opacity-40 whitespace-nowrap";
+
   return (
     <div className="flex h-full min-w-0 flex-1 flex-col bg-card" data-latex-editor>
       <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-line px-3">
-        <span className="min-w-0 truncate text-xs font-medium text-ink" title={file.path}>
-          {file.path}
-        </span>
-        <span className="shrink-0 text-xs text-dim tabular-nums">{formatBytes(file.size)}</span>
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="min-w-0 truncate text-xs font-medium text-ink" title={file.path}>
+            {file.path}
+          </span>
+          {peers.length > 0 && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-fill px-2 py-0.5 text-xs text-ink tabular-nums"
+              title={peers.map((p) => p.name).join(", ")}
+              data-latex-online-peers
+            >
+              <Users className="size-3 text-accent" />
+              {peers.length}
+            </span>
+          )}
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          {fileIsTex && onSyncToPdf && (
+            <button
+              type="button"
+              onClick={handleSyncClick}
+              disabled={!canSyncPdf}
+              className={headerBtn}
+              title={t("latex.syncToPdfHint")}
+              aria-label={t("latex.syncToPdf")}
+              data-latex-sync-to-pdf
+            >
+              <LocateFixed className="size-3.5" />
+              <span className="hidden sm:inline">{t("latex.syncToPdf")}</span>
+            </button>
+          )}
+          {canComment && onAddComment && (
+            <button
+              type="button"
+              onClick={handleAddCommentClick}
+              className={headerBtn}
+              title={t("latex.addInlineComment")}
+              aria-label={t("latex.addInlineComment")}
+              data-latex-add-comment
+            >
+              <MessageSquarePlus className="size-3.5" />
+              <span className="hidden sm:inline">{t("latex.comment")}</span>
+            </button>
+          )}
+          <span className="hidden shrink-0 pl-1 text-xs text-dim tabular-nums sm:inline">
+            {formatBytes(file.size)}
+          </span>
+        </div>
       </div>
-      {loading ? (
+      {!canMountEditor ? (
         <div className="flex flex-1 flex-col gap-2 p-4" data-latex-editor-loading>
           <div className="h-4 w-2/3 animate-pulse rounded bg-fill" />
           <div className="h-4 w-1/2 animate-pulse rounded bg-fill" />

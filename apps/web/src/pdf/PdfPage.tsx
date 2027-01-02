@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import type { PdfHighlight } from "@nootion/shared";
+import type { LatexPdfPlace, PdfHighlight } from "@nootion/shared";
 import { HIGHLIGHT_FILL } from "./open";
 import { loadPdfJs, type PDFDocumentProxy } from "./pdfjs";
 
@@ -16,6 +16,8 @@ export function PdfPage({
   highlights = [],
   activeHighlight,
   onHighlight,
+  syncPlaces = [],
+  onDoubleClickPage,
   text = true,
   eager = false,
 }: {
@@ -26,6 +28,10 @@ export function PdfPage({
   highlights?: PdfHighlight[];
   activeHighlight?: string | null;
   onHighlight?: (h: PdfHighlight, el: HTMLElement) => void;
+  /** Temporary SyncTeX forward-jump highlight boxes on this page (PDF points from top-left). */
+  syncPlaces?: LatexPdfPlace[];
+  /** Double-click coordinates in PDF points (1/72 in) from the top-left corner of the page. */
+  onDoubleClickPage?: (page: number, xPt: number, yPt: number) => void;
   /** With its text, to select. */
   text?: boolean;
   /** Drawn at once, not when scrolled to. */
@@ -98,6 +104,13 @@ export function PdfPage({
       className="nt-pdf-page relative mx-auto bg-white shadow-sm ring-1 ring-black/10"
       style={{ width, height, ["--total-scale-factor" as string]: scale }}
       data-pdf-page={number}
+      onDoubleClick={(e) => {
+        if (!onDoubleClickPage || !box.current || !scale) return;
+        const rect = box.current.getBoundingClientRect();
+        const xPt = (e.clientX - rect.left) / scale;
+        const yPt = (e.clientY - rect.top) / scale;
+        onDoubleClickPage(number, Number(xPt.toFixed(2)), Number(yPt.toFixed(2)));
+      }}
     >
       {failed ? null : <canvas ref={canvas} className="absolute inset-0 h-full w-full" aria-hidden />}
       {text && <div ref={textBox} className="textLayer nt-pdf-text" />}
@@ -117,6 +130,19 @@ export function PdfPage({
             />
           )),
         )}
+        {syncPlaces.map((p, i) => (
+          <div
+            key={`sync-${i}`}
+            className="nt-synctex-spot pointer-events-none absolute rounded-xs border border-accent bg-accent/20"
+            style={{
+              left: `${Math.max(0, p.x * scale)}px`,
+              top: `${Math.max(0, p.y * scale)}px`,
+              width: `${Math.max(16, p.width * scale)}px`,
+              height: `${Math.max(12, p.height * scale)}px`,
+            }}
+            data-synctex-spot
+          />
+        ))}
       </div>
     </div>
   );

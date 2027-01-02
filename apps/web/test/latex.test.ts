@@ -2,7 +2,17 @@
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import type { LatexCompile, LatexFile } from "@nootion/shared";
+import {
+  latexCollabDocName,
+  latexCommentAnchor,
+  parseLatexCollabDocName,
+  parseLatexCommentAnchor,
+  type LatexCompile,
+  type LatexFile,
+} from "@nootion/shared";
+import { EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import * as Y from "yjs";
 import {
   baseName,
   buildLatexTree,
@@ -15,9 +25,12 @@ import {
   resolveProblemFile,
 } from "../src/latex/tree";
 import { latexExportUrl, latexPdfDownloadUrl, latexPdfUrl, latexRawUrl } from "../src/latex/api";
+import { createYCollabExtension, listOnlinePeers, peerColorIndex, type CollabAwareness } from "../src/latex/yCollab";
 import { PageGlyph } from "../src/lib/icons";
 import { LatexFileTree } from "../src/latex/LatexFileTree";
 import { LatexPreview } from "../src/latex/LatexPreview";
+import { LatexCommentsPanel } from "../src/latex/LatexCommentsPanel";
+import { LatexHistoryDialog } from "../src/latex/LatexHistoryDialog";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const makeFile = (partial: Partial<LatexFile> & Pick<LatexFile, "path">): LatexFile => ({
@@ -162,5 +175,134 @@ describe("latex sidebar & workbench components", () => {
     expect(html).toContain("data-latex-error-count");
     expect(html).toContain("data-latex-warning-count");
     expect(html).toContain("1.5s");
+  });
+});
+
+function createMockAwareness(clientID: number): CollabAwareness & { emit(): void; states: Map<number, Record<string, unknown>> } {
+  const states = new Map<number, Record<string, unknown>>();
+  const listeners = new Set<() => void>();
+  return {
+    clientID,
+    states,
+    getStates: () => states,
+    setLocalStateField(field, value) {
+      const cur = states.get(clientID) ?? {};
+      states.set(clientID, { ...cur, [field]: value });
+      for (const fn of listeners) fn();
+    },
+    on(_event, fn) {
+      listeners.add(fn);
+    },
+    off(_event, fn) {
+      listeners.delete(fn);
+    },
+    emit() {
+      for (const fn of listeners) fn();
+    },
+  };
+}
+
+describe("latex stage 3: collab, comments, history & protocol helpers", () => {
+  it("encodes and parses collab document names and line comment anchors", () => {
+    const docName = latexCollabDocName("page-123", "chapters/intro.tex");
+    expect(docName).toBe("latex:page-123:chapters/intro.tex");
+    expect(parseLatexCollabDocName(docName)).toEqual({ pageId: "page-123", path: "chapters/intro.tex" });
+    expect(parseLatexCollabDocName("page-123")).toBeNull();
+    expect(parseLatexCollabDocName("latex:page-123:../escape.tex")).toBeNull();
+
+    const anchor = latexCommentAnchor("main.tex", 5, 8);
+    expect(parseLatexCommentAnchor(anchor)).toEqual({ path: "main.tex", startLine: 5, endLine: 8 });
+    expect(parseLatexCommentAnchor({ start: "abc", end: "def" })).toBeNull();
+    expect(parseLatexCommentAnchor(null)).toBeNull();
+  });
+
+  it("synchronizes edits and remote collaborator awareness between two CodeMirror 6 Yjs instances", () => {
+    const docA = new Y.Doc();
+    const docB = new Y.Doc();
+    const textA = docA.getText("content");
+    const textB = docB.getText("content");
+    textA.insert(0, "\\section{Title}\n");
+    Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA));
+
+    docA.on("update", (u) => Y.applyUpdate(docB, u));
+    docB.on("update", (u) => Y.applyUpdate(docA, u));
+
+    const awarenessA = createMockAwareness(1);
+    const awarenessB = createMockAwareness(2);
+
+    const hostA = document.createElement("div");
+    const hostB = document.createElement("div");
+    const viewA = new EditorView({
+      state: EditorState.create({
+        doc: textA.toString(),
+        extensions: [createYCollabExtension(textA, awarenessA, { name: "Alice", colorIndex: peerColorIndex("a") })],
+      }),
+      parent: hostA,
+    });
+    const viewB = new EditorView({
+      state: EditorState.create({
+        doc: textB.toString(),
+        extensions: [createYCollabExtension(textB, awarenessB, { name: "Bob", colorIndex: peerColorIndex("b") })],
+      }),
+      parent: hostB,
+    });
+
+    // Local edit in A propagates to B via Yjs.
+    viewA.dispatch({ changes: { from: viewA.state.doc.length, insert: "Hello from A\n" } });
+    expect(viewB.state.doc.toString()).toBe("\\section{Title}\nHello from A\n");
+
+    // Remote edit in B propagates to A via Yjs.
+    viewB.dispatch({ changes: { from: 0, to: 0, insert: "% comment\n" } });
+    expect(viewA.state.doc.toString()).toBe("% comment\n\\section{Title}\nHello from A\n");
+
+    // Awareness lists remote peers excluding self.
+    awarenessA.states.set(2, awarenessB.states.get(2)!);
+    awarenessA.emit();
+    expect(listOnlinePeers(awarenessA).map((p) => p.name)).toEqual(["Bob"]);
+
+    viewA.destroy();
+    viewB.destroy();
+    docA.destroy();
+    docB.destroy();
+  });
+
+  it("renders inline comments panel and history dialog with expected controls", () => {
+    const qc = new QueryClient();
+    const commentsHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(LatexCommentsPanel, {
+          pageId: "p1",
+          activePath: "main.tex",
+          canComment: true,
+          activeThreadId: null,
+          draft: { path: "main.tex", startLine: 3, endLine: 4, quote: "\\section{Intro}" },
+          onSelectThread: vi.fn(),
+          onJumpToLine: vi.fn(),
+          onClearDraft: vi.fn(),
+          onClose: vi.fn(),
+        }),
+      ),
+    );
+    expect(commentsHtml).toContain("data-latex-comments-panel");
+    expect(commentsHtml).toContain("data-latex-comment-draft");
+    expect(commentsHtml).toContain("L3-4");
+
+    const historyHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(LatexHistoryDialog, {
+          pageId: "p1",
+          pageTitle: "Paper",
+          canEdit: true,
+          onRestored: vi.fn().mockResolvedValue(undefined),
+          onClose: vi.fn(),
+        }),
+      ),
+    );
+    expect(historyHtml).toContain("data-latex-history-dialog");
+    expect(historyHtml).toContain("data-latex-save-snapshot");
   });
 });

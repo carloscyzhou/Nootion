@@ -13,6 +13,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { cleanOrphanFiles } from "../src/attachments.js";
 import { isFileId, uploadsDir } from "../src/files.js";
 import { unifiedDiff } from "../src/latex.js";
+import { LATEX_COLLAB_FIELD, latexCollabDocName, latexCommentAnchor, parseLatexCollabDocName, parseLatexCommentAnchor } from "@nootion/shared";
+import { applyTextDiffToYText } from "../src/collab.js";
 import { compileLatex } from "../src/latex-engine.js";
 import { parseBibLog, parseLatexLog, parseSynctex, synctexForward, synctexReverse } from "../src/latex-parse.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
@@ -426,5 +428,65 @@ describe("LaTeX projects", () => {
     expect(names).toContain("latex_read_file");
     for (const name of ["latex_write_file", "latex_delete_file", "latex_compile"]) expect((await reader.call(name, { pageId: id, path: "main.tex", content: "x" })).error).toBe(true);
     await reader.client.close();
+  });
+
+  it("syncs Yjs collaborative edits with REST writes, manual snapshots, and restore", async () => {
+    const id = await make("Collab");
+    await write(id, "main.tex", "\\section{One}\nHello world\n");
+
+    // Manual snapshot records immediately even right after an edit.
+    const snapRes = await admin.post(`/api/latex/${id}/history`, {});
+    expect(snapRes.statusCode).toBe(200);
+    const snap = snapRes.json().version;
+    expect(snap.change).toBe("manual");
+
+    // Open a live Yjs document for main.tex through Hocuspocus.
+    const docName = latexCollabDocName(id, "main.tex");
+    expect(parseLatexCollabDocName(docName)).toEqual({ pageId: id, path: "main.tex" });
+    const conn = await app.collab.openDirectConnection(docName);
+    try {
+      expect(conn.document?.getText(LATEX_COLLAB_FIELD).toString()).toBe("\\section{One}\nHello world\n");
+
+      // Edit via Yjs: GET /file sees the live collaborative text immediately.
+      await conn.transact((doc) => {
+        applyTextDiffToYText(doc.getText(LATEX_COLLAB_FIELD), "\\section{One}\nHello Yjs\n");
+      });
+      expect((await admin.get(`/api/latex/${id}/file?path=main.tex`)).json().file.content).toBe("\\section{One}\nHello Yjs\n");
+
+      // External REST/MCP write pushes cleanly into the live Yjs document.
+      await write(id, "main.tex", "\\section{Two}\nWritten by MCP\n");
+      expect(conn.document?.getText(LATEX_COLLAB_FIELD).toString()).toBe("\\section{Two}\nWritten by MCP\n");
+
+      // Restoring the manual snapshot syncs the restored text back into the live Yjs document.
+      const restored = await admin.post(`/api/latex/${id}/history/${snap.id}/restore`, {});
+      expect(restored.statusCode).toBe(200);
+      expect(conn.document?.getText(LATEX_COLLAB_FIELD).toString()).toBe("\\section{One}\nHello world\n");
+    } finally {
+      await conn.disconnect();
+    }
+  });
+
+  it("supports inline comments anchored to .tex lines on a LaTeX project", async () => {
+    const id = await make("Review");
+    const anchor = latexCommentAnchor("chapters/intro.tex", 10, 12);
+    expect(parseLatexCommentAnchor(anchor)).toEqual({ path: "chapters/intro.tex", startLine: 10, endLine: 12 });
+
+    const created = await admin.post(`/api/pages/${id}/comments`, {
+      body: "Please clarify this theorem.",
+      anchor,
+      quote: "\\begin{theorem}",
+    });
+    expect(created.statusCode).toBe(200);
+    const thread = created.json().thread;
+    expect(thread.anchor).toEqual(anchor);
+    expect(thread.quote).toBe("\\begin{theorem}");
+
+    const replied = await admin.post(`/api/comments/threads/${thread.id}/replies`, { body: "Updated proof." });
+    expect(replied.statusCode).toBe(200);
+    expect(replied.json().thread.comments).toHaveLength(2);
+
+    const resolved = await admin.post(`/api/comments/threads/${thread.id}/resolve`, { resolved: true });
+    expect(resolved.statusCode).toBe(200);
+    expect(resolved.json().thread.resolvedAt).toBeTruthy();
   });
 });
