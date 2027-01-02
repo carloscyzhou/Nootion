@@ -339,6 +339,7 @@ export function LatexEditor({
     peers: CollabPeer[];
   } | null>(null);
   const [fallbackReady, setFallbackReady] = useState(false);
+  const [reconnectNonce, setReconnectNonce] = useState(0);
 
   // Connect Hocuspocus Yjs document for the currently open text file (skipped for public read-only links).
   useEffect(() => {
@@ -357,6 +358,7 @@ export function LatexEditor({
     });
 
     let connected = false;
+    let wasSynced = false;
     const refresh = () => {
       const peers = provider.awareness ? listOnlinePeers(provider.awareness) : [];
       const next = {
@@ -376,7 +378,17 @@ export function LatexEditor({
       });
     };
 
-    provider.on("synced", refresh);
+    provider.on("synced", () => {
+      wasSynced = true;
+      refresh();
+    });
+    provider.on("close", () => {
+      // After a server restart, the server seeds a fresh Y.Doc from plain text with a new clientID;
+      // recreating the client Y.Doc prevents Yjs CRDT from duplicating the entire file on reconnect.
+      if (wasSynced && provider.unsyncedChanges === 0) {
+        setReconnectNonce((n) => n + 1);
+      }
+    });
     provider.on("status", ({ status }: { status: string }) => {
       connected = status === "connected";
       refresh();
@@ -398,7 +410,7 @@ export function LatexEditor({
       setCollab(null);
       onCollabStateRef.current?.({ connected: false, synced: false, unsynced: 0, peers: [] });
     };
-  }, [pageId, publicToken, filePath, isText]);
+  }, [pageId, publicToken, filePath, isText, reconnectNonce]);
 
   const collabReady = !!collab?.synced;
   const canMountEditor = isText && (collabReady || (!loading && content !== null && fallbackReady));
