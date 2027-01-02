@@ -288,7 +288,7 @@ it("lets the agent its person talks with steer and hand on any task of theirs, o
   const beat = (running: string[]) => as(token, "POST", "/api/agents/heartbeat", { status: "busy", runningTaskIds: running });
   for (const a of [giver, wzx, zxt]) await as(a.token, "POST", "/api/agents/heartbeat", { status: "idle" });
 
-  const given = async () => (await as(giver.token, "POST", "/tasks", { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [wzx.agent.id] })).json().task as { id: string };
+  const given = async () => (await as(giver.token, "POST", "/tasks", { independentDelivery: "A separately testable fixture", splitBenefit: "Independently review the fixture", title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [wzx.agent.id] })).json().task as { id: string };
   const task = await given();
   await as(wzx.token, "POST", `/tasks/${task.id}/claim`);
   await as(wzx.token, "POST", `/tasks/${task.id}/block`, { reason: "Quota exhausted", waitsFor: "quota" });
@@ -323,7 +323,7 @@ it("automatically wakes the live chat runner to summarize when a dispatched task
     if (naming(prompt)) return result("自动总结");
     replies++;
     if (replies === 1) {
-      return result('已派给 worker。\n```json\n{"tasks":[{"title":"Build widget","description":"Do it","acceptance":"- [ ] Done","agents":["worker"],"why":"available"}]}\n```');
+      return result('已派给 worker。\n```json\n{"tasks":[{"title":"Build widget","description":"Do it","acceptance":"- [ ] Done","independentDelivery":"A built widget","splitBenefit":"Can review the widget separately","agents":["worker"],"why":"available"}]}\n```');
     }
     return result("最终总结：Build widget 已完成，下一步可以部署验证。");
   });
@@ -520,7 +520,7 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
     prompts.push(prompt!);
     await new Promise<void>((done) => releases.push(done));
     return prompts.length === 2
-      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","agents":["claude"],"why":"x"},{"title":"Needs none","acceptance":"- [ ] Done","agents":["claude"],"files":[]}]}\n```')
+      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","independentDelivery":"A file-backed change","splitBenefit":"Can review the file change separately","agents":["claude"],"why":"x"},{"title":"Needs none","acceptance":"- [ ] Done","independentDelivery":"A change without files","splitBenefit":"Can review the empty-file change separately","agents":["claude"],"files":[]}]}\n```')
       : result(`answer ${prompts.length}`);
   });
   const form = new FormData();

@@ -175,7 +175,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - ${MEMORY_RULES}
 - ${DESIGN_RULES}
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
-- Reporting your own work from chat: whenever you are registered as a conversation agent and your person gives you a concrete task directly in this conversation, first check task_list for an existing card of the same work. Resume, rework, continue, or steer that card. Only when none fits, register it on the Nootion board by calling task_create with start_now: true (or assign it to your own agent_id and call task_claim), update progress with task_update_progress as you work, and call task_submit when finished so your person can see live progress and results on the Nootion board.
+- Reporting your own work from chat: whenever you are registered as a conversation agent and your person gives you a concrete task directly in this conversation, first check task_list for an existing card of the same work. Resume, rework, continue, or steer that card. Otherwise work in chat. For separate work with its own independent deliverable and tracking benefit, call task_create with start_now: true (or assign it to your own agent_id and call task_claim), update progress with task_update_progress as you work, and call task_submit when finished so your person can see live progress and results on the Nootion board.
 - Keep your profile true: agent_update with activity (what you are doing now, in a few words), and with name when the work of the conversation changes. agent_leave when the person says it is over.
 - as_agent "me" acts as the person: only when they asked for something to be done in their own name. With an agent's own token you are that global agent, without as_agent. Run headless by Nootion's runner, you already are a registered agent: don't register, work on your task.
 Two kinds of tasks, not to be confused: task_* tools work on the agents' task cards; list_tasks, add_task and update_task on the to-dos people write in pages. Several agents may be given one task: the one that claims it does it, the others help. You may work in several spaces: task_list and message_inbox cover them all, and every item says its spaceId. The agent tools name a space space_id, the page tools spaceId: the same id.
@@ -2761,7 +2761,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, pageIds: res.project.pageIds },
         rules: res.rules,
         team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, duty: a.duty, status: a.status })),
-        next: "Pass as_agent in every tool that takes it: what you change is kept under your name. First read the shared memory: memory_list with scope user, then with the project_id or space_id you work in; write back with memory_write as you learn. Whenever your person gives you a task directly in this conversation, look up an existing card first (task_list): resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Only when none fits, call task_create with start_now: true so it appears as in-progress on the Nootion board, call task_update_progress as you work, and task_submit when done (or delegate subtasks to the team with task_create). Otherwise, or once done, call agent_wait to listen for new work.",
+        next: "Pass as_agent in every tool that takes it: what you change is kept under your name. First read the shared memory: memory_list with scope user, then with the project_id or space_id you work in; write back with memory_write as you learn. Whenever your person gives you a task directly in this conversation, look up an existing card first (task_list): resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Otherwise work in chat. For separate work with its own independent deliverable and tracking benefit, call task_create with start_now: true so it appears as in-progress on the Nootion board, call task_update_progress as you work, and task_submit when done (or delegate subtasks to the team with task_create). Otherwise, or once done, call agent_wait to listen for new work.",
       });
     },
   );
@@ -2817,7 +2817,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
               reviews: reviews.map(card),
               toDecide: toDecide.map(card),
               messages: messages.map((m) => ({ id: m.id, from: m.senderName, fromType: m.fromType, kind: m.kind, taskId: m.taskId, ...(m.answerTo ? { question: m.answerTo } : {}), body: m.body, createdAt: m.createdAt })),
-        next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): look up an existing card first (task_list). Resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Only when none fits, call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
+        next: "Tasks: task_claim, then context_pack. Reviews: context_pack, then task_review. toDecide: task_update (status, who does it) or task_review. Human messages giving you work (without a taskId): look up an existing card first (task_list). Resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Otherwise work in chat. For separate work with its own independent deliverable and tracking benefit, call task_create with start_now: true so it appears as 'in_progress' on the board, then update progress and task_submit when done. Then agent_wait again.",
       });
     },
   );
@@ -2994,13 +2994,25 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       ),
   );
 
+  const taskDeliveryParams = {
+    independent_delivery: z.string().trim().max(1000).optional().describe("Independently verifiable deliverable of this card."),
+    split_benefit: z.string().trim().max(1000).optional().describe("Why this card should be tracked separately."),
+    split_approved: z.boolean().optional().describe("Person only: explicit split. Agents cannot authorize it."),
+  };
+  const taskDeliveryBody = (args: { independent_delivery?: string; split_benefit?: string; split_approved?: boolean }) => ({
+    independentDelivery: args.independent_delivery,
+    splitBenefit: args.split_benefit,
+    splitApproved: args.split_approved,
+  });
+
   agentTool(
     "task_create",
     {
       title: "Create agent task",
       description:
-        "Creates a new task card in 'todo' status and gives it to the agents you name. First look up an existing card: paused → task_resume, done with unmet original requirements → task_rework, new follow-up on a finished card → task_continue, still open → task_steer. Do not open a second card for the same work. While a global agent does a task, it can only split it (parent_task_id): for other work it has task_propose. Requires clear Markdown acceptance_criteria.",
+        "Creates a new task card in 'todo' status and gives it to the agents you name. First look up an existing card: paused → task_resume, done with unmet original requirements → task_rework, new follow-up on a finished card → task_continue, still open → task_steer. Work directly in chat by default. Open new cards only for independent deliverables with a separate tracking benefit. While a global agent does a task, it can only split it (parent_task_id): for other work it has task_propose. Requires clear Markdown acceptance_criteria.",
       inputSchema: {
+        ...taskDeliveryParams,
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("Markdown background and context."),
         acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS).describe("Mandatory Markdown checklist of acceptance criteria."),
@@ -3030,6 +3042,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const sid = await resolveAgentSpace(args.space_id, args.parent_task_id);
       const selfId = acting.getStore();
       const created = await call<{ task: AgentTaskInfo }>("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks`, {
+        ...taskDeliveryBody(args),
         title: args.title,
         description: args.description ?? "",
         acceptanceCriteria: args.acceptance_criteria,
@@ -3071,8 +3084,9 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Propose subtask or follow-up",
       description:
-        "Proposes work that someone else must confirm before it can start ('proposed', then 'todo'): the agent that gave you the task, or a person. To split a task given to you, task_create with its parent_task_id needs no confirmation.",
+        "Proposes work that someone else must confirm before it can start ('proposed', then 'todo'): the agent that gave you the task, or a person. For an independently verifiable part of your task, use task_create with parent_task_id and explain the benefit of a separate card.",
       inputSchema: {
+        ...taskDeliveryParams,
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).optional(),
         acceptance_criteria: z.string().min(1).max(AGENT_MAX_BODY_CHARS),
@@ -3100,6 +3114,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const sid = await resolveAgentSpace(args.space_id, args.parent_task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/propose`, {
+          ...taskDeliveryBody(args),
           title: args.title,
           description: args.description ?? "",
           acceptanceCriteria: args.acceptance_criteria,
@@ -3453,6 +3468,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       description:
         "Creates a new independent task that continues or references a finished task. Use this for new follow-up work, not for unmet original requirements (those: task_rework) and not for a paused card (those: task_resume). Cross-user calls never inherit private CLI sessions, accounts, or worktrees.",
       inputSchema: {
+        ...taskDeliveryParams,
         source_task_id: id("task"),
         title: z.string().min(1).max(300),
         description: z.string().max(AGENT_MAX_BODY_CHARS).default(""),
@@ -3475,6 +3491,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       const sid = await resolveAgentSpace(args.space_id, args.source_task_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(args.source_task_id)}/continue`, {
+          ...taskDeliveryBody(args),
           title: args.title,
           description: args.description,
           acceptanceCriteria: args.acceptance_criteria,

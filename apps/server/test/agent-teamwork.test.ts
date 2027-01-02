@@ -302,7 +302,7 @@ describe("agents of several people in one space", () => {
     const as_agent = await join("Lea's");
     expect((await call("agent_update", { as_agent, agent_id: mine.id, duty: "x" })).text).toContain("[not_yours]");
     expect((await call("message_send", { as_agent, to_agent_id: mine.id, body: "Do this" })).text).toContain("[invitation_needed]");
-    expect((await call("task_create", { as_agent, title: "T", acceptance_criteria: "- ok", reviewer_agent_id: mine.id })).text).toContain(
+    expect((await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: "T", acceptance_criteria: "- ok", reviewer_agent_id: mine.id })).text).toContain(
       "[invitation_needed]",
     );
     const task = await newTask(admin);
@@ -383,7 +383,7 @@ describe("questions", () => {
   const setUp = async () => {
     const { call, join } = await talks(admin);
     const [lead, worker] = [await join("Lead"), await join("Worker")];
-    const task = (await call("task_create", { as_agent: lead, title: "Form", acceptance_criteria: "- ok", assignee_agent_ids: [worker] })).json()
+    const task = (await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: lead, title: "Form", acceptance_criteria: "- ok", assignee_agent_ids: [worker] })).json()
       .task as AgentTaskInfo;
     await call("task_claim", { as_agent: worker, task_id: task.id });
     const ask = (more = {}) =>
@@ -513,7 +513,7 @@ describe("the token limit of a task", () => {
   it("is set by whoever gave it, which the card says, and not by the one that works on it", async () => {
     const { call, join } = await talks(admin);
     const lead = await join("Giver");
-    const task = await call("task_create", { as_agent: lead, title: "Mine", acceptance_criteria: "- ok", assignee_agent_ids: [lead], token_budget: 5000 });
+    const task = await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: lead, title: "Mine", acceptance_criteria: "- ok", assignee_agent_ids: [lead], token_budget: 5000 });
     const id = (task.json().task ?? task.json()).id as string;
     expect((await taskOf(id)).tokenBudgetBy).toMatchObject({ type: "agent", name: "Giver" });
     expect((await call("task_update", { as_agent: lead, task_id: id, token_budget: 9000 })).error).toBe(false);
@@ -555,7 +555,7 @@ describe("an agent whose plan is used up", () => {
       });
     let runner = make(300);
     await runner.start();
-    const task = (await call("task_create", { as_agent: lead, title: "Long", acceptance_criteria: "- ok", assignee_agent_ids: [id] })).json()
+    const task = (await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: lead, title: "Long", acceptance_criteria: "- ok", assignee_agent_ids: [id] })).json()
       .task as AgentTaskInfo;
     await expect.poll(async () => (await taskOf(task.id)).waitsFor, { timeout: 5000 }).toBe("quota");
     expect(await taskOf(task.id)).toMatchObject({ status: "blocked", resumesAt: expect.any(String), handoffNote: expect.stringContaining("Stopped where") });
@@ -566,7 +566,7 @@ describe("an agent whose plan is used up", () => {
     expect((await roster()).agents.find((a) => a.id === id)!.status).toBe("online");
     // Its giver knows, and can't give it more; it is answered meanwhile, without its model.
     expect((await wait(call, lead)).messages[0].body).toContain("Quota exhausted");
-    expect((await call("task_create", { as_agent: lead, title: "More", acceptance_criteria: "- ok", assignee_agent_ids: [id] })).text).toContain(
+    expect((await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: lead, title: "More", acceptance_criteria: "- ok", assignee_agent_ids: [id] })).text).toContain(
       "[quota_exhausted]",
     );
     const said = async () =>
@@ -888,13 +888,13 @@ describe("a plan nearly used up", () => {
     await g.call("task_claim", { task_id: has.id });
     await beat(g.token, { state: "low", reason: "92%", resetsAt: inAnHour() });
     // Other agents give it nothing more; a person may, and it waits.
-    const give = () => call("task_create", { as_agent: lead, title: "More", acceptance_criteria: "- ok", assignee_agent_ids: [g.id] });
+    const give = () => call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: lead, title: "More", acceptance_criteria: "- ok", assignee_agent_ids: [g.id] });
     expect((await give()).text).toContain("[quota_low]");
     const leads = await newTask(admin, { assigneeAgentIds: [lead] });
     await call("task_claim", { as_agent: lead, task_id: leads.id });
     expect((await call("task_handoff", { as_agent: lead, task_id: leads.id, to_agent_id: g.id, handoff_note: "x" })).text).toContain("[quota_low]");
     // What it has goes on, and can be cut into parts.
-    const part = (await g.call("task_create", { title: "Part", acceptance_criteria: "- ok", parent_task_id: has.id, assignee_agent_ids: [g.id] })).json().task;
+    const part = (await g.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "Part", acceptance_criteria: "- ok", parent_task_id: has.id, assignee_agent_ids: [g.id] })).json().task;
     expect(part).toMatchObject({ assigneeAgentIds: [g.id] });
     expect((await g.call("task_submit", { task_id: has.id, result_summary: "done" })).error).toBe(false);
     expect((await g.call("task_claim", { task_id: next.id })).text).toContain("[quota_low]");
@@ -987,7 +987,7 @@ describe("the plan of an agent with sub-agents", () => {
     const kid = await spawn(parent, "Kid");
     const deep = await spawn(kid, "Deep");
     const give = async (as_agent: string, to: string, parent_task_id: string) => {
-      const part = (await call("task_create", { as_agent, title: `For ${to}`, acceptance_criteria: "- ok", parent_task_id, assignee_agent_ids: [to] })).json()
+      const part = (await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: `For ${to}`, acceptance_criteria: "- ok", parent_task_id, assignee_agent_ids: [to] })).json()
         .task as AgentTaskInfo;
       await call("task_claim", { as_agent: to, task_id: part.id });
       return part.id;
@@ -1058,7 +1058,7 @@ describe("conversations and command lines", () => {
     }
     expect((await call("task_claim", { as_agent: here, task_id: open[1] })).error).toBe(false);
     // What it makes is in its project.
-    const made = async (as_agent: string) => (await call("task_create", { as_agent, title: "Mine", acceptance_criteria: "- ok" })).json().task as AgentTaskInfo;
+    const made = async (as_agent: string) => (await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: "Mine", acceptance_criteria: "- ok" })).json().task as AgentTaskInfo;
     expect((await made(here)).project?.name).toBe("Site");
     expect((await made(free)).project).toBeNull();
   });
@@ -1120,7 +1120,7 @@ describe("conversations and command lines", () => {
       { from: "settings", before: { model: "", effort: "" }, after: { model: "m-1", effort: "high" } },
     ]);
     // For one task: on the task, and the agent stays as it is.
-    const { task } = (await call("task_create", { as_agent: talk, title: "Once", acceptance_criteria: "- done", assignee_agent_ids: [cli.id], model: "m-1", effort: "high" })).json();
+    const { task } = (await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: talk, title: "Once", acceptance_criteria: "- done", assignee_agent_ids: [cli.id], model: "m-1", effort: "high" })).json();
     expect(await taskOf(task.id ?? task.task_id)).toMatchObject({ model: "m-1", effort: "high", ran: null });
     const who = await app.inject({ url: "/api/agents/whoami", headers: { authorization: `Bearer ${cli.token}` } });
     expect(who.json().spaces[0].agent).toMatchObject({ model: "m-1", effort: "low" });
@@ -1230,7 +1230,7 @@ describe("sub-agents", () => {
     const parts = await Promise.all(
       kids.map(async (kid) => {
         const part = (
-          await call("task_create", { as_agent: parent, title: "Part", acceptance_criteria: "- ok", parent_task_id: task.id, assignee_agent_ids: [kid] })
+          await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: parent, title: "Part", acceptance_criteria: "- ok", parent_task_id: task.id, assignee_agent_ids: [kid] })
         ).json().task as AgentTaskInfo;
         await call("task_claim", { as_agent: kid, task_id: part.id });
         await call("task_submit", { as_agent: kid, task_id: part.id, result_summary: "done", tokens_delta: 100 });
@@ -1281,7 +1281,7 @@ describe("sub-agents", () => {
     expect((await spawn(parent, "more")).text).toContain("[sub_agent_limit]");
     expect(await events("access_refused")).toHaveLength(3);
 
-    const part = (await call("task_create", { as_agent: parent, title: "Part", acceptance_criteria: "- ok", assignee_agent_ids: [one] })).json()
+    const part = (await call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: parent, title: "Part", acceptance_criteria: "- ok", assignee_agent_ids: [one] })).json()
       .task as AgentTaskInfo;
     await call("task_claim", { as_agent: one, task_id: part.id });
     expect((await call("agent_leave", { as_agent: deeper, agent_id: one })).text).toContain("[not_your_sub_agent]");

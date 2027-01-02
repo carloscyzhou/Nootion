@@ -295,7 +295,7 @@ describe("external MCP continuation & chat backup export/import", () => {
     // Link a task to this chat with a result file, a valid workspace file, a missing workspace file, and a restricted .env path.
     const acted = await aliceAgent.api("POST", url(spaceS, `/chats/${chat.id}/actions`), {
       messageId: m1.id,
-      tasks: [{ title: "Build exporter", description: "Implement zip export", acceptance: "Passes tests" }],
+      tasks: [{ title: "Build exporter", description: "Implement zip export", acceptance: "Passes tests", independentDelivery: "A zip exporter", splitBenefit: "Can review the exporter separately" }],
     });
     expect(acted.status).toBe(200);
     const taskId = acted.tasks[0].id as string;
@@ -827,7 +827,7 @@ describe("external MCP continuation & chat backup export/import", () => {
     const m1 = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body: "Check files" })).json().message as AgentMessageInfo;
     const acted = await aliceAgent.api("POST", url(spaceS, `/chats/${chat.id}/actions`), {
       messageId: m1.id,
-      tasks: [{ title: "Touch identical files", description: "a and b", acceptance: "ok" }],
+      tasks: [{ title: "Touch identical files", description: "a and b", acceptance: "ok", independentDelivery: "Identical file updates", splitBenefit: "Can review the file updates separately" }],
     });
     const taskId = acted.tasks[0].id as string;
     await aliceAgent.api("POST", url(spaceS, `/tasks/${taskId}/claim`), { worktree: repoDir, branch: "main" });

@@ -124,7 +124,7 @@ describe("task cancellation feedback and execution stop", () => {
         chatPrompts.push(prompt ?? "");
         if (chatTurn === 1) {
           return {
-            text: '已派给 worker 执行。\n```json\n{"tasks":[{"title":"Long migration","description":"Migrate data","acceptance":"- [ ] Done","agents":["worker"],"why":"available"}]}\n```',
+            text: '已派给 worker 执行。\n```json\n{"tasks":[{"title":"Long migration","description":"Migrate data","acceptance":"- [ ] Done","independentDelivery":"Migrated data","splitBenefit":"Can review the migration separately","agents":["worker"],"why":"available"}]}\n```',
             tokensUsed: 0,
             costCentsUsed: 0,
           };
@@ -201,7 +201,7 @@ describe("task cancellation feedback and execution stop", () => {
 
     const { tasks } = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
       messageId: asked.id,
-      tasks: [{ title: "Self cancel task", description: "d", acceptance: "- ok", agents: ["worker-self"], why: "ok" }],
+      tasks: [{ title: "Self cancel task", description: "d", acceptance: "- ok", independentDelivery: "A cancelled self-run", splitBenefit: "Can review the cancel separately", agents: ["worker-self"], why: "ok" }],
     });
     const taskId = tasks[0].id as string;
     await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "已派单" });
@@ -224,7 +224,7 @@ describe("unresponsive detection, heartbeat separation, and recovery", () => {
 
     const { tasks } = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
       messageId: asked.id,
-      tasks: [{ title: "Slow indexing", description: "Index files", acceptance: "- ok", agents: ["worker-stall"], why: "ok" }],
+      tasks: [{ title: "Slow indexing", description: "Index files", acceptance: "- ok", independentDelivery: "Indexed files", splitBenefit: "Can review indexing separately", agents: ["worker-stall"], why: "ok" }],
     });
     const taskId = tasks[0].id as string;
     await lead.api("POST", url("/messages"), { replyToId: asked.id, body: "已派给 worker-stall" });

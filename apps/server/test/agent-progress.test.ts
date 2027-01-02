@@ -146,7 +146,7 @@ describe("who reviews a task", () => {
 
   it("is the agent that gave it, also when it did the work itself", async () => {
     const [giver, worker] = [await globalAgent("giver"), await globalAgent("worker")];
-    const give = async (to: string) => (await giver.api(url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [to] })).task as AgentTaskInfo;
+    const give = async (to: string) => (await giver.api(url("/tasks"), { independentDelivery: "A separately testable fixture", splitBenefit: "Independently review the fixture", title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [to] })).task as AgentTaskInfo;
     const task = await give(worker.id);
     expect(task.reviewerName).toBe("giver");
     await worker.on(task.id, "claim");
@@ -257,7 +257,7 @@ describe("how far a task is", () => {
   it("upserts running -> success/error tool records in-place with duration, hierarchy, truncation, and redaction", async () => {
     const worker = await globalAgent("worker");
     const parent = await newTask(worker.id, { title: "Parent" });
-    const child = await newTask(worker.id, { title: "Child", parentTaskId: parent.id });
+    const child = await newTask(worker.id, { title: "Child", parentTaskId: parent.id, splitApproved: true });
 
     await run(worker.token, async ({ onActivity }) => {
       onActivity!({

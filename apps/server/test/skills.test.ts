@@ -229,7 +229,7 @@ describe("platform reusable skills", () => {
       (
         await asAgent("POST", `/api/spaces/${personal}/agents/chats/${chat.id}/actions`, {
           messageId: asked.id,
-          tasks: [{ title: "Flaky migration", description: "Run migration", acceptance: "- [ ] Passes", agents: [worker.agent.name] }],
+          tasks: [{ title: "Flaky migration", description: "Run migration", acceptance: "- [ ] Passes", independentDelivery: "A passing migration", splitBenefit: "Can review the migration separately", agents: [worker.agent.name] }],
         })
       ).statusCode,
     ).toBe(200);

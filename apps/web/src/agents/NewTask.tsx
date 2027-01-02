@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AtSign, ChevronRight, CircleAlert, FileText, MessageSquareText, Trash2, X } from "lucide-react";
-import { t, type AgentFile, type AgentProject, type AgentTaskInfo, type AgentTaskPriority, type TaskPlan, type TaskPlanItem } from "@nootion/shared";
+import { explicitTaskSplit, t, type AgentFile, type AgentProject, type AgentTaskInfo, type AgentTaskPriority, type TaskPlan, type TaskPlanItem } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
 import { api, ApiError } from "../lib/api";
@@ -137,12 +137,13 @@ function NewTask({
     refetchInterval: 2000,
   });
 
-  const make = (of: Pick<Talk, "planId" | "files">, items: TaskPlanItem[]) =>
+  const make = (of: Pick<Talk, "planId" | "files" | "text">, items: TaskPlanItem[]) =>
     create.mutate(
       {
         path: "/tasks/planned",
         body: {
           key: of.planId ?? undefined,
+          splitApproved: explicitTaskSplit(of.text),
           tasks: items.map((x) => ({
             ...x,
             // Nobody named: those who do the project's tasks, or whoever is free.

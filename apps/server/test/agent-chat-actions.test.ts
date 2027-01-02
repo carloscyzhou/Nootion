@@ -30,6 +30,8 @@ async function makeAgent(name: string, kind = "claude-code") {
   return { id: agent.id, name: agent.name, token, api };
 }
 
+const delivery = { independentDelivery: "A separately testable fixture", splitBenefit: "Independently review the fixture" };
+
 describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering permissions", () => {
   it("exposes task ids & recentDoneTasks in chat context and lets chat modify, steer, and reopen completed tasks", async () => {
     const lead = await makeAgent("lead-agent");
@@ -92,7 +94,8 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
       ],
     });
     expect(actRes.status).toBe(200);
-    expect(actRes.updatedTasks).toHaveLength(2);
+    expect(actRes.updatedTasks.map((task: AgentTaskInfo) => task.id)).toEqual([openTask.id, doneTask.id]);
+    expect((await admin.get(url("/tasks"))).json().tasks).toHaveLength(2);
 
     const updatedOpen = (await admin.get(url(`/tasks/${openTask.id}`))).json().task as AgentTaskInfo;
     expect(updatedOpen.reviewerAgentId).toBe(lead.id);
@@ -120,11 +123,33 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(reopenedDone.acceptanceCriteria).toContain("- [ ] Click line jumps cleanly");
   });
 
+  it("blocks an incomplete split atomically and accepts a split explicitly requested by the person", async () => {
+    const lead = await makeAgent("lead");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id })).json().chat as AgentChatInfo;
+    const send = async (body: string) => (await admin.post(url(`/chats/${chat.id}/messages`), { body })).json().message.id as string;
+    const act = (messageId: string, actions: object) => lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId, ...actions });
+    const tasks = [
+      { title: "Export", acceptance: "- Exports valid CSV", independentDelivery: "A CSV export", splitBenefit: "Can release without another change" },
+      { title: "Format", acceptance: "- Escape commas" },
+    ];
+    const msg = await send("Add CSV export.");
+    expect(await act(msg, { tasks })).toMatchObject({ status: 409, error: "task_split_needs_decision" });
+    expect(await act(msg, { taskUpdates: [{ taskId: "invented", appendDescription: "Fix quoting" }] })).toMatchObject({ status: 404 });
+    expect((await admin.get(url("/tasks"))).json().tasks).toEqual([]);
+
+    expect(await act(msg, { tasks: tasks.slice(0, 1) })).toMatchObject({ status: 200, tasks: [{ title: "Export" }] });
+    const asked = await send("/split Put formatting and examples on their own cards.");
+    expect(await act(asked, { tasks: [{ ...tasks[1] }, { title: "Examples", acceptance: "- Shows a quoted column" }] })).toMatchObject({
+      status: 200,
+      tasks: [{ title: "Format" }, { title: "Examples" }],
+    });
+  });
+
   it("gives out tasks that nobody has to review when the chat says so", async () => {
     const [lead, worker] = [await makeAgent("lead"), await makeAgent("worker", "antigravity")];
     const chat = (await admin.post(url("/chats"), { agentId: lead.id })).json().chat as AgentChatInfo;
     const msg = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "Two tasks" })).json().message as { id: string };
-    const task = { acceptance: "- ok", agents: ["worker"] };
+    const task = { ...delivery, acceptance: "- ok", agents: ["worker"] };
     expect((await lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId: msg.id, tasks: [{ ...task, title: "Notes", review: false }, { ...task, title: "Code" }] })).status).toBe(200);
     const all = (await admin.get(url("/tasks"))).json().tasks as AgentTaskInfo[];
     expect(all.find((t) => t.title === "Code")).toMatchObject({ skipReview: false, reviewerAgentId: lead.id });
@@ -145,7 +170,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
       return { id: chat.id, act, wakes };
     };
     const [first, second, silent] = [await talk(one), await talk(two), await talk(two)];
-    const id = ((await first.act({ tasks: [{ title: "Both", acceptance: "- ok", agents: ["worker"] }] })).tasks as AgentTaskInfo[])[0]!.id;
+    const id = ((await first.act({ tasks: [{ ...delivery, title: "Both", acceptance: "- ok", agents: ["worker"] }] })).tasks as AgentTaskInfo[])[0]!.id;
     expect((await second.act({ taskUpdates: [{ taskId: id, appendAcceptance: "- more" }] })).status).toBe(200);
     expect((await silent.act({ taskUpdates: [{ taskId: id, appendAcceptance: "- small", review: false }] })).status).toBe(200);
     const read = async () => (await admin.get(url(`/tasks/${id}`))).json().task as AgentTaskInfo;
@@ -182,7 +207,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const lead = await makeAgent("lead");
     const chat = (await admin.post(url("/chats"), { agentId: lead.id })).json().chat as AgentChatInfo;
     const messageId = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "Go" })).json().message.id as string;
-    const made = await lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId, tasks: [{ title: "Mine", acceptance: "- ok" }] });
+    const made = await lead.api("POST", url(`/chats/${chat.id}/actions`), { messageId, tasks: [{ ...delivery, title: "Mine", acceptance: "- ok" }] });
     const id = (made.tasks as AgentTaskInfo[])[0]!.id;
     await lead.api("POST", url(`/tasks/${id}/claim`), {});
     expect((await lead.api("POST", url(`/tasks/${id}/submit`), { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: lead.id });
@@ -195,7 +220,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
 
   it("hands a blocked task someone else gave on to another agent, whose plan may be used up too", async () => {
     const [lead, giver, before, after] = [await makeAgent("lead"), await makeAgent("giver"), await makeAgent("before", "antigravity"), await makeAgent("after", "antigravity")];
-    const given = async () => (await giver.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [before.id] })).task as AgentTaskInfo;
+    const given = async () => (await giver.api("POST", url("/tasks"), { ...delivery, title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [before.id] })).task as AgentTaskInfo;
     const task = await given();
     await before.api("POST", url(`/tasks/${task.id}/claim`), { branch: "agent/before/t", worktree: "/w/before" });
     expect((await before.api("POST", url(`/tasks/${task.id}/block`), { reason: "Quota exhausted", waitsFor: "quota" })).status).toBe(200);
@@ -371,7 +396,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const kept = afterReply.messages.find((m) => m.id === replyId)?.activity ?? [];
     expect(kept.map((item) => item.id)).toContain("said-1");
     expect(kept.map((item) => item.id)).toContain("said-2");
-    expect(kept.filter((item) => item.name === "Read")).toHaveLength(60);
+    expect(kept.filter((item) => item.name === "Read")).toHaveLength(61);
 
     const lastRes = await lead.api("POST", url(`/chats/${chat.id}/activity`), {
       at: new Date().toISOString(),
@@ -450,7 +475,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "派个任务给 worker" })).json().message as { id: string };
     const created = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
       messageId: asked.id,
-      tasks: [{ title: "Flaky migration", description: "Run migration", acceptance: "- [ ] Passes", agents: [worker.name] }],
+      tasks: [{ ...delivery, title: "Flaky migration", description: "Run migration", acceptance: "- [ ] Passes", agents: [worker.name] }],
     });
     expect(created.status).toBe(200);
     const taskId = (created.tasks as AgentTaskInfo[])[0]!.id;
@@ -524,7 +549,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     };
     const first = await start("Dispatch");
     const made = await lead.api("POST", url(first.path + "/actions"), {
-      messageId: first.messageId, tasks: [{ title: "Route task", description: "Implement", acceptance: "Works", agents: [worker.name] }],
+      messageId: first.messageId, tasks: [{ ...delivery, title: "Route task", description: "Implement", acceptance: "Works", agents: [worker.name] }],
     });
     const taskId = (made.tasks as AgentTaskInfo[])[0]!.id;
     const second = await start("Revise");
@@ -556,7 +581,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "做完给我总结" })).json().message as { id: string };
     const created = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
       messageId: asked.id,
-      tasks: [{ title: "Add summary", description: "Implement", acceptance: "- [ ] Works", agents: [worker.name] }],
+      tasks: [{ ...delivery, title: "Add summary", description: "Implement", acceptance: "- [ ] Works", agents: [worker.name] }],
     });
     expect(created.status).toBe(200);
     const taskId = (created.tasks as AgentTaskInfo[])[0]!.id;
@@ -592,7 +617,7 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "派个任务跑一下" })).json().message as { id: string };
     const created = await lead.api("POST", url(`/chats/${chat.id}/actions`), {
       messageId: asked.id,
-      tasks: [{ title: "Bg job", description: "Run it", acceptance: "- [ ] Done", agents: [worker.name] }],
+      tasks: [{ ...delivery, title: "Bg job", description: "Run it", acceptance: "- [ ] Done", agents: [worker.name] }],
     });
     expect(created.status).toBe(200);
     const taskId = (created.tasks as AgentTaskInfo[])[0]!.id;

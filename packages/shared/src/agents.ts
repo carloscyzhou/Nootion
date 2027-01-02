@@ -1905,7 +1905,18 @@ const taskRunFields = {
   effort: effortSchema.optional(),
 };
 
+export const taskDeliveryFields = {
+  independentDelivery: z.string().trim().max(1000).optional(),
+  splitBenefit: z.string().trim().max(1000).optional(),
+};
+
+/** A person can explicitly choose to create separate cards even without an independent delivery. */
+const taskCreationFields = { ...taskDeliveryFields, splitApproved: z.boolean().optional() };
+
+export const explicitTaskSplit = (text: string) => /^\/split(?:\s|$)/.test(text.trimStart());
+
 export const taskCreateInput = z.object({
+  ...taskCreationFields,
   /** Left out, a subtask is in the project of its parent. */
   projectId: projectIdSchema,
   title: z.string().trim().min(1).max(300),
@@ -1956,6 +1967,7 @@ export const taskReworkInput = z.object({
 export type TaskReworkInput = z.infer<typeof taskReworkInput>;
 
 export const taskContinueInput = z.object({
+  ...taskCreationFields,
   title: z.string().trim().min(1).max(300),
   description: boundedMarkdown.default(""),
   acceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
@@ -1993,10 +2005,11 @@ export type TaskPlanInput = z.infer<typeof taskPlanInput>;
 
 /** The tasks of a plan as one agreed to them. */
 export const plannedTasksInput = z.object({
+  splitApproved: z.boolean().optional(),
   tasks: z
     .array(
       taskCreateInput
-        .pick({ projectId: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true, skipReview: true })
+        .pick({ projectId: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true, skipReview: true, independentDelivery: true, splitBenefit: true })
         .extend({
           /** Places in this list, from 0, of tasks before it. */
           dependsOn: z.array(z.number().int().min(0)).max(TASK_PLAN_MAX).default([]),
@@ -2013,6 +2026,8 @@ export type PlannedTasksInput = z.infer<typeof plannedTasksInput>;
 
 /** A task an agent proposes. */
 export interface TaskPlanItem {
+  independentDelivery?: string;
+  splitBenefit?: string;
   title: string;
   description: string;
   acceptanceCriteria: string;

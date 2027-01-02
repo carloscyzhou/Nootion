@@ -260,10 +260,10 @@ describe("tasks nobody has to review", () => {
     expect((await newTask({ projectId: project.id })).skipReview).toBe(false);
 
     // Made by an agent, or by an app through a person's token: whoever gave it reviews it.
-    const given = (await a.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [b.id] })).task;
+    const given = (await a.api("POST", url("/tasks"), { independentDelivery: "A separately testable fixture", splitBenefit: "Independently review the fixture", title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [b.id] })).task;
     expect(given.skipReview).toBe(false);
     // The agent that gives it may say that nobody has to, but not against a project whose work a person wants reviewed.
-    const gives = async (more: object) => (await a.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", ...more })).task;
+    const gives = async (more: object) => (await a.api("POST", url("/tasks"), { independentDelivery: "A separately testable fixture", splitBenefit: "Independently review the fixture", title: "T", acceptanceCriteria: "- ok", ...more })).task;
     expect((await gives({ skipReview: true })).skipReview).toBe(true);
     expect((await gives({ skipReview: true, projectId: project.id })).skipReview).toBe(false);
 
@@ -272,7 +272,7 @@ describe("tasks nobody has to review", () => {
     await a.on(own.id, "claim");
     expect((await a.on(own.id, "submit", { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: a.id });
     expect((await a.on(own.id, "review", { verdict: "approve", comment: "ok" })).task.status).toBe("done");
-    const others = (await b.api("POST", url("/tasks"), { title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [a.id] })).task;
+    const others = (await b.api("POST", url("/tasks"), { independentDelivery: "A separately testable fixture", splitBenefit: "Independently review the fixture", title: "T", acceptanceCriteria: "- ok", assigneeAgentIds: [a.id] })).task;
     await a.on(others.id, "claim");
     expect((await a.on(others.id, "submit", { resultSummary: "Done" })).task).toMatchObject({ status: "in_review", reviewerAgentId: b.id });
     expect(await a.on(others.id, "review", { verdict: "approve", comment: "ok" })).toMatchObject({ status: 403, error: "self_review_forbidden" });
@@ -446,8 +446,8 @@ describe("conversations with agents", () => {
       answerer: async () => ({
         text: `I split it.\n\`\`\`json\n${JSON.stringify({
           tasks: [
-            { title: "Build it", description: "The form", acceptance: "- [ ] ok", agents: ["B", "C"], why: "Knows forms." },
-            { title: "Check it", agents: ["C"], after: [1], model: "claude-opus-5-6" },
+            { title: "Build it", description: "The form", acceptance: "- [ ] ok", independentDelivery: "A working form", splitBenefit: "Can verify the form without the check", agents: ["B", "C"], why: "Knows forms." },
+            { title: "Check it", independentDelivery: "A checked form", splitBenefit: "Can review the check separately", agents: ["C"], after: [1], model: "claude-opus-5-6" },
           ],
           memory: [{ kind: "decision", title: "One form for all", body: "Less to keep." }],
         })}\n\`\`\``,
@@ -534,7 +534,7 @@ describe("conversations with agents", () => {
         chatAnswers++;
         return {
           text: `Dispatched to B.\n\`\`\`json\n${JSON.stringify({
-            tasks: [{ title: "Ship feature", description: "Implement it", acceptance: "- [ ] works", agents: ["B"], why: "Owns it." }],
+            tasks: [{ title: "Ship feature", description: "Implement it", acceptance: "- [ ] works", independentDelivery: "A shipped feature", splitBenefit: "Can review the feature on its own", agents: ["B"], why: "Owns it." }],
             memory: [],
           })}\n\`\`\``,
           tokensUsed: 1,
@@ -606,7 +606,7 @@ describe("conversations with agents", () => {
     await runner(a.token, {
       answerer: async () => ({
         text: `On it.\n\`\`\`json\n${JSON.stringify({
-          tasks: [{ title: "Quick fix", description: "Fix typo", acceptance: "- [ ] fixed", agents: ["B"], why: "Fast." }],
+          tasks: [{ title: "Quick fix", description: "Fix typo", acceptance: "- [ ] fixed", independentDelivery: "A typo fix", splitBenefit: "Can accept the fix separately", agents: ["B"], why: "Fast." }],
           memory: [],
         })}\n\`\`\``,
         tokensUsed: 1,

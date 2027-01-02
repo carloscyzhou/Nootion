@@ -316,6 +316,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                             acceptanceCriteria: task.acceptanceCriteria || task.title,
                             continuationMode: "new_session_summary",
                             relationType: "reference",
+                            splitApproved: true,
                           },
                         },
                         {
@@ -1224,6 +1225,7 @@ export function TaskActions({
                       acceptanceCriteria: task.acceptanceCriteria || task.title,
                       continuationMode: "auto",
                       relationType: "continuation",
+                      splitApproved: true,
                     },
                   },
                   {

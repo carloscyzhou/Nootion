@@ -408,6 +408,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
           .agent_id;
         const agentTask = (
           await callTool(convMcp, "task_create", {
+            independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
             title: "Add global rule",
             description: "Add global rule: never run tests.",
             acceptance_criteria: "- [ ] Global rule updated",
@@ -462,6 +463,7 @@ describe("MCP global & project rules read, server-verified human authorization, 
         // 8. Token-created task (even via as_agent: "me") cannot self-authorize
         const tokenTask = (
           await callTool(convMcp, "task_create", {
+            independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
             title: "Add global rule",
             description: "Add global rule: token forged rule.",
             acceptance_criteria: "- [ ] Rule updated",
