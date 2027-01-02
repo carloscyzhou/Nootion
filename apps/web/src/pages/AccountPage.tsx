@@ -24,6 +24,7 @@ import {
   UserRound,
   FolderGit2,
   Archive,
+  Bell,
 } from "lucide-react";
 import {
   AVATAR_MAX_BYTES,
@@ -75,6 +76,7 @@ import { ask } from "../lib/confirm";
 import { SectionCard, SectionNav, useCurrentSection, useScrollToHash, type NavSection } from "../components/SectionNav";
 import { PagePropertiesChoice } from "../components/PagePropertiesChoice";
 import { useNameNewPages } from "../lib/newPage";
+import { ChatDoneSoundSetting } from "../components/ChatDoneSoundSetting";
 
 /** The page's sections, in order: the menu on the left and the cards share these ids (links like /account#import). */
 const SECTIONS: (NavSection & { memberOnly?: boolean })[] = [
@@ -87,6 +89,7 @@ const SECTIONS: (NavSection & { memberOnly?: boolean })[] = [
   { id: "appearance", icon: Palette, label: () => t("account.nav.appearance") },
   { id: "themes", icon: SwatchBook, label: () => t("account.nav.themes") },
   { id: "email", icon: Mail, label: () => t("account.nav.emails") },
+  { id: "chat-done-sound", icon: Bell, label: () => t("account.nav.chatDoneSound") },
   // A guest has no space to import into, and no tokens nor connected apps.
   { id: "import", icon: Import, label: () => t("account.nav.import"), memberOnly: true },
   { id: "archived-spaces", icon: Archive, label: () => t("workspace.archivedTitle"), memberOnly: true },
@@ -101,6 +104,7 @@ const SECTIONS: (NavSection & { memberOnly?: boolean })[] = [
 
 export function AccountPage() {
   const { user } = useSession();
+  const setMe = useSetMe();
   const { hash } = useLocation();
   const services = useConnectedServices();
   const content = useRef<HTMLDivElement>(null);
@@ -139,6 +143,9 @@ export function AccountPage() {
             <ColorThemes />
           </Section>
           <EmailPrefsSection />
+          <Section title={t("account.chatDoneSound")} id="chat-done-sound">
+            <ChatDoneSoundSetting user={user} onUser={setMe} />
+          </Section>
           {/* A guest has no space to import into, and no tokens nor connected apps. */}
           {user.role !== "guest" && (
             <>

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { isLocale, t, type Locale, type PublicUser, type UserRole } from "@nootion/shared";
+import { isChatDoneSound, isLocale, t, type Locale, type PublicUser, type UserRole } from "@nootion/shared";
 import { eq, sql } from "drizzle-orm";
 import type { Db, DbLike } from "./db/index.js";
 import { users, workspaceMembers, workspaces } from "./db/schema.js";
@@ -10,9 +10,12 @@ import { guestKnownUserIds } from "./guests.js";
 export type UserRow = typeof users.$inferSelect;
 
 export const avatarsDir = (dataDir: string) => path.join(dataDir, "avatars");
+export const chatDoneSoundsDir = (dataDir: string) => path.join(dataDir, "chat-done-sounds");
 
 /** The file name changes with every upload, so it doubles as a cache buster. */
 export const avatarUrl = (u: Pick<UserRow, "id" | "avatar">) => (u.avatar ? `/api/users/${u.id}/avatar?v=${u.avatar}` : null);
+export const chatDoneSoundUrl = (u: Pick<UserRow, "chatDoneSoundFile">) =>
+  u.chatDoneSoundFile ? `/api/auth/me/chat-done-sound?v=${u.chatDoneSoundFile}` : null;
 
 export function toPublicUser(u: UserRow): PublicUser {
   return {
@@ -32,6 +35,9 @@ export function toPublicUser(u: UserRow): PublicUser {
     pdfPreview: u.pdfPreview,
     pageProperties: u.pageProperties,
     nameNewPages: u.nameNewPages,
+    chatDoneSound: isChatDoneSound(u.chatDoneSound) ? u.chatDoneSound : "none",
+    chatDoneSoundName: u.chatDoneSoundName,
+    chatDoneSoundUrl: chatDoneSoundUrl(u),
     createdAt: u.createdAt.toISOString(),
   };
 }

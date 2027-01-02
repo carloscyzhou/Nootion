@@ -101,6 +101,12 @@ export const users = sqliteTable(
     pdfPreview: integer("pdf_preview", { mode: "boolean" }).notNull().default(true),
     // A page this person creates opens with the cursor in its title, ready to be named; on until they turn it off.
     nameNewPages: integer("name_new_pages", { mode: "boolean" }).notNull().default(true),
+    // Sound when the open chat's agent finishes a turn: none, a built-in key, or custom.
+    chatDoneSound: text("chat_done_sound").notNull().default("none"),
+    // Stored file of the custom sound in <data>/chat-done-sounds, or null.
+    chatDoneSoundFile: text("chat_done_sound_file"),
+    // Original name of that file, shown in settings.
+    chatDoneSoundName: text("chat_done_sound_name"),
     // How the properties of database rows opened as pages show for this person, unless a page chooses for everyone.
     pageProperties: text("page_properties", { enum: ["shown", "collapsed", "hidden"] })
       .notNull()
