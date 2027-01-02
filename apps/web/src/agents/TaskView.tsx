@@ -370,14 +370,16 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
           />
         </section>
       </div>
-      <WorkspaceFilesDrawer
-        spaceId={spaceId}
-        scope={{ kind: "task", id: task.id }}
-        open={filesOpen}
-        target={fileTarget}
-        onSelectTarget={setFileTarget}
-        onClose={() => setFilesOpen(false)}
-      />
+      {filesOpen && (
+        <WorkspaceFilesDrawer
+          spaceId={spaceId}
+          scope={{ kind: "task", id: task.id }}
+          open={filesOpen}
+          target={fileTarget}
+          onSelectTarget={setFileTarget}
+          onClose={() => setFilesOpen(false)}
+        />
+      )}
     </div>
     </FilePreviewProvider>
   );

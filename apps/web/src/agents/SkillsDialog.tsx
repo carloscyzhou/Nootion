@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { LoaderCircle, Package, Plus, Search, Sparkles, Trash2, Upload } from "lucide-react";
 import {
   MAX_SKILL_INSTRUCTIONS_CHARS,
@@ -15,18 +15,13 @@ import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { areaClass, Button, inputClass, Switch, titleClass } from "./parts";
+import { SKILLS_QUERY_KEY, useInstalledSkills } from "./skillsQuery";
 import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
 
-const KEY = ["skills"];
-const ADD = "add";
+export { useInstalledSkills };
 
-/** Installed skills of the signed-in person, for the skills dialog and `@` picker. */
-export function useInstalledSkills() {
-  return useQuery({
-    queryKey: KEY,
-    queryFn: () => api<SkillsResponse>("/skills"),
-  });
-}
+const KEY = SKILLS_QUERY_KEY;
+const ADD = "add";
 
 const TEMPLATES: { name: string; description: string; tags: string[]; instructions: string }[] = [
   {

@@ -87,7 +87,7 @@ import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
-import { useInstalledSkills } from "./SkillsDialog";
+import { useInstalledSkills } from "./skillsQuery";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
@@ -1301,31 +1301,35 @@ function Conversation({
   }, [exportFeedback]);
   // One put away is read only, until it is taken back.
   const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
-  const workspacePages = useWorkspacePages(spaceId).data;
+  const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
+  const { body, setBody, files } = useDraft(spaceId, draftName);
+  // Mention-only datasets (pages, archived chats, skills, workspace tree) wait until the user opens `@` or the drawer.
+  const mentionActive = canEdit && body.includes("@");
   const project = projects.find((p) => p.id === projectId);
+  const workspacePages = useWorkspacePages(spaceId, Boolean(project?.pageIds.length) && mentionActive).data;
   const linkedPages = useMemo(() => projectPages(workspacePages ?? [], project?.pageIds ?? []), [workspacePages, project?.pageIds]);
   const spaceChats = useQuery({
     queryKey: ["agents", spaceId, "chats"],
     queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats"))).chats,
     enabled: mayEdit,
+    staleTime: 30_000,
   });
   const spaceArchivedChats = useQuery({
     queryKey: ["agents", spaceId, "archivedChats"],
     queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats/archived"))).chats,
-    enabled: !!projectId && canEdit,
+    enabled: !!projectId && mentionActive,
+    staleTime: 30_000,
   });
   const mentionableChats = useMemo(
     () => projectChats(spaceChats.data ?? [], spaceArchivedChats.data ?? [], projectId, chat?.id),
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
   );
-  const installedSkills = useInstalledSkills().data?.skills ?? [];
+  const installedSkills = useInstalledSkills(mentionActive).data?.skills ?? [];
   const referenceTargetChats = useMemo(
     () => (chat ? quoteTargetChats(spaceChats.data ?? [], chat.id, projectId) : []),
     [spaceChats.data, projectId, chat],
   );
   const qc = useQueryClient();
-  const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
-  const { body, setBody, files } = useDraft(spaceId, draftName);
   const [quotes, setQuotes] = useKept<ChatQuote[]>(`${draftName}:quotes`, NO_QUOTES);
   const [begun, setBegun] = useKept(`${draftName}:tune`, NO_TUNE);
   useEffect(() => {
@@ -1363,10 +1367,10 @@ function Conversation({
     setFileTarget(target);
     setFilesOpen(true);
   }, []);
-  const openFiles = () => {
+  const openFiles = useCallback(() => {
     setFileTarget(null);
     setFilesOpen(true);
-  };
+  }, []);
   /** The message said over again, with its words while they are changed. */
   const [editing, setEditing] = useState<string | null>(null);
   const act = useAgentAction<{ chat: AgentChatInfo }>(spaceId);
@@ -1565,13 +1569,32 @@ function Conversation({
     const older = (olderPages?.messages ?? []).filter((m) => m.seq < cutoff);
     return mergeChatMessages(older, read.data?.messages ?? []);
   }, [olderPages?.messages, read.data?.messages, read.data?.oldestSeq]);
-  const serverMessages = inTurn(rawServerMessages.filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id)));
-  const { messages, optimisticById } = mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`);
+  const resolvedTasksByMsgId = useMemo(() => {
+    const map = new Map<string, AgentTaskInfo[]>();
+    for (const [id, list] of Object.entries(mergedTasks)) {
+      map.set(id, list.length ? list.map((item) => liveTaskById.get(item.id) ?? item) : NO_TASKS);
+    }
+    return map;
+  }, [mergedTasks, liveTaskById]);
+  const serverMessages = useMemo(
+    () => inTurn(rawServerMessages.filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id))),
+    [rawServerMessages],
+  );
+  const { messages, optimisticById } = useMemo(
+    () => mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`),
+    [serverMessages, optimistic, spaceId, chat?.id],
+  );
   const last = messages.at(-1);
-  const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
+  const lastTalk = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i]!;
+      if (!isReceipt(m) && !isSwitchNotice(m)) return m;
+    }
+    return undefined;
+  }, [messages]);
   const liveReplyToId = read.data?.liveActivity?.replyToId;
-  const { now: answered, queued } = turnOf(messages, liveReplyToId);
-  const queuedPeople = queued.filter((m) => m.fromType === "human");
+  const { now: answered, queued } = useMemo(() => turnOf(messages, liveReplyToId), [messages, liveReplyToId]);
+  const queuedPeople = useMemo(() => queued.filter((m) => m.fromType === "human"), [queued]);
   const openTalks = (chat && mergedTalks[chat.id]) || NO_TALKS;
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
   // Only other conversations hold this one up, and only when as many run as the agent answers at once.
@@ -1618,7 +1641,27 @@ function Conversation({
     : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
-  const states = messageStates(messages, liveReplyToId);
+  const states = useMemo(() => messageStates(messages, liveReplyToId), [messages, liveReplyToId]);
+  const summaryIndex = useMemo(() => {
+    const seq = read.data?.chat.summarizedSeq;
+    return read.data?.chat.summary && seq != null ? messages.findIndex((x) => x.seq > seq) : -1;
+  }, [messages, read.data?.chat.summary, read.data?.chat.summarizedSeq]);
+  const messageMeta = useMemo(() => {
+    const nextTalks = new Array<AgentMessageInfo | undefined>(messages.length);
+    let nextTalk: AgentMessageInfo | undefined;
+    for (let i = messages.length - 1; i >= 0; i--) {
+      nextTalks[i] = nextTalk;
+      if (!isReceipt(messages[i]!)) nextTalk = messages[i];
+    }
+    let prevTalk: AgentMessageInfo | undefined;
+    return messages.map((m, i) => {
+      const prev = prevTalk;
+      const next = nextTalks[i];
+      if (!isReceipt(m)) prevTalk = m;
+      const forMessageId = isReceipt(m) ? m.id : m.fromType === "agent" ? (m.replyToId ?? prev?.id) : next?.fromType === "agent" ? "" : m.id;
+      return { prevTalk: prev, forMessageId };
+    });
+  }, [messages]);
   const waiting = !!answered;
   const hasActiveTurn = chatSendModeVisible(answered, chat?.agentId, liveReplyToId, optimisticById.get(answered?.id ?? "")?.status === "failed");
   /** Remembered default send mode across sessions without interrupting with a modal. */
@@ -1754,11 +1797,11 @@ function Conversation({
   const chatFiles = useQuery({
     queryKey: ["agents", spaceId, "chat-files", chat?.id, "summary"],
     queryFn: () => api<WorkspaceChangesResponse>(spacePath(spaceId, `/chats/${chat!.id}/files?summary=1`)),
-    enabled: !!chat,
+    enabled: Boolean(chat && read.data && !waiting && lastTalk?.fromType === "agent"),
     staleTime: 30_000,
     retry: false,
   });
-  const tree = useWorkspaceTree(spaceId, scope, canEdit);
+  const tree = useWorkspaceTree(spaceId, scope, filesOpen || mentionActive);
   // What an answer changed in the files is there once it is.
   const wasWaiting = useRef(false);
   useEffect(() => {
@@ -2231,7 +2274,7 @@ function Conversation({
               {convTasks.length > 0 && <span className="tabular-nums">{convTasks.length}</span>}
             </button>
           )}
-          {!chat?.readOnly && (chat || tree.data?.available) && (
+          {!chat?.readOnly && (chat || hasRepoWorkspace) && (
             <IconButton
               label={t("agents.files.workspace")}
               aria-pressed={filesOpen}
@@ -2401,12 +2444,7 @@ function Conversation({
                   </li>
                 )}
                 {messages.map((m, i) => {
-                  const prevTalk = messages
-                    .slice(0, i)
-                    .reverse()
-                    .find((x) => !isReceipt(x));
-                  const nextTalk = messages.slice(i + 1).find((x) => !isReceipt(x));
-                  const forMessageId = isReceipt(m) ? m.id : m.fromType === "agent" ? (m.replyToId ?? prevTalk?.id) : nextTalk?.fromType === "agent" ? "" : m.id;
+                  const { prevTalk, forMessageId } = messageMeta[i]!;
                   const humanState = m.fromType === "human" ? states.human.get(m.id) : undefined;
                   const opt = optimisticById.get(m.id);
                   const replyInfo = m.fromType === "agent" ? states.reply.get(m.id) : undefined;
@@ -2414,13 +2452,13 @@ function Conversation({
                   const liveTools = !liveReplyToId || liveReplyToId === m.id || (m.id === liveAnchorId && liveReplyToId === answered?.id) ? (read.data?.liveActivity?.tools ?? []) : [];
                   return (
                     <Fragment key={m.id}>
-                      {read.data?.chat.summary && i === messages.findIndex((x) => x.seq > read.data.chat.summarizedSeq) && (
+                      {read.data?.chat.summary && i === summaryIndex && (
                         <Summary text={read.data.chat.summary} />
                       )}
                       <Said
                         message={m}
                         // Made for what was asked: shown under the answer, once there is one.
-                        tasks={(mergedTasks[forMessageId ?? ""] ?? NO_TASKS).map((item) => liveTaskById.get(item.id) ?? item)}
+                        tasks={resolvedTasksByMsgId.get(forMessageId ?? "") ?? NO_TASKS}
                         talks={mergedTalks[m.id] ?? NO_TALKS}
                         editing={editing === m.id}
                         onEdit={(on) => setEditing(on ? m.id : null)}
@@ -2728,7 +2766,7 @@ function Conversation({
               ? Math.max(148, Math.min(window.innerWidth - 148, annotating.left))
               : selection!.left,
           }}
-          className="fixed z-30 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink max-md:top-auto! max-md:left-1/2! max-md:bottom-28 max-md:translate-y-0 max-md:shadow-lg"
+          className="fixed z-30 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink max-md:top-auto! max-md:left-1/2! max-md:bottom-28 max-md:translate-y-0"
           data-chat-selection-bar=""
         >
           {annotating ? (
@@ -2803,27 +2841,29 @@ function Conversation({
           )}
         </div>
       )}
-      <WorkspaceFilesDrawer
-        spaceId={spaceId}
-        scope={scope}
-        open={filesOpen}
-        target={fileTarget}
-        onSelectTarget={setFileTarget}
-        onClose={() => setFilesOpen(false)}
-        onQuote={
-          canEdit
-            ? (text) => {
-                const firstLine = text
-                  .split(/\r?\n/)
-                  .map((l) => l.replace(/^`|`$/g, "").trim())
-                  .find(Boolean);
-                addQuote({ sender: "", text: firstLine || text.trim(), raw: text });
-                setFilesOpen(false);
-                requestAnimationFrame(() => box.current?.focus());
-              }
-            : undefined
-        }
-      />
+      {filesOpen && (
+        <WorkspaceFilesDrawer
+          spaceId={spaceId}
+          scope={scope}
+          open={filesOpen}
+          target={fileTarget}
+          onSelectTarget={setFileTarget}
+          onClose={() => setFilesOpen(false)}
+          onQuote={
+            canEdit
+              ? (text) => {
+                  const firstLine = text
+                    .split(/\r?\n/)
+                    .map((l) => l.replace(/^`|`$/g, "").trim())
+                    .find(Boolean);
+                  addQuote({ sender: "", text: firstLine || text.trim(), raw: text });
+                  setFilesOpen(false);
+                  requestAnimationFrame(() => box.current?.focus());
+                }
+              : undefined
+          }
+        />
+      )}
       {importOpen && (
         <ChatImportDialog
           spaceId={spaceId}
@@ -3101,9 +3141,9 @@ export function ChatBackupPopover({
 }
 
 /** What was said before, as whoever answers gets it: all of it is still there above. */
-function Summary({ text }: { text: string }) {
+const Summary = memo(function Summary({ text }: { text: string }) {
   return (
-    <li data-chat-summary>
+    <li className="ag-chat-item" data-chat-summary>
       <details className="group border-y border-line py-2 text-sm">
         <summary className="flex h-8 cursor-pointer list-none items-center gap-2 rounded-lg text-xs text-dim outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
           <ChevronRight size={16} className="transition-transform group-open:rotate-90" />
@@ -3113,7 +3153,7 @@ function Summary({ text }: { text: string }) {
       </details>
     </li>
   );
-}
+});
 
 /** Visible pending message queue above the composer: take back to edit, reorder, withdraw, or promote to immediate send. */
 export function PendingQueueBar({
@@ -3204,7 +3244,7 @@ export function PendingQueueBar({
 }
 
 /** Compact single-row collapsible card for task completion/status receipts written back to chat. */
-function ReceiptCard({ message: m, tasks, onOpenChat, chatTitle, reply }: {
+const ReceiptCard = memo(function ReceiptCard({ message: m, tasks, onOpenChat, chatTitle, reply }: {
   message: AgentMessageInfo;
   tasks: AgentTaskInfo[];
   onOpenChat?: () => void;
@@ -3215,7 +3255,7 @@ function ReceiptCard({ message: m, tasks, onOpenChat, chatTitle, reply }: {
   const parsed = parseReceipt(m.body);
   const toneColor = { good: "text-good", warn: "text-warn", bad: "text-bad", dim: "text-dim" }[parsed.tone];
   return (
-    <li className="space-y-1.5" data-chat-message="receipt">
+    <li className="ag-chat-item space-y-1.5" data-chat-message="receipt">
       <div className="overflow-hidden rounded-xl border border-line bg-card" data-chat-receipt-card="">
         <button
           type="button"
@@ -3263,7 +3303,7 @@ function ReceiptCard({ message: m, tasks, onOpenChat, chatTitle, reply }: {
       )}
     </li>
   );
-}
+});
 
 /** Inline blocked notice shown inside a waiting chat turn when the assigned agent is out of quota or signed out. */
 export function ChatQuotaNotice({ agent }: { agent: Pick<AgentInfo, "name" | "quota"> }) {
@@ -3510,7 +3550,7 @@ export const Said = memo(function Said({
   if (m.fromType !== "human") {
     if (isSwitchNotice(m)) {
       return (
-        <li className="flex items-center gap-3 py-1 text-xs text-dim" data-chat-switch={m.id}>
+        <li className="ag-chat-item flex items-center gap-3 py-1 text-xs text-dim" data-chat-switch={m.id}>
           <span className="h-px min-w-4 flex-1 bg-line" aria-hidden />
           <span className="min-w-0 text-center leading-5 [overflow-wrap:anywhere]">
             <span>{m.body}</span>
@@ -3524,7 +3564,7 @@ export const Said = memo(function Said({
     if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
     const markdown = withoutAsides(m.body, m.activity);
     return (
-      <li className="group space-y-2" data-chat-message="agent">
+      <li className="ag-chat-item group space-y-2" data-chat-message="agent">
         <div className="flex h-6 items-center gap-2 text-xs text-dim">
           <AgentMark kind={agent?.kind ?? "other"} size={20} agent={agent} title={m.senderName} />
           <span className="truncate font-medium text-ink">{m.senderName}</span>
@@ -3579,7 +3619,7 @@ export const Said = memo(function Said({
     );
   }
   return (
-    <li className="group flex flex-col items-end gap-1.5" data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
+    <li className={`${editing ? "" : "ag-chat-item "}group flex flex-col items-end gap-1.5`} data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
       <FileList files={m.files} align="end" className="max-w-full sm:max-w-xl" />
       {editing ? (
         <div className="w-full max-w-xl space-y-2">
@@ -3898,7 +3938,7 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
 }
 
 /** Compact changed-files summary card with +/- line counts and quick Review button. */
-function ChangedFilesSummary({
+const ChangedFilesSummary = memo(function ChangedFilesSummary({
   files,
   onOpenFile,
   onReview,
@@ -3911,7 +3951,7 @@ function ChangedFilesSummary({
   const added = files.reduce((n, f) => n + (f.additions ?? 0), 0);
   const deleted = files.reduce((n, f) => n + (f.deletions ?? 0), 0);
   return (
-    <li className="overflow-hidden rounded-xl border border-line bg-card" data-chat-changed-files>
+    <li className="ag-chat-item overflow-hidden rounded-xl border border-line bg-card" data-chat-changed-files>
       <div className="flex h-11 items-center gap-2 px-3.5">
         <button
           type="button"
@@ -3961,4 +4001,4 @@ function ChangedFilesSummary({
       )}
     </li>
   );
-}
+});

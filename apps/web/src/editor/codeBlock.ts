@@ -3,7 +3,7 @@ import { ReactNodeViewRenderer } from "@tiptap/react";
 import type { Node as PMNode } from "@tiptap/pm/model";
 import { Plugin, PluginKey } from "@tiptap/pm/state";
 import { Decoration, DecorationSet, type EditorView } from "@tiptap/pm/view";
-import { DETECTED, MERMAID, PLAIN_TEXT, isLoaded, loadLanguage, lowlight, resolveLanguage } from "./codeLanguages";
+import { DETECTED, MERMAID, PLAIN_TEXT, getLowlight, isLoaded, loadLanguage, resolveLanguage } from "./codeLanguages";
 import { CodeBlockView } from "./CodeBlockView";
 
 /** Past this size a block stays plain: colouring it would slow typing down. */
@@ -49,15 +49,16 @@ export function highlightBlock(node: PMNode): Highlight {
   const text = node.textContent;
   const name = node.attrs.language as string | null;
   if (text && text.length <= MAX_LENGTH) {
-    let tree: ReturnType<typeof lowlight.highlight> | null = null;
+    let tree: ReturnType<NonNullable<ReturnType<typeof getLowlight>>["highlight"]> | null = null;
+    const ll = getLowlight();
     if (name) {
       const id = resolveLanguage(name);
       if (id && id !== PLAIN_TEXT && id !== MERMAID) {
-        if (isLoaded(id)) tree = lowlight.highlight(id, text);
+        if (ll && isLoaded(id)) tree = ll.highlight(id, text);
         else request([id]);
       }
-    } else if (DETECTED.every(isLoaded)) {
-      const guess = lowlight.highlightAuto(text, { subset: DETECTED });
+    } else if (ll && DETECTED.every(isLoaded)) {
+      const guess = ll.highlightAuto(text, { subset: DETECTED });
       if ((guess.data?.relevance ?? 0) >= MIN_RELEVANCE) {
         tree = guess;
         result.detected = guess.data?.language ?? null;

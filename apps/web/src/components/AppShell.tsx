@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode } from "react";
 import {
   Link,
   NavLink,
@@ -41,7 +41,7 @@ import {
 } from "lucide-react";
 import { createPortal } from "react-dom";
 import { listenForPhonePush, switchServerAction } from "../lib/nativeApp";
-import { FileImportDialog } from "./FileImport";
+const FileImportDialog = lazy(() => import("./FileImport").then((m) => ({ default: m.FileImportDialog })));
 import {
   disablePush,
   useReminderNotifications,
@@ -97,7 +97,7 @@ import { SyncStatus } from "./SyncStatus";
 import { markNewPage } from "../lib/newPage";
 import { useLiveEvents } from "../lib/live";
 import { PageGlyph } from "../lib/icons";
-import { syncErrorText, useDesktopSync } from "../pages/SyncPage";
+import { syncErrorText, useDesktopSync } from "../lib/desktopSync";
 import { ask, tell } from "../lib/confirm";
 import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
 
@@ -635,7 +635,7 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
       </SectionHeader>
       </div>
       {pending && <PendingSpaceMoveDialog move={pending} onClose={() => setPending(null)} />}
-      {importing && createPortal(<FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} />, document.body)}
+      {importing && createPortal(<Suspense fallback={null}><FileImportDialog workspaceId={workspace.id} onClose={() => setImporting(false)} /></Suspense>, document.body)}
       {pages.data && !folded && (
         <PageTree
           nodes={buildTree(pages.data)}

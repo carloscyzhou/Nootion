@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ClipboardEvent, type DragEvent } from
 import { Check, CircleAlert, File as FileIcon, FileArchive, FileImage, FileText, FileVideo, Loader2, Paperclip, RotateCcw, X } from "lucide-react";
 import { AGENT_MAX_FILES, t, type AgentFile } from "@nootion/shared";
 import { formatSize } from "../lib/size";
-import { openImageViewer } from "../editor/imageViewer";
+import { openImageViewer } from "../lib/imageViewer";
 import { ApiError } from "../lib/api";
 import { dropDraftBlob, keep, loadDraftFile, takeKept, useKept } from "../lib/kept";
 import { spacePath } from "./data";

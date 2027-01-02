@@ -1,5 +1,5 @@
 import { visibleCli } from "./cliOrder";
-import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -69,8 +69,8 @@ import {
   type BoardUserFilter,
 } from "./Board";
 import { ChatOwnerAvatar, ChatRunningIcon, ChatView, isChatActive } from "./ChatView";
-import { ConnectorsDialog } from "./ConnectorsDialog";
 import { ConnectAgentsDialog, type ConnectWay } from "./ConnectAgents";
+const ConnectorsDialog = lazy(() => import("./ConnectorsDialog").then((m) => ({ default: m.ConnectorsDialog })));
 import {
   AgentBoardProvider,
   agentBlockedCount,
@@ -91,11 +91,11 @@ import { WorkspaceFilesDrawer } from "./FileViewer";
 import type { FileLinkTarget } from "./fileLinks";
 import { LazyScroll } from "./LazyScroll";
 import { MobileHeaderProvider, useMobileHeader } from "./mobileHeader";
-import { ProjectDialog } from "./ProjectDialog";
+const ProjectDialog = lazy(() => import("./ProjectDialog").then((m) => ({ default: m.ProjectDialog })));
 import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
-import { SchedulesDialog } from "./SchedulesDialog";
-import { SkillsDialog } from "./SkillsDialog";
+const SchedulesDialog = lazy(() => import("./SchedulesDialog").then((m) => ({ default: m.SchedulesDialog })));
+const SkillsDialog = lazy(() => import("./SkillsDialog").then((m) => ({ default: m.SkillsDialog })));
 import { TaskPage } from "./TaskView";
 import { ACTIVITY_KINDS, Timeline, type ActivityKind } from "./Timeline";
 
@@ -729,61 +729,63 @@ export function AgentsPage() {
             </AgentsDetailChrome>
           </MobileHeaderProvider>
         </div>
-        {typeof dialog === "object" && dialog && "connect" in dialog && (
-          <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
-        )}
-        {(dialog === "connectors" || params.has("connectors")) && (
-          <ConnectorsDialog
-            onClose={() => {
-              closeDialog();
-              if (params.has("connectors")) select(selected);
-            }}
-          />
-        )}
-        {(dialog === "skills" || params.has("skills")) && (
-          <SkillsDialog
-            onClose={() => {
-              closeDialog();
-              if (!params.has("skills")) return;
-              const next = new URLSearchParams(params);
-              next.delete("skills");
-              setParams(next);
-            }}
-          />
-        )}
-        {changes && (
-          <WorkspaceFilesDrawer
-            key={`${changes.id}:${changesRepository}`}
-            spaceId={changes.spaceId}
-            scope={{ kind: "chat", id: "new", projectId: changes.id, repository: changesRepository || undefined, projectHistory: true }}
-            repositoryPicker={projectRepositories(changes).length > 1 && (
-              <Picker
-                label={t("agents.project.repository")}
-                className="max-w-44"
-                options={projectRepositories(changes).map((value) => ({ value, label: value }))}
-                value={changesRepository}
-                onChange={([value]) => {
-                  if (value) setChangesRepository(value);
-                  setFileTarget(null);
-                }}
-              />
-            )}
-            open
-            target={fileTarget}
-            onSelectTarget={setFileTarget}
-            onClose={() => setChanges(null)}
-          />
-        )}
-        {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
-        {dialog === "schedules" && <SchedulesDialog onClose={closeDialog} />}
-        {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
-          <ProjectDialog
-            project={dialog === "project" ? undefined : dialog}
-            onClose={closeDialog}
-            onSaved={(saved) => select(null, { project: saved.id })}
-            onDeleted={() => select(null, { project: null })}
-          />
-        )}
+        <Suspense fallback={null}>
+          {typeof dialog === "object" && dialog && "connect" in dialog && (
+            <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
+          )}
+          {(dialog === "connectors" || params.has("connectors")) && (
+            <ConnectorsDialog
+              onClose={() => {
+                closeDialog();
+                if (params.has("connectors")) select(selected);
+              }}
+            />
+          )}
+          {(dialog === "skills" || params.has("skills")) && (
+            <SkillsDialog
+              onClose={() => {
+                closeDialog();
+                if (!params.has("skills")) return;
+                const next = new URLSearchParams(params);
+                next.delete("skills");
+                setParams(next);
+              }}
+            />
+          )}
+          {changes && (
+            <WorkspaceFilesDrawer
+              key={`${changes.id}:${changesRepository}`}
+              spaceId={changes.spaceId}
+              scope={{ kind: "chat", id: "new", projectId: changes.id, repository: changesRepository || undefined, projectHistory: true }}
+              repositoryPicker={projectRepositories(changes).length > 1 && (
+                <Picker
+                  label={t("agents.project.repository")}
+                  className="max-w-44"
+                  options={projectRepositories(changes).map((value) => ({ value, label: value }))}
+                  value={changesRepository}
+                  onChange={([value]) => {
+                    if (value) setChangesRepository(value);
+                    setFileTarget(null);
+                  }}
+                />
+              )}
+              open
+              target={fileTarget}
+              onSelectTarget={setFileTarget}
+              onClose={() => setChanges(null)}
+            />
+          )}
+          {dialog === "rules" && <RulesDialog onClose={closeDialog} />}
+          {dialog === "schedules" && <SchedulesDialog onClose={closeDialog} />}
+          {(dialog === "project" || (typeof dialog === "object" && dialog && "pageIds" in dialog)) && (
+            <ProjectDialog
+              project={dialog === "project" ? undefined : dialog}
+              onClose={closeDialog}
+              onSaved={(saved) => select(null, { project: saved.id })}
+              onDeleted={() => select(null, { project: null })}
+            />
+          )}
+        </Suspense>
       </AgentBoardProvider>
     </Crossfade>
   );

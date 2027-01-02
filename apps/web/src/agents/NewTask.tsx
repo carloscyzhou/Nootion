@@ -13,7 +13,7 @@ import { Empty } from "../ui/empty";
 import { AgentSpaceProvider, spacePath, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { FileList, useDraft } from "./Files";
 import { mentionedAgents, useMentions } from "./Mentions";
-import { useInstalledSkills } from "./SkillsDialog";
+import { useInstalledSkills } from "./skillsQuery";
 import { MessageBox, SendButton } from "./MessageBox";
 import { AgentMark, Button, IconButton, Picker } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
