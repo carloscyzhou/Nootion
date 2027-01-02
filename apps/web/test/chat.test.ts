@@ -876,6 +876,7 @@ it("keeps each consecutive reply's thinking and tools on that reply after reload
     allAgents: [{ id: "a1", name: "claude", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
     tasks: [],
     openTask: () => {},
+    openChat: () => {},
   } as unknown as AgentSpace;
   const at = "2026-12-30T00:00:00.000Z";
   const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
@@ -1112,6 +1113,7 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
       allAgents: [{ id: "a1", name: "claude-macmini", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
       tasks: [],
       openTask: () => {},
+      openChat: () => {},
     } as unknown as AgentSpace;
     const reply = message("r1", 2, {
       fromType: "agent",
@@ -1390,6 +1392,7 @@ describe("historical conversation per-message reference action", () => {
       allAgents: [],
       tasks: [],
       openTask: () => {},
+      openChat: () => {},
     } as unknown as AgentSpace;
     const agentMsg = message("m-agent-1", 2, {
       fromType: "agent",

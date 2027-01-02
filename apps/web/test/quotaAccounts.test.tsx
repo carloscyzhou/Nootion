@@ -4,7 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { t, type AgentInfo, type PersonalRunnerInfo } from "@nootion/shared";
+import { type AgentInfo, type PersonalRunnerInfo } from "@nootion/shared";
 import type { AgentInSpaces, AgentSpace } from "../src/agents/data";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -76,24 +76,8 @@ function spaceOf(agents: AgentInfo[]): AgentSpace {
     canEdit: true,
     canComment: true,
     openTask: () => {},
+    openChat: () => {},
     openAgent: () => {},
-  };
-}
-
-/** Builds a complete workspace record for the accounts page. */
-function workspace(extra: Partial<NonNullable<PersonalRunnerInfo["workspaceConfig"]>> = {}) {
-  return {
-    defaultDir: "/Users/carlos/GitHub",
-    cloneRoot: "/Users/carlos/GitHub",
-    chatRoot: "/Users/carlos/GitHub/Nootion-Chats",
-    reposDir: "/Users/carlos/GitHub",
-    defaultDirExists: true,
-    defaultDirWritable: true,
-    defaultDirIsGit: false,
-    reposDirExists: true,
-    reposDirWritable: true,
-    checkedAt: now,
-    ...extra,
   };
 }
 
@@ -175,94 +159,7 @@ function renderQuota(team: AgentInSpaces[], extra: { onOpenChat?: () => void; on
   });
 }
 
-describe("the accounts page CLI editor and empty states", () => {
-  it("reads the live agent after a save, shows a failure, and retries", async () => {
-    let current = agent();
-    let failNext = true;
-    api.mockImplementation(async (path: string, init?: { method?: string; body?: { model?: string; effort?: string } }) => {
-      if (path === "/runner-control/runners") {
-        return {
-          runners: [
-            runner({
-              workspaceConfig: workspace(),
-            }),
-          ],
-          commands: [],
-          servedRunnerVersion: "v1",
-        };
-      }
-      if (String(path).includes("/runner-accounts")) return { accounts: [] };
-      if (init?.method === "PATCH") {
-        if (failNext) {
-          failNext = false;
-          throw new Error("model refused");
-        }
-        current = agent({ model: init.body?.model ?? current.model, effort: init.body?.effort ?? current.effort });
-        return { agent: current };
-      }
-      return {};
-    });
-
-    renderQuota(teamOf(current));
-    await settle();
-    await vi.waitFor(() => expect(host.querySelector("[data-cli-toggle='claude-code']")).not.toBeNull());
-    click(host.querySelector("[data-cli-toggle='claude-code']")!);
-    await vi.waitFor(() => expect(host.querySelector("[data-cli-edit]")).not.toBeNull());
-
-    click(host.querySelector("[data-cli-edit]")!);
-    const modal = () => document.body.querySelector("[data-cli-edit-modal]");
-    expect(modal()).not.toBeNull();
-    expect(modal()!.textContent).toContain("Claude Opus 5.6");
-    expect(modal()!.querySelector("[data-cli-edit-presets]")).not.toBeNull();
-    expect(modal()!.querySelector("[data-cli-edit-duty]")).not.toBeNull();
-    expect(modal()!.textContent).toContain(t("agents.atOnce"));
-
-    click(modal()!.querySelector("[data-picker]")!);
-    const haiku = document.body.querySelector('[data-value="claude-haiku-5-5"]');
-    expect(haiku).not.toBeNull();
-    click(haiku!);
-    await vi.waitFor(() => expect(document.body.textContent).toContain("model refused"));
-    expect(document.body.querySelector("[data-cli-edit-retry]")).not.toBeNull();
-    expect(modal()!.textContent).toContain("Claude Opus 5.6");
-
-    click(document.body.querySelector("[data-cli-edit-retry]")!);
-    await vi.waitFor(() => expect(current.model).toBe("claude-haiku-5-5"));
-    renderQuota(teamOf(current));
-    await settle();
-    expect(modal()!.textContent).toContain("Claude Haiku 5.5");
-    expect(modal()!.textContent).not.toContain("Claude Opus 5.6");
-    const effortPicker = modal()!.querySelector(`[data-picker="${t("agents.effort")}"]`)!;
-    click(effortPicker);
-    const effortValues = [...document.body.querySelectorAll("[role='option']")].map((el) => el.getAttribute("data-value"));
-    expect(effortValues).toContain("low");
-    expect(effortValues).not.toContain("high");
-    expect(effortValues).not.toContain("medium");
-  });
-
-  it("opens the CLI editor for concurrency and duty when neither model nor effort can be chosen", async () => {
-    const locked = agent({
-      model: "",
-      effort: "",
-      tuning: { model: false, models: [], efforts: [] },
-    });
-    api.mockImplementation(async (path: string) => {
-      if (path === "/runner-control/runners") return { runners: [runner()], commands: [], servedRunnerVersion: "v1" };
-      if (String(path).includes("/runner-accounts")) return { accounts: [] };
-      return {};
-    });
-    renderQuota(teamOf(locked));
-    await settle();
-    await vi.waitFor(() => expect(host.querySelector("[data-cli-toggle='claude-code']")).not.toBeNull());
-    click(host.querySelector("[data-cli-toggle='claude-code']")!);
-    await vi.waitFor(() => expect(host.querySelector("[data-cli-edit]")).not.toBeNull());
-    click(host.querySelector("[data-cli-edit]")!);
-    const modal = document.body.querySelector("[data-cli-edit-modal]");
-    expect(modal).not.toBeNull();
-    expect(modal!.querySelector("[data-cli-edit-duty]")).not.toBeNull();
-    expect(modal!.textContent).toContain(t("agents.atOnce"));
-    expect(modal!.querySelector("[data-cli-edit-presets]")).toBeNull();
-  });
-
+describe("the accounts page", () => {
   it("disables copying when the runner has no working directory", async () => {
     const writeText = vi.fn();
     Object.assign(navigator, { clipboard: { writeText } });
@@ -322,6 +219,7 @@ describe("the accounts page CLI editor and empty states", () => {
     await settle();
     expect(host.querySelector("[data-manage-keys]")?.getAttribute("href")).toBe("/account#api");
     if (!host.querySelector("[data-agent-manage]")) click(host.querySelector("[data-runner-cli='claude-code'] button[aria-expanded]")!);
+    expect(host.querySelector("[data-cli-edit]")).toBeNull();
     click(host.querySelector("[data-agent-manage='id-1']")!);
     expect(onOpenAgent).toHaveBeenCalledWith("id-1");
 

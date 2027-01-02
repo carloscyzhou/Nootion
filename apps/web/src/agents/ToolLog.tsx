@@ -85,8 +85,8 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
         </div>
       </div>
 
-      {/* The live line shows the latest burst. The checklist itself has no expand arrow. */}
-      {task.rounds?.length
+      {/* At work: all it does, as it does it. Afterwards each round has its own, in the list of rounds. */}
+      {task.rounds?.length && !active
         ? steps.length > 0 && <StepList steps={steps} />
         : <ToolLog key={task.id} task={task} currentIdx={currentIdx} />}
     </div>
@@ -541,6 +541,63 @@ export function ToolLog({ task, defaultOpen, currentIdx = -1 }: { task: AgentTas
   );
 }
 
+/**
+ * What an agent did on a task up to something it said, folded under it.
+ * @param from When it spoke before that; left out, since the beginning.
+ * @param eager Asked for at once, and nothing is shown where nothing was done; otherwise only once it is opened.
+ */
+export function MessageProcess({ taskId, agentId, from, to, eager }: { taskId: string; agentId: string; from?: string; to: string; eager?: boolean }) {
+  const { spaceId } = useAgentSpace();
+  const [open, setOpen] = useState(false);
+  const query = useQuery({
+    queryKey: ["agents", spaceId, "task-tools", taskId],
+    queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${taskId}/tools`)),
+    enabled: eager || open,
+  });
+  const tools = toolsInWindow(query.data?.tools ?? [], from ?? new Date(0).toISOString(), to).filter(
+    (use) => (!use.agentId || use.agentId === agentId) && use.id !== PLAN_TOOL_ID && use.name !== "Plan" && !isInternalThought(use),
+  );
+  if (!open && !tools.length && (eager || query.data)) return null;
+  return (
+    <div className="min-w-0 space-y-1" data-message-process>
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className="flex h-7 items-center gap-1 rounded text-xs text-dim outline-none hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+      >
+        <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        {t("agents.tools.process")}
+        {tools.length > 0 && <span className="tabular-nums">{tools.length}</span>}
+      </button>
+      {open &&
+        (query.isError ? (
+          <button type="button" className="h-8 text-xs text-bad" onClick={() => void query.refetch()}>
+            {query.error.message} {t("agents.chat.retry")}
+          </button>
+        ) : query.isPending ? (
+          <div className="h-8 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+        ) : tools.length ? (
+          <TaskToolSlice task={{ id: taskId }} tools={tools} round={to} active={false} />
+        ) : (
+          <p className="h-8 text-xs text-dim">{t("agents.tools.empty")}</p>
+        ))}
+    </div>
+  );
+}
+
+/** When each thing an agent said on a task follows the one before, by its id. */
+export function saidBefore(said: readonly { id: string; taskId: string | null; agentId: string | null; at: string }[]): Map<string, string> {
+  const [before, last] = [new Map<string, string>(), new Map<string, string>()];
+  for (const { id, taskId, agentId, at } of [...said].sort((a, b) => a.at.localeCompare(b.at))) {
+    if (!taskId || !agentId) continue;
+    const key = `${taskId}:${agentId}`;
+    if (last.has(key)) before.set(id, last.get(key)!);
+    last.set(key, at);
+  }
+  return before;
+}
+
 /** Public thoughts and tool calls for one execution round. */
 export function TaskToolSlice({
   task,
@@ -548,9 +605,9 @@ export function TaskToolSlice({
   round,
   active,
 }: {
-  task: AgentTaskInfo;
+  task: Pick<AgentTaskInfo, "id">;
   tools: AgentToolUse[];
-  round: number;
+  round: number | string;
   active: boolean;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});

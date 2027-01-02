@@ -238,6 +238,19 @@ body {
   transform-origin: top left;
   animation: nt-pop-in var(--nt-dur-base) var(--nt-ease-out) backwards;
 }
+/* What was just sent rises out of the message box. No further than the line under it, or the list would scroll along. */
+@keyframes nt-send-in {
+  from {
+    opacity: 0;
+    transform: translateY(32px) scale(0.96);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .nt-send {
+    transform-origin: bottom right;
+    animation: nt-send-in var(--nt-dur-slow) var(--nt-ease-out) backwards;
+  }
+}
 .nt-pop-up {
   transform-origin: bottom center;
   animation: nt-pop-up var(--nt-dur-base) var(--nt-ease-out) backwards;

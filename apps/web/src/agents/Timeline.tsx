@@ -26,6 +26,7 @@ import { mentionedAgents, useMentions } from "./Mentions";
 import { useInstalledSkills } from "./SkillsDialog";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { RichText } from "./RichText";
+import { MessageProcess, saidBefore } from "./ToolLog";
 import { SkeletonBar } from "../components/Skeleton";
 import { Badge } from "../ui/badge";
 
@@ -428,6 +429,10 @@ export function Timeline({
     ]);
     return { items: all.items.filter((x) => isAbout(x) && (!only || kindOf(x) === only)), system: only ? [] : all.system.filter(isAbout) };
   }, [thread.data, talks.data, events.data, agentIds, only, tasks]);
+  const before = useMemo(
+    () => saidBefore(items.map(({ id, at, message: m, event: e }) => ({ id, at, taskId: m?.taskId ?? e?.taskId ?? null, agentId: m ? m.fromAgentId : sayer(e) }))),
+    [items],
+  );
   const taskGroups = useMemo(
     () => (taskId || groupMode !== "grouped" ? [] : groupFeedByTask(items, (id) => tasks.find((x) => x.id === id)?.title ?? null)),
     [taskId, groupMode, items, tasks],
@@ -537,9 +542,9 @@ export function Timeline({
                     <ol className="divide-y divide-line px-4 py-1">
                       {group.items.map(({ id, message, event, more, talk }) =>
                         message ? (
-                          <MessageItem key={id} message={message} talk={talk} showTask={false} onReply={mayDiscuss ? () => reply(message) : undefined} />
+                          <MessageItem key={id} message={message} since={before.get(id)} talk={talk} showTask={false} onReply={mayDiscuss ? () => reply(message) : undefined} />
                         ) : (
-                          <EventItem key={id} event={event!} earlier={more} showTask={false} />
+                          <EventItem key={id} event={event!} since={before.get(id)} earlier={more} showTask={false} />
                         ),
                       )}
                     </ol>
@@ -552,9 +557,9 @@ export function Timeline({
           <ol>
             {items.map(({ id, message, event, more, talk }) =>
               message ? (
-                <MessageItem key={id} message={message} talk={talk} showTask={!taskId} onReply={mayDiscuss ? () => reply(message) : undefined} />
+                <MessageItem key={id} message={message} since={before.get(id)} talk={talk} showTask={!taskId} onReply={mayDiscuss ? () => reply(message) : undefined} />
               ) : (
-                <EventItem key={id} event={event!} earlier={more} showTask={!taskId} />
+                <EventItem key={id} event={event!} since={before.get(id)} earlier={more} showTask={!taskId} />
               ),
             )}
             {!items.length && !error && <li className="py-8 text-center text-sm text-dim">{t("agents.activity.none")}</li>}
@@ -575,7 +580,7 @@ export function Timeline({
             {systemOpen && (
               <ol>
                 {system.map(({ id, event }) => (
-                  <EventItem key={id} event={event!} earlier={[]} showTask={!taskId} quiet />
+                  <EventItem key={id} event={event!} since={before.get(id)} earlier={[]} showTask={!taskId} quiet />
                 ))}
               </ol>
             )}
@@ -693,8 +698,11 @@ function TaskLink({ id, title }: { id: string | null; title: string | null | und
   );
 }
 
+/** The agent that tells what it did on a task, as it goes or when it is done. */
+const sayer = (e: AgentEventInfo | null) => (e && !e.actorUserId && ["task_progress", "task_submitted"].includes(e.eventType) ? e.agentId : null);
+
 /** Who did what, always in this order; what it says of itself after a dot. */
-function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo; earlier: AgentEventInfo[]; showTask: boolean; quiet?: boolean }) {
+function EventItem({ event, since, earlier, showTask, quiet }: { event: AgentEventInfo; since?: string; earlier: AgentEventInfo[]; showTask: boolean; quiet?: boolean }) {
   const { allAgents, tasks } = useAgentSpace();
   const users = useUserDirectory();
   const [open, setOpen] = useState(false);
@@ -746,6 +754,9 @@ function EventItem({ event, earlier, showTask, quiet }: { event: AgentEventInfo;
           </div>
         )}
         <FileList files={above ? [] : files} className="mt-2" />
+        {!quiet && event.taskId && sayer(event) && tasks.some((x) => x.id === event.taskId && !x.readOnly) && (
+          <MessageProcess taskId={event.taskId} agentId={event.agentId!} from={since} to={event.createdAt} />
+        )}
         {folded > 0 && (
           <button
             type="button"
@@ -851,7 +862,7 @@ export function Talk({ talk, parts = [talk] }: { talk: Pick<AgentTalkInfo, "thre
   );
 }
 
-function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMessageInfo; talk?: AgentTalkInfo; showTask: boolean; onReply?: () => void }) {
+function MessageItem({ message: m, since, talk, showTask, onReply }: { message: AgentMessageInfo; since?: string; talk?: AgentTalkInfo; showTask: boolean; onReply?: () => void }) {
   const [talkOpen, setTalkOpen] = useState(false);
   const { allAgents, tasks } = useAgentSpace();
   const users = useUserDirectory();
@@ -914,6 +925,7 @@ function MessageItem({ message: m, talk, showTask, onReply }: { message: AgentMe
             )}
           </>
         )}
+        {m.fromAgentId && task && !task.readOnly && <MessageProcess taskId={task.id} agentId={m.fromAgentId} from={since} to={m.createdAt} />}
         {talk && talk.count > 1 && (
           <button
             type="button"

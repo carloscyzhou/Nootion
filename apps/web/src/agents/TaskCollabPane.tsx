@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { t, type AgentEventInfo, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse, type TaskExecutionRound } from "@nootion/shared";
+import { t, type AgentEventInfo, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
@@ -11,7 +11,7 @@ import { AgentMark, Ago } from "./parts";
 import { ProjectPeople } from "./ProjectPeople";
 import { RichText } from "./RichText";
 import { sentence, TaskComposer } from "./Timeline";
-import { stepsFromPlan } from "./ToolLog";
+import { MessageProcess, saidBefore, stepsFromPlan } from "./ToolLog";
 
 const LONG_CHARS = 280;
 const LONG_LINES = 5;
@@ -48,20 +48,18 @@ export function stepsAfter(tools: AgentToolUse[], latest: boolean, current: Agen
 }
 
 /**
- * Collaboration messages and execution history, grouped by execution round.
+ * What was said about the task, each message of an agent with what it did up to it.
  */
 export function TaskCollabPane({
   task,
   sendBack = 0,
   onSentBack,
   onScrollTop,
-  renderRound,
 }: {
   task: AgentTaskInfo;
   sendBack?: number;
   onSentBack?: () => void;
   onScrollTop?: (scrollTop: number, metrics?: { scrollHeight: number; clientHeight: number; programmatic?: boolean }) => void;
-  renderRound: (round: TaskExecutionRound, messages: ReactNode, stopFollowing: () => void) => ReactNode;
 }) {
   const { spaceId, canComment, allAgents } = useAgentSpace();
   const users = useUserDirectory();
@@ -85,12 +83,10 @@ export function TaskCollabPane({
     ...(thread.data?.messages ?? []).filter((message) => message.kind !== "status_update" && message.fromType !== "system"),
     ...(handoffs.data?.events ?? []),
   ].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)), [thread.data, handoffs.data]);
-  const rounds = task.rounds ?? [];
-  const beforeRound = (message: AgentMessageInfo | AgentEventInfo, round: TaskExecutionRound) => {
-    const at = Date.parse(message.createdAt);
-    const start = Date.parse(round.startedAt);
-    return at < start || (at === start && round.kind === "rework" && "kind" in message && message.kind === "review_result");
-  };
+  const before = useMemo(
+    () => saidBefore(messages.flatMap((m) => ("eventType" in m ? [] : [{ id: m.id, taskId: m.taskId, agentId: m.fromAgentId, at: m.createdAt }]))),
+    [messages],
+  );
   const error = thread.error ?? handoffs.error;
   const loading = !error && !thread.data;
 
@@ -117,9 +113,9 @@ export function TaskCollabPane({
     if (list.current) observer.observe(list.current);
     return () => observer.disconnect();
   }, []);
-  const renderMessages = (group: typeof messages) => group.length > 0 && (
+  const said = messages.length > 0 && (
     <ol className="space-y-4 py-2">
-      {group.map((message) => {
+      {messages.map((message) => {
         if ("eventType" in message) {
           const event = sentence(message);
           return event && (
@@ -177,6 +173,9 @@ export function TaskCollabPane({
                     </button>
                   )}
                 </div>
+                {message.fromAgentId && !task.readOnly && (
+                  <MessageProcess eager taskId={task.id} agentId={message.fromAgentId} from={before.get(message.id)} to={message.createdAt} />
+                )}
               </div>
             </div>
           </li>
@@ -205,22 +204,10 @@ export function TaskCollabPane({
             </button>
           ) : loading ? (
             <div className="h-9 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
-          ) : !messages.length && !rounds.length ? (
+          ) : !messages.length ? (
             <p className="py-8 text-center text-sm text-dim">{t("agents.collab.exchangesEmpty")}</p>
           ) : null}
-          {renderMessages(rounds[0] ? messages.filter((message) => beforeRound(message, rounds[0]!)) : messages)}
-          {rounds.length > 0 && (
-            <section className="min-w-0" data-task-rounds>
-              <h3 className="flex h-9 items-center text-xs font-semibold text-dim">{t("agents.task.rounds")}</h3>
-              <ul className="divide-y divide-line">
-                {rounds.map((round, index) => {
-                  const next = rounds[index + 1];
-                  const group = messages.filter((message) => !beforeRound(message, round) && (!next || beforeRound(message, next)));
-                  return renderRound(round, renderMessages(group), () => { atBottom.current = false; });
-                })}
-              </ul>
-            </section>
-          )}
+          {said}
         </div>
       </div>
       {mayDiscuss && (

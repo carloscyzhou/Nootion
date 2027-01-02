@@ -221,6 +221,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
   const subtasks = useMemo(() => tree.map((n) => n.task), [tree]);
   const chain = useMemo(() => buildTaskChain(task, tasks), [task, tasks]);
 
+  const projectId = task.project?.id ?? null;
   const holderIds = holdersOf(task);
   const assignees = allAgents.filter((a) => holderIds.includes(a.id));
   const spawned = allAgents.filter((a) => !a.revokedAt && holderIds.includes(a.parentAgentId ?? ""));
@@ -236,7 +237,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
 
   const rounds = task.rounds ?? [];
   const hasRounds = (task.currentRound ?? 1) > 1 || (task.reworkCount ?? 0) > 0 || rounds.length > 1;
-  const hasChain = chain.length > 1 || (task.revisions?.length ?? 0) > 0;
+  const hasChain = chain.length > 1;
 
   return (
     <section data-part="collaboration" data-collab-view className={`${cardClass} divide-y divide-line overflow-hidden`}>
@@ -254,9 +255,9 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
       <div className="space-y-3 p-4 @3xl:p-5" data-collab-participants>
         <h3 className="text-xs font-semibold text-dim">{t("agents.collab.participants")}</h3>
         <dl className="space-y-2">
-          <ParticipantGroup label={t("agents.collab.role.initiator")} people={initiators} dataRole="initiator" />
-          <ParticipantGroup label={t("agents.collab.role.assignee")} people={executors} dataRole="assignee" />
-          {!task.skipReview && <ParticipantGroup label={t("agents.collab.role.reviewer")} people={reviewers} dataRole="reviewer" current={currentReviewer} />}
+          <ParticipantGroup label={t("agents.collab.role.initiator")} people={initiators} dataRole="initiator" projectId={projectId} />
+          <ParticipantGroup label={t("agents.collab.role.assignee")} people={executors} dataRole="assignee" projectId={projectId} />
+          {!task.skipReview && <ParticipantGroup label={t("agents.collab.role.reviewer")} people={reviewers} dataRole="reviewer" projectId={projectId} current={currentReviewer} />}
 
           {/* Handoff history / pending handoff */}
           {(task.handoff || handoffAgent || task.pendingHandoffToName) && (
@@ -343,19 +344,6 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
               )}
             </div>
           )}
-          {(task.revisions?.length ?? 0) > 0 && (
-            <ul className="space-y-1.5" data-collab-revisions>
-              {task.revisions!.map((rev) => (
-                <li key={rev.version} className="flex min-h-9 items-center gap-2 rounded-lg bg-canvas px-3 py-1.5 text-xs ring-1 ring-line">
-                  <span className="shrink-0 font-medium text-ink tabular-nums">v{rev.version}</span>
-                  <span className="min-w-0 flex-1 truncate text-dim" title={rev.reason || rev.actorName || ""}>
-                    {rev.actorName ?? rev.actorType}
-                    {rev.reason ? ` · ${rev.reason}` : ""}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
         </div>
       )}
 
@@ -409,22 +397,37 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
  * @param people Conversations, agents, or people in this role.
  * @param dataRole Stable role key for tests.
  */
-function ParticipantGroup({ label, people, dataRole, current }: { label: string; people: CollabPerson[]; dataRole: string; current?: string | null }) {
+function ParticipantGroup({ label, people, dataRole, current, projectId }: { label: string; people: CollabPerson[]; dataRole: string; current?: string | null; projectId: string | null }) {
+  const { openAgent, openChat } = useAgentSpace();
+  // Agents that were disconnected have no page any more.
+  const opens = ({ kind, key, agent }: CollabPerson) =>
+    kind === "chat" ? () => openChat(key.slice("chat:".length), projectId) : agent && !agent.revokedAt ? () => openAgent(agent.identityId, projectId) : undefined;
   return (
     <div className="flex min-h-9 min-w-0 items-start gap-3" data-participant-role={dataRole}>
       <dt className="flex h-7 w-20 shrink-0 items-center truncate text-xs text-dim">{label}</dt>
       <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {people.length ? (
-          people.map((person) => (
-            <span key={person.key} className={`inline-flex h-7 max-w-40 min-w-0 items-center gap-1.5 rounded-lg px-2 ${person.key === current ? "bg-accent/10 text-link" : "bg-fill text-ink"}`} aria-current={person.key === current ? "true" : undefined} data-participant-kind={person.kind} title={person.name}>
-              {person.kind === "agent" ? (
-                <AgentMark kind={person.agent?.kind ?? "other"} size={16} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
-              ) : (
-                <Avatar name={person.name} url={null} size={16} />
-              )}
-              <span className="min-w-0 truncate text-xs font-medium">{person.name}</span>
-            </span>
-          ))
+          people.map((person) => {
+            const open = opens(person);
+            const Tag = open ? "button" : "span";
+            return (
+              <Tag
+                key={person.key}
+                {...(open ? { type: "button" as const, onClick: open } : {})}
+                className={`inline-flex h-7 max-w-40 min-w-0 items-center gap-1.5 rounded-lg px-2 ${person.key === current ? "bg-accent/10 text-link" : "bg-fill text-ink"} ${open ? "outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent" : ""}`}
+                aria-current={person.key === current ? "true" : undefined}
+                data-participant-kind={person.kind}
+                title={person.name}
+              >
+                {person.kind === "agent" ? (
+                  <AgentMark kind={person.agent?.kind ?? "other"} size={16} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
+                ) : (
+                  <Avatar name={person.name} url={null} size={16} />
+                )}
+                <span className="min-w-0 truncate text-xs font-medium">{person.name}</span>
+              </Tag>
+            );
+          })
         ) : (
           <span className="flex h-7 items-center text-xs text-dim">{t("agents.collab.unknown")}</span>
         )}

@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { GitPullRequest, MessageSquareText, Pause, X } from "lucide-react";
+import { GitPullRequest, MessageSquareText, Pause } from "lucide-react";
 import { t, type AgentChatInfo, type AgentInfo, type AgentTaskInfo } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { SkeletonBar } from "../components/Skeleton";
@@ -21,6 +21,7 @@ export const projectColor = (id: string, color?: string | null) => color ?? PROJ
 const LANE: Record<Stage, string> = { todo: "text-dim", active: "text-link", attention: "text-bad", review: "text-warn", closed: "text-dim" };
 const LANE_DOT: Record<Stage, string> = { todo: "bg-dim/55", active: "bg-accent", attention: "bg-bad", review: "bg-warn", closed: "bg-dim/40" };
 type OpenStage = Exclude<Stage, "closed">;
+const MINE = "mine";
 const OPEN_STAGES = STAGES.filter((s): s is OpenStage => s !== "closed");
 
 const BOARD = "flex h-full min-h-0 flex-1 flex-col overflow-hidden px-3 pt-1.5 pb-3 @3xl:px-6 @3xl:pt-2 @3xl:pb-6";
@@ -31,14 +32,15 @@ const LANE_BODY = `${LANE_ROWS} overflow-hidden`;
 /** Every card is as tall, with or without a project, a second line or a progress bar. */
 const CARD = "flex h-44 w-full flex-col rounded-xl bg-card p-4 text-left";
 
-function Lane({ stage, count, children }: { stage: OpenStage; count: ReactNode; children: ReactNode }) {
+/** `count`: what stands at the end of its title; left out where the tab above is its title. */
+function Lane({ stage, count, children }: { stage: OpenStage; count?: ReactNode; children: ReactNode }) {
   return (
     <section aria-label={t(`agents.group.${stage}`)} className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden rounded-2xl bg-fill" data-stage={stage}>
-      <div className="flex h-12 shrink-0 items-center gap-2 px-4">
+      {count ? <div className="flex h-12 shrink-0 items-center gap-2 px-4">
         <span className={`size-2 shrink-0 rounded-full ${LANE_DOT[stage]}`} aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold text-ink">{t(`agents.group.${stage}`)}</h2>
         {count}
-      </div>
+      </div> : <div className="h-2 shrink-0" />}
       {children}
     </section>
   );
@@ -62,9 +64,9 @@ export function BoardSkeleton() {
   );
   return (
     <div className={BOARD}>
-      <div className="mb-3 flex h-9 shrink-0 gap-2 overflow-hidden @2xl:hidden">
+      <div className="mb-2 flex h-10 shrink-0 items-center gap-4 overflow-hidden">
         {OPEN_STAGES.map((stage) => (
-          <SkeletonBar key={stage} className="h-9 w-24 shrink-0" />
+          <SkeletonBar key={stage} className="h-3 w-16 shrink-0 @2xl:hidden" />
         ))}
       </div>
       <div className="min-h-0 flex-1 @2xl:hidden">{lane("todo")}</div>
@@ -203,7 +205,7 @@ export function Board({
     const chatsHere = stage === "active" ? visibleChats : [];
     const totalCount = items.length + chatsHere.length;
     return (
-      <Lane key={stage} stage={stage} count={<Badge variant={stage === "attention" && totalCount ? "bad" : "neutral"}>{totalCount}</Badge>}>
+      <Lane key={stage} stage={stage} count={place === "lane" ? undefined : <Badge variant={stage === "attention" && totalCount ? "bad" : "neutral"}>{totalCount}</Badge>}>
         {totalCount > 0 ? (
           <LazyScroll
             name={`${place}:${stage}:${inProject ? (projectId ?? tasks[0]?.project?.id ?? "project") : "all"}`}
@@ -241,90 +243,52 @@ export function Board({
 
   return (
     <div className={BOARD} data-board>
-      {/* User filter bar: All / Mine / Multi-select owner avatars / Clear */}
-      {owners.length > 0 && (
-        <div
-          className={`mb-1.5 flex h-8 shrink-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] ${mobileHeader.compact ? "max-md:hidden" : ""}`}
-          data-board-user-filter
-        >
-          <button
-            type="button"
-            aria-pressed={activeFilter.mode === "all"}
-            onClick={() => setFilter(DEFAULT_BOARD_USER_FILTER)}
-            data-filter-mode="all"
-            className={`inline-flex h-7 max-md:h-8 shrink-0 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-              activeFilter.mode === "all" ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
-            }`}
-          >
-            {t("agents.board.filter.all")}
-          </button>
-          {currentUserId && (
-            <button
-              type="button"
-              aria-pressed={activeFilter.mode === "mine"}
-              onClick={() => setFilter({ mode: "mine", userIds: [] })}
-              data-filter-mode="mine"
-              className={`inline-flex h-7 max-md:h-8 shrink-0 items-center rounded-full px-2.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                activeFilter.mode === "mine" ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
-              }`}
-            >
-              {t("agents.board.filter.mine")}
-            </button>
-          )}
-          <Picker
-            chip
-            multiple
-            search
-            className="max-w-40 overflow-hidden"
-            label={t("view.filter")}
-            placeholder={t("editor.people")}
-            options={owners.map((owner) => ({
-              value: owner.id,
-              label: owner.name,
-              icon: <Avatar name={owner.name} url={owner.avatarUrl} size={16} />,
-            }))}
-            value={activeFilter.mode === "selected" ? activeFilter.userIds : []}
-            onChange={(userIds) => setFilter(userIds.length ? { mode: "selected", userIds } : DEFAULT_BOARD_USER_FILTER)}
-          />
-          {activeFilter.mode !== "all" && (
-            <button
-              type="button"
-              onClick={() => setFilter(DEFAULT_BOARD_USER_FILTER)}
-              title={t("agents.board.filter.clear")}
-              aria-label={t("agents.board.filter.clear")}
-              data-filter-clear=""
-              className="inline-flex size-7 max-md:size-8 shrink-0 items-center justify-center rounded-full bg-fill text-dim outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-            >
-              <X size={14} />
-            </button>
-          )}
+      {/* One line: on a phone the lanes, one at a time; whose tasks at its end */}
+      <div className={`mb-2 flex h-10 shrink-0 items-center gap-3 @max-2xl:border-b @max-2xl:border-line ${mobileHeader.compact ? "max-md:hidden" : ""}`}>
+        <div className="flex h-full min-w-0 flex-1 items-center gap-4 overflow-x-auto [scrollbar-width:none] @2xl:hidden" role="tablist">
+          {OPEN_STAGES.map((stage) => {
+            const active = mobileStage === stage;
+            const count = groups[stage].length + (stage === "active" ? visibleChats.length : 0);
+            return (
+              <button
+                key={stage}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setMobileStage(stage)}
+                className={`inline-flex h-full shrink-0 items-center gap-1 border-b-2 text-sm whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
+                  active ? "border-ink font-semibold text-ink" : "border-transparent text-dim hover:text-ink"
+                }`}
+              >
+                {t(`agents.group.${stage}`)}
+                <span className={`text-xs tabular-nums ${stage === "attention" && count ? "text-bad" : ""}`}>{count}</span>
+              </button>
+            );
+          })}
         </div>
-      )}
-
-      {/* On a phone: one lane at a time */}
-      <div
-        className={`mb-3 flex h-9 shrink-0 items-center gap-2 overflow-x-auto [scrollbar-width:none] @2xl:hidden ${mobileHeader.compact ? "max-md:hidden" : ""}`}
-        role="tablist"
-      >
-        {OPEN_STAGES.map((stage) => {
-          const active = mobileStage === stage;
-          const count = groups[stage].length + (stage === "active" ? visibleChats.length : 0);
-          return (
-            <button
-              key={stage}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setMobileStage(stage)}
-              className={`inline-flex h-9 shrink-0 items-center gap-2 rounded-full px-3 text-sm font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset ${
-                active ? "bg-ink text-card" : "bg-fill text-dim hover:text-ink"
-              }`}
-            >
-              {t(`agents.group.${stage}`)}
-              <span className={`tabular-nums ${!active && stage === "attention" && count ? "text-bad" : ""}`}>{count}</span>
-            </button>
-          );
-        })}
+        {owners.length > 0 && (
+          <div className="ml-auto shrink-0" data-board-user-filter>
+            <Picker
+              chip
+              multiple
+              search={owners.length > 8}
+              className="max-w-32 overflow-hidden"
+              label={t("view.filter")}
+              placeholder={t("agents.board.filter.all")}
+              options={[
+                ...(currentUserId ? [{ value: MINE, label: t("agents.board.filter.mine") }] : []),
+                ...owners.map((owner) => ({ value: owner.id, label: owner.name, icon: <Avatar name={owner.name} url={owner.avatarUrl} size={16} /> })),
+              ]}
+              value={activeFilter.mode === "mine" ? [MINE] : activeFilter.mode === "selected" ? activeFilter.userIds : []}
+              onChange={(chosen) => {
+                const userIds = chosen.filter((id) => id !== MINE);
+                // "Mine" stands alone: chosen it replaces the people, and a person chosen replaces it.
+                if (chosen.includes(MINE) && activeFilter.mode !== "mine") setFilter({ mode: "mine", userIds: [] });
+                else setFilter(userIds.length ? { mode: "selected", userIds } : DEFAULT_BOARD_USER_FILTER);
+              }}
+            />
+          </div>
+        )}
       </div>
       <div className="min-h-0 flex-1 @2xl:hidden">{renderLane(mobileStage, "lane")}</div>
       <div className={LANES}>{OPEN_STAGES.map((stage) => renderLane(stage, "board"))}</div>

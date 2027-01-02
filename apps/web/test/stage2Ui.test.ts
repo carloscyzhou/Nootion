@@ -176,8 +176,7 @@ describe("Stage 2 UI helpers", () => {
   it("keeps the board user filter compact and scopes chat lists to the current project or unscoped chats", () => {
     const board = readFileSync(join(import.meta.dirname, "../src/agents/Board.tsx"), "utf8");
     expect(board).toContain("data-board-user-filter");
-    expect(board).toContain("mb-1.5 flex h-8");
-    expect(board).toContain("h-7 max-md:h-8");
+    expect(board).toContain("mb-2 flex h-10");
     expect(board).toContain("pt-1.5 pb-3");
     const projectChat = { id: "c-p", projectId: "p-1" } as AgentChatInfo;
     const looseChat = { id: "c-l", projectId: null } as AgentChatInfo;

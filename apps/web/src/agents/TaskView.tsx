@@ -15,13 +15,14 @@ import {
   FileText,
   HelpCircle,
   Loader2,
+  Maximize2,
   Pause,
   Play,
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse, type TaskExecutionRound } from "@nootion/shared";
-import { ErrorText } from "../components/ui";
+import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse, type TaskExecutionRound, type TaskRevision } from "@nootion/shared";
+import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { Empty } from "../ui/empty";
 import { ask } from "../lib/confirm";
@@ -51,7 +52,7 @@ import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
 import { AgentCascadeMenu, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
+import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, IconButton, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
 import { Popover } from "../database/Popover";
 import { ProbeDetails } from "./ProbeDetails";
@@ -148,6 +149,15 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               <ProgressSection task={task} />
             </Part>
           )}
+          {task.rounds && task.rounds.length > 0 && (
+            <Part title={t("agents.task.rounds")} data="rounds">
+              <ul className="divide-y divide-line" data-task-rounds>
+                {task.rounds.map((round) => (
+                  <RoundRow key={round.round} task={task} round={round} />
+                ))}
+              </ul>
+            </Part>
+          )}
           {task.handoff && <Handoff task={task} />}
           {task.relations && task.relations.length > 0 && (
             <Part title={t("agents.task.relations")} data="relations">
@@ -176,49 +186,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
               </ul>
             </Part>
           )}
-          {task.revisions && task.revisions.length > 0 && (
-            <Part title={t("agents.task.revisions")} data="revisions">
-              <ul className="divide-y divide-line">
-                {task.revisions.map((rev) => {
-                  const fields = (["title", "description", "acceptanceCriteria", "priority"] as const).filter(
-                    (k) => rev.before[k] !== undefined || rev.after[k] !== undefined,
-                  );
-                  return (
-                    <li key={rev.version} className="py-2 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="min-w-0 truncate font-medium text-ink tabular-nums">
-                          v{rev.version} · {rev.actorName ?? rev.actorType}
-                        </span>
-                        <span className="shrink-0 text-dim">{clock(rev.at)}</span>
-                      </div>
-                      {rev.reason && <p className="mt-1 text-dim [overflow-wrap:anywhere]">{rev.reason}</p>}
-                      {fields.length > 0 && (
-                        <div className="mt-1.5 max-h-28 space-y-1.5 overflow-y-auto rounded-lg bg-fill p-2">
-                          {fields.map((field) => (
-                            <div key={field} className="space-y-0.5">
-                              <div className="font-medium text-ink">{t(`agents.task.field.${field}`)}</div>
-                              {rev.before[field] !== undefined && (
-                                <div className="whitespace-pre-wrap text-dim [overflow-wrap:anywhere]">
-                                  <span className="font-medium">{t("agents.task.revisionBefore")}: </span>
-                                  {rev.before[field] || "–"}
-                                </div>
-                              )}
-                              {rev.after[field] !== undefined && (
-                                <div className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
-                                  <span className="font-medium">{t("agents.task.revisionAfter")}: </span>
-                                  {rev.after[field] || "–"}
-                                </div>
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </li>
-                  );
-                })}
-              </ul>
-            </Part>
-          )}
+          {task.revisions && task.revisions.length > 0 && <Revisions revisions={task.revisions} />}
           <CollaborationView task={task} />
           {(result || tests || task.resultFiles.length > 0) && (
             <Part title={t("agents.task.result")} data="result">
@@ -399,7 +367,6 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             sendBack={sendBack}
             onSentBack={() => setSendBack(0)}
             onScrollTop={(top, metrics) => mobileHeader.reportScroll(top, metrics)}
-            renderRound={(round, messages, stopFollowing) => <RoundRow key={round.round} task={task} round={round} onToggle={stopFollowing}>{messages}</RoundRow>}
           />
         </section>
       </div>
@@ -440,12 +407,78 @@ function StatusBadge({ task }: { task: AgentTaskInfo }) {
   );
 }
 
+/** What was asked for, before and after each change. In the card each is cut to a few lines; enlarged, all of it is there to read. */
+function Revisions({ revisions }: { revisions: TaskRevision[] }) {
+  const [large, setLarge] = useState(false);
+  const title = t("agents.task.revisions");
+  const list = (whole: boolean) => (
+    <ul className="divide-y divide-line">
+      {revisions.map((rev) => {
+        const fields = (["title", "description", "acceptanceCriteria", "priority"] as const).filter(
+          (k) => rev.before[k] !== undefined || rev.after[k] !== undefined,
+        );
+        return (
+          <li key={rev.version} className="py-2 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="min-w-0 truncate font-medium text-ink tabular-nums">
+                v{rev.version} · {rev.actorName ?? rev.actorType}
+              </span>
+              <span className="shrink-0 text-dim">{clock(rev.at)}</span>
+            </div>
+            {rev.reason && <p className="mt-1 text-dim [overflow-wrap:anywhere]">{rev.reason}</p>}
+            {fields.length > 0 && (
+              <div className={`mt-1.5 space-y-1.5 rounded-lg bg-fill p-2 ${whole ? "" : "max-h-28 overflow-y-auto"}`}>
+                {fields.map((field) => (
+                  <div key={field} className="space-y-0.5">
+                    <div className="font-medium text-ink">{t(`agents.task.field.${field}`)}</div>
+                    {rev.before[field] !== undefined && (
+                      <div className="whitespace-pre-wrap text-dim [overflow-wrap:anywhere]">
+                        <span className="font-medium">{t("agents.task.revisionBefore")}: </span>
+                        {rev.before[field] || "–"}
+                      </div>
+                    )}
+                    {rev.after[field] !== undefined && (
+                      <div className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                        <span className="font-medium">{t("agents.task.revisionAfter")}: </span>
+                        {rev.after[field] || "–"}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </li>
+        );
+      })}
+    </ul>
+  );
+  return (
+    <Part
+      title={title}
+      data="revisions"
+      action={
+        <IconButton label={t("agents.files.open", { name: title })} onClick={() => setLarge(true)} className="size-8" data-revisions-enlarge="">
+          <Maximize2 size={16} />
+        </IconButton>
+      }
+    >
+      <div className="ag-scroll max-h-96 overflow-y-auto overscroll-contain">{list(false)}</div>
+      {large && (
+        <Modal title={title} wide="full" contained onClose={() => setLarge(false)}>
+          {list(true)}
+        </Modal>
+      )}
+    </Part>
+  );
+}
+
 /** One execution round. The summary stays on one line until opened. */
-function RoundRow({ task, round, children, onToggle }: { task: AgentTaskInfo; round: TaskExecutionRound; children: ReactNode; onToggle: () => void }) {
+function RoundRow({ task, round }: { task: AgentTaskInfo; round: TaskExecutionRound }) {
   const { spaceId } = useAgentSpace();
-  const active = isAtWork(task) && round.round === task.rounds?.at(-1)?.round;
-  const [open, setOpen] = useState(active);
-  useEffect(() => { if (active) setOpen(true); }, [active]);
+  const latest = round.round === task.rounds?.at(-1)?.round;
+  const active = latest && isAtWork(task);
+  // What the one at work does is above, under the progress.
+  const [open, setOpen] = useState(latest && !active);
   const toolsQuery = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
@@ -459,10 +492,7 @@ function RoundRow({ task, round, children, onToggle }: { task: AgentTaskInfo; ro
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => {
-          onToggle();
-          setOpen((value) => !value);
-        }}
+        onClick={() => setOpen((value) => !value)}
         className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
         data-task-round={round.round}
       >
@@ -480,7 +510,7 @@ function RoundRow({ task, round, children, onToggle }: { task: AgentTaskInfo; ro
         </span>
       </button>
       {open && (
-        <div className="space-y-1.5 px-6 pb-2 text-dim" data-task-round-detail={round.round}>
+        <div className="space-y-1.5 pb-2 pl-6 text-dim" data-task-round-detail={round.round}>
           {round.agentName && <p className="truncate text-ink" title={round.agentName}>{round.agentName}</p>}
           {round.resultSummary && <Clamp max={120}><p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p></Clamp>}
           {round.reviewComment && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.reviewComment}</p>}
@@ -503,10 +533,11 @@ function RoundRow({ task, round, children, onToggle }: { task: AgentTaskInfo; ro
             </button>
           ) : toolsQuery.isPending && !knownTools.length ? (
             <div className="h-8 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
-          ) : (
+          ) : tools.length ? (
             <TaskToolSlice task={task} tools={tools} round={round.round} active={active} />
+          ) : (
+            <p>{t("agents.tools.empty")}</p>
           )}
-          {children}
         </div>
       )}
     </li>
@@ -556,9 +587,12 @@ function InlineTrack({ task }: { task: AgentTaskInfo }) {
   );
 }
 
-const Part = ({ title, data, children }: { title: string; data: string; children: ReactNode }) => (
+const Part = ({ title, data, action, children }: { title: string; data: string; action?: ReactNode; children: ReactNode }) => (
   <section data-part={data} className={`${cardClass} p-4 @3xl:p-5`}>
-    <h2 className={`mb-3 ${headingClass}`}>{title}</h2>
+    <div className="mb-3 flex items-center justify-between gap-2">
+      <h2 className={headingClass}>{title}</h2>
+      {action}
+    </div>
     {children}
   </section>
 );

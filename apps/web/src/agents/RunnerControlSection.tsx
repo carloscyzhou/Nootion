@@ -366,7 +366,6 @@ export function RunnerControlSection({
   onRemoveAgent,
   onEditThreshold,
   onRenameAccount,
-  onEditCli,
 }: {
   runnersQuery: ReturnType<typeof usePersonalRunners>;
   byRunner: Map<string, Map<AgentKind, UnifiedAccountRow[]>>;
@@ -382,7 +381,6 @@ export function RunnerControlSection({
   onRemoveAgent: (a: AgentInfo) => void;
   onEditThreshold: (row: UnifiedAccountRow) => void;
   onRenameAccount: (row: UnifiedAccountRow, name: string) => void | Promise<unknown>;
-  onEditCli?: (row: UnifiedAccountRow) => void;
 }) {
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
@@ -926,7 +924,6 @@ export function RunnerControlSection({
                             }
                             onEditThreshold={() => onEditThreshold(row)}
                             onRename={row.shown ? (name) => onRenameAccount(row, name) : undefined}
-                            onEditCli={row.shown && onEditCli ? () => onEditCli(row) : undefined}
                           />
                         ))}
                       </ul>
@@ -1137,7 +1134,6 @@ export function RunnerAccountBlock({
   onRemove,
   onEditThreshold,
   onRename,
-  onEditCli,
 }: {
   row: UnifiedAccountRow;
   indented?: boolean;
@@ -1149,7 +1145,6 @@ export function RunnerAccountBlock({
   onRemove: (() => void) | null;
   onEditThreshold: () => void;
   onRename?: (name: string) => void | Promise<unknown>;
-  onEditCli?: () => void;
 }) {
   const [usageOpen, setUsageOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -1261,17 +1256,6 @@ export function RunnerAccountBlock({
           {r.entry && (
             <IconButton label={t("agents.quota.manageAgent")} onClick={() => onOpenAgent(r.key)} className="size-8" data-agent-manage={r.key}>
               <Bot size={16} />
-            </IconButton>
-          )}
-          {onEditCli && shown && (
-            <IconButton
-              label={t("agents.quota.cliEdit")}
-              disabled={busy}
-              onClick={onEditCli}
-              className="size-8"
-              data-cli-edit={r.key}
-            >
-              <SquarePen size={15} />
             </IconButton>
           )}
           {canThreshold && (

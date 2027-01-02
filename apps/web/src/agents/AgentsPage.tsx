@@ -193,6 +193,8 @@ export function AgentsPage() {
     setRailOpen(false);
     setParams({ ...(explicitSpace ? { space: explicitSpace } : {}), ...(targetProject ? { project: targetProject } : {}), agent });
   };
+  const openChat = (chat: string, inProject: string | null) =>
+    setParams({ ...(explicitSpace ? { space: explicitSpace } : {}), ...(inProject ? { project: inProject } : {}), task: CHAT, chat });
   const closeDialog = () => setDialog(null);
 
   // A space that can't be read doesn't hide the others.
@@ -219,6 +221,7 @@ export function AgentsPage() {
         canEdit: true,
         canComment: atLeast(role, "commenter"),
         openAgent,
+        openChat,
         openTask: (id) => {
           setDialog(null);
           // A task of another project is shown among its own.
@@ -718,14 +721,7 @@ export function AgentsPage() {
                   projectId={project?.id ?? null}
                   userFilter={boardUserFilter}
                   onUserFilterChange={setBoardUserFilter}
-                  onOpenChat={(chat) =>
-                    setParams({
-                      ...(explicitSpace ? { space: explicitSpace } : {}),
-                      ...(chat.projectId ? { project: chat.projectId } : {}),
-                      task: CHAT,
-                      chat: chat.id,
-                    })
-                  }
+                  onOpenChat={(chat) => openChat(chat.id, chat.projectId)}
                 />
               )}
               </AgentViewBoundary>

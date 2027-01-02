@@ -1842,19 +1842,26 @@ function Conversation({
             idempotencyKey: opt.tempId,
             ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }),
           },
+          // Sent again under the same key, it is the same message.
+          timeoutMs: LIVE_TIMEOUT_MS,
         });
-        qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) => {
+        // An answer asked for before this was sent doesn't have it, and would take it off the screen again.
+        const key = ["agents", spaceId, "chat", id];
+        await qc.cancelQueries({ queryKey: key, exact: true });
+        qc.setQueryData<Read>(key, (now) => {
           if (!now) return now;
           const exists = now.messages.some((m) => m.id === res.message.id);
           const nextMessages = exists ? now.messages.map((m) => (m.id === res.message.id ? res.message : m)) : [...now.messages, res.message];
           return { ...now, messages: nextMessages, liveActivity: sendInterrupt ? null : now.liveActivity, chat: { ...now.chat, waiting: true, updatedAt: res.message.createdAt } };
         });
-        keep(sendingOf(`chat:${id}`), NONE_SENT, (all) => all.filter((x) => x.tempId !== opt.tempId));
+        // Left on screen as it was sent until the conversation has it, also where that isn't loaded yet.
+        settle({ realId: res.message.id });
+        void qc.invalidateQueries({ queryKey: key, exact: true });
       } catch (err) {
         if (id) {
           try {
             // Reconcile before marking failed: a dropped/timed-out response may still have persisted on the server.
-            const latest = await api<Read>(spacePath(spaceId, `/chats/${id}?limit=30`));
+            const latest = await api<Read>(spacePath(spaceId, `/chats/${id}?limit=30`), { timeoutMs: LIVE_TIMEOUT_MS });
             qc.setQueryData<Read>(["agents", spaceId, "chat", id], (now) =>
               now ? { ...latest, ...reconcileChatWindow(now, latest) } : latest,
             );
@@ -2361,14 +2368,14 @@ function Conversation({
               ) : (
                 <Empty icon={MessageSquareText} title={t("agents.chat.noAgents")} />
               )
-            ) : read.error && !read.data ? (
+            ) : read.error && !read.data && !messages.length ? (
               <Empty
                 icon={CircleAlert}
                 title={t("agents.loadFailed")}
                 text={read.error.message}
                 action={<Button onClick={() => void read.refetch()}>{t("connectors.retry")}</Button>}
               />
-            ) : chat && !read.data ? (
+            ) : chat && !read.data && !messages.length ? (
               <div className="nt-skeleton mx-auto max-w-3xl space-y-6" role="status" aria-label={t("common.loading")}>
                 <SkeletonBar className="ml-auto h-10 w-1/2" />
                 <SkeletonBar className="h-20 w-3/4" />
@@ -3588,7 +3595,7 @@ export const Said = memo(function Said({
             ref={bodyRef}
             data-chat-message-body=""
             data-sender={m.senderName}
-            className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"}`}
+            className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"} ${optimistic?.status === "sending" ? "nt-send" : ""}`}
           >
             <RichText text={m.body} className="text-sm" />
           </div>

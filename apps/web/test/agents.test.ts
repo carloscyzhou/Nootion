@@ -1182,7 +1182,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(quotaModelLayer("")).toBe("");
   });
 
-  it("keeps CLI edit, terminal access, chat agents and disconnected accounts on one page, with MCP on one row", () => {
+  it("keeps terminal access, chat agents and disconnected accounts on one page, with MCP on one row", () => {
     const quota = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/QuotaView.tsx"), "utf8");
     const page = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
     const runner = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/RunnerControlSection.tsx"), "utf8");
@@ -1194,7 +1194,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(quota).toContain("data-chat-agents-empty");
     expect(quota).toContain("data-archived-cli");
     expect(quota).toContain("data-disconnected-accounts");
-    expect(quota).toContain("data-cli-edit-modal");
+    expect(quota + runner).not.toContain("data-cli-edit");
     expect(page).not.toContain("agents.team.global");
     expect(runner).toContain("data-runner-log-slot");
     expect(runner).toContain("data-quota-model");

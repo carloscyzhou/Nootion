@@ -38,6 +38,7 @@ export interface AgentSpace {
   canComment: boolean;
   openTask: (id: string | null) => void;
   openAgent: (identityId: string, projectId?: string | null) => void;
+  openChat: (id: string, projectId: string | null) => void;
 }
 
 const Context = createContext<AgentSpace | null>(null);

@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI agents: a message sent in a chat stays on screen also when an older answer arrives after it, and slides into place.
+  The board has one line above its lanes: the lanes on a phone, and whose tasks.
 - AI agents: conversations no longer wait for tasks. They are counted apart, and where one waits for another, it links to it.
   Queued messages are numbered from #1, and a conversation that missed its name gets it with a later answer.
 - Agents write global and project rules when their person asks, in whatever words: the server no longer checks the wording of the message. Versions, roles and the history stay.
@@ -20,12 +22,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
   What agents discuss with each other stands where it took place. A task's messages end at the bottom, above the message
   box. Handing a task on shows at once that it is under way, and a task made in a conversation gets only the pictures and
   files it needs.
-- AI agents: the accounts page also holds editing a CLI's model and effort, terminal access, MCP, chat agents and archived
+- AI agents: the accounts page also holds terminal access, MCP, chat agents and archived
   CLIs, in place of the CLI list of the sidebar. Limits are told per model, and a computer's working directory shows each
   project checkout, to copy.
 - The client update reminder is one compact row, with refresh and the unsaved-work warning. Installed skills can be searched, and `@` in a composer names a skill for that turn.
 - AI agents: a task's details keep the live steps and the one expandable round list on the left; the right pane is the
-  collaboration messages only. Changing the assignee, model or thinking effort of a running task hands it on at once, and a
+  collaboration messages only, each message of an agent with what it did up to it, as under Activity. Who took part opens
+  its chat or its agent, and the history of the requirements can be enlarged. Changing the assignee, model or thinking effort of a running task hands it on at once, and a
   refusal leaves the card as it was. File changes show added and removed lines, and the commit list keeps only the commits
   that task recorded.
 - AI agents: a project opens on its conversations, which come before the board. Long lists scroll in place and load more by

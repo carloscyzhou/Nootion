@@ -43,10 +43,12 @@ describe("DESIGN.md", () => {
     expect(css).toContain(`--nt-ease-out: cubic-bezier(${EASE_OUT.join(", ")});`);
   });
 
-  it("keeps one collaboration round list and the live steps outside it", () => {
+  it("keeps the rounds and the live steps in the task, out of the collaboration messages", () => {
     const pane = read("agents/TaskCollabPane.tsx");
     const view = read("agents/TaskView.tsx");
-    expect(pane.match(/data-task-rounds/g)).toHaveLength(1);
+    expect(pane).not.toContain("data-task-rounds");
+    expect(pane).toContain("<MessageProcess");
+    expect(view.match(/data-task-rounds/g)).toHaveLength(1);
     expect(view.match(/<TaskCollabPane/g)).toHaveLength(1);
     expect(view).toContain("<ProgressSection task={task} />");
     expect(view).toContain("toolsForRound");

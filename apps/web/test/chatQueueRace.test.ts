@@ -121,6 +121,7 @@ const space = {
   canEdit: true,
   canComment: true,
   openTask: () => {},
+  openChat: () => {},
   openAgent: () => {},
 } as unknown as AgentSpace;
 
@@ -372,5 +373,75 @@ describe("a queued promote that failed after a live update", () => {
     expect(host.textContent).toContain("second updated live");
     expect(host.textContent).toContain("kept later message");
     expect(host.querySelector("[data-queue-promote='q2']")).toBeTruthy();
+  });
+});
+
+describe("a message sent while the conversation is being read", () => {
+  it("stays on screen when that older answer arrives after it", async () => {
+    const sent = human("q9", 3, "sent just now");
+    const idle = { ...queuedRead, chat: { ...chat, waiting: false }, liveActivity: null, messages: [first] };
+    let posted = false;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input);
+        if (init?.method === "POST" && url.includes("/messages")) {
+          posted = true;
+          return json({ message: sent, chat });
+        }
+        if (url.includes("/chats/c1?") || url.endsWith("/chats/c1")) {
+          reads += 1;
+          if (reads === 1) return json(idle);
+          // Every later read hangs; the one under way while sending answers without the message.
+          await new Promise<void>((resolve) => {
+            if (!posted) releaseRead = resolve;
+          });
+          return json(idle);
+        }
+        if (url.includes("/chats/archived")) return json({ chats: [] });
+        if (url.includes("/files?summary=1")) return json({ files: [] });
+        if (url.includes("/tree")) return json({ available: false, files: [] });
+        if (url.includes("/pages")) return json({ pages: [] });
+        if (url.includes("/chats")) return json({ chats: [chat] });
+        return json({});
+      }),
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
+    host = document.createElement("div");
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => {
+      root!.render(
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/agents?chat=c1"] },
+          createElement(
+            QueryClientProvider,
+            { client: qc },
+            createElement(AgentSpaceProvider, { value: space, children: createElement(ChatView, { spaces: [space], project }) }),
+          ),
+        ),
+      );
+    });
+    await flush();
+    void qc.invalidateQueries({ queryKey: ["agents", "s1", "chat", "c1"], exact: true });
+    await flush();
+    expect(releaseRead).toBeTruthy();
+    const box = host.querySelector("textarea")!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(box, "sent just now");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => {
+      (host.querySelector("[data-chat-send]") as HTMLButtonElement).click();
+    });
+    await flush();
+    expect(posted).toBe(true);
+    await act(async () => {
+      releaseRead!();
+    });
+    await flush();
+    const shown = [...host.querySelectorAll("[data-chat-message-body]")].filter((el) => el.textContent?.includes("sent just now"));
+    expect(shown).toHaveLength(1);
   });
 });
