@@ -3,6 +3,7 @@ import { Link, useInRouterContext } from "react-router-dom";
 import { Braces, Check, ChevronDown, Copy, Database, FileCode2, FileImage, FileText, Hash, ListTodo, Lock, MessageSquareText, Settings2, Sparkles, SquareTerminal, Table2, type LucideIcon } from "lucide-react";
 import { parseChatMentionRef, parseSkillMentionHref, parseTaskMentionHref, t, type ChatMentionRef } from "@nootion/shared";
 import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLanguage } from "../editor/codeLanguages";
+import { renderedNow, renderMath, type Rendered } from "../editor/math";
 import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
@@ -72,7 +73,7 @@ export function FileTypeIcon({ path, className = "" }: { path: string; className
 }
 
 const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
+  /(`[^`\n]+`|\$\$[^$\n]+\$\$|\$(?!\s)(?:\\.|[^$\\\n])+(?<!\s)\$|\*\*[^*\n]+\*\*|~~[^~\n]+~~|!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
 
 const A = ({ href, children }: { href: string; children: string }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className="text-link underline-offset-2 hover:underline">
@@ -245,6 +246,42 @@ function AttachmentLink({ src, label }: { src: string; label: string }) {
   return picture ? <Picture src={src} alt={label} /> : <A href={src}>{label}</A>;
 }
 
+const MathView = memo(function MathView({ latex, display }: { latex: string; display: boolean }) {
+  const [rendered, setRendered] = useState<Rendered | null>(() => renderedNow(latex, display));
+  useEffect(() => {
+    const cached = renderedNow(latex, display);
+    if (cached) {
+      setRendered(cached);
+      return;
+    }
+    let active = true;
+    void renderMath(latex, display).then((res) => {
+      if (active) setRendered(res);
+    });
+    return () => {
+      active = false;
+    };
+  }, [latex, display]);
+
+  if (rendered && "html" in rendered) {
+    if (display) {
+      return (
+        <div
+          className="math-block overflow-x-auto py-1"
+          data-math-block=""
+          dangerouslySetInnerHTML={{ __html: rendered.html }}
+        />
+      );
+    }
+    return <span className="math-inline" data-math-inline="" dangerouslySetInnerHTML={{ __html: rendered.html }} />;
+  }
+  return display ? (
+    <pre className="overflow-x-auto rounded-xl bg-fill px-4 py-3 font-mono text-xs text-dim">{`$$\n${latex}\n$$`}</pre>
+  ) : (
+    <span className="font-mono text-xs text-dim">{`$${latex}$`}</span>
+  );
+});
+
 type LinkedFiles = readonly { url: string; mimeType: string }[];
 const NO_LINKED_FILES: LinkedFiles = [];
 
@@ -262,6 +299,12 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
           {inner}
         </code>
       );
+    }
+    if (part.startsWith("$$") && part.endsWith("$$") && part.length > 4) {
+      return <MathView key={i} latex={part.slice(2, -2).trim()} display={false} />;
+    }
+    if (part.startsWith("$") && part.endsWith("$") && part.length > 2) {
+      return <MathView key={i} latex={part.slice(1, -1)} display={false} />;
     }
     if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile, files)}</strong>;
     if (part.startsWith("~~")) return <del key={i} className="text-dim">{inline(part.slice(2, -2), onOpenFile, files)}</del>;
@@ -350,6 +393,7 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
 
 export type Block =
   | { type: "code"; text: string; lang?: string }
+  | { type: "math"; text: string }
   | { type: "text" | "quote"; text: string }
   | { type: "heading"; text: string; level?: number }
   | { type: "hr" }
@@ -376,6 +420,17 @@ export function blocksOf(text: string): Block[] {
       const from = ++i;
       while (i < lines.length && !/^\s*```/.test(lines[i]!)) i++;
       blocks.push({ type: "code", text: lines.slice(from, i).join("\n"), lang: fence[1] || undefined });
+      continue;
+    }
+    const singleMath = /^\s*\$\$(.+?)\$\$\s*$/.exec(line);
+    if (singleMath) {
+      blocks.push({ type: "math", text: singleMath[1]!.trim() });
+      continue;
+    }
+    if (/^\s*\$\$\s*$/.test(line)) {
+      const from = ++i;
+      while (i < lines.length && !/^\s*\$\$\s*$/.test(lines[i]!)) i++;
+      blocks.push({ type: "math", text: lines.slice(from, i).join("\n").trim() });
       continue;
     }
     if (!line.trim()) {
@@ -548,6 +603,7 @@ export const RichText = memo(function RichText({
     <div className={`space-y-3 text-sm leading-relaxed [overflow-wrap:anywhere] ${className}`}>
       {blocks.map((block, i) => {
         if (block.type === "code") return <HighlightedPre key={i} text={block.text} lang={block.lang} />;
+        if (block.type === "math") return <MathView key={i} latex={block.text} display />;
         if (block.type === "hr") return <hr key={i} className="border-line" />;
         if (block.type === "heading") {
           if (block.level === 1)
