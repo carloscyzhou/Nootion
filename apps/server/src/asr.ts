@@ -27,8 +27,9 @@ export const DASHSCOPE_ASR_ENDPOINT = "wss://dashscope.aliyuncs.com/api-ws/v1/in
 const CONNECT_TIMEOUT_MS = 10_000;
 const TEST_TIMEOUT_MS = 8_000;
 const IDLE_TIMEOUT_MS = 60_000;
+const NO_SPEECH_TIMEOUT_MS = 30_000;
 const FINISH_TIMEOUT_MS = 5_000;
-const MAX_SESSION_MS = 10 * 60_000;
+const MAX_SESSION_MS = 2 * 60_000;
 const MAX_BUFFERED_CHUNKS = 64;
 const MAX_BUFFERED_BYTES = 512 * 1024;
 
@@ -276,15 +277,27 @@ export function createAsr(opts: {
 
     let connectTimer: ReturnType<typeof setTimeout> | null = null;
     let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let noSpeechTimer: ReturnType<typeof setTimeout> | null = null;
     let finishTimer: ReturnType<typeof setTimeout> | null = null;
     let maxTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearTimers = () => {
       if (connectTimer) clearTimeout(connectTimer);
       if (idleTimer) clearTimeout(idleTimer);
+      if (noSpeechTimer) clearTimeout(noSpeechTimer);
       if (finishTimer) clearTimeout(finishTimer);
       if (maxTimer) clearTimeout(maxTimer);
-      connectTimer = idleTimer = finishTimer = maxTimer = null;
+      connectTimer = idleTimer = noSpeechTimer = finishTimer = maxTimer = null;
+    };
+
+    const resetNoSpeech = () => {
+      if (noSpeechTimer) clearTimeout(noSpeechTimer);
+      noSpeechTimer = setTimeout(() => {
+        if (!stopping) {
+          stopping = true;
+          sendFinish();
+        }
+      }, NO_SPEECH_TIMEOUT_MS);
     };
 
     const fail = (code: string, message: string) => {
@@ -362,6 +375,7 @@ export function createAsr(opts: {
           connectTimer = null;
         }
         resetIdle();
+        resetNoSpeech();
         for (const chunk of pendingChunks) {
           if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
         }
@@ -372,6 +386,7 @@ export function createAsr(opts: {
       } else if (event === "result-generated") {
         const sentence = msg?.payload?.output?.sentence;
         if (typeof sentence?.text === "string" && sentence.text.length > 0) {
+          resetNoSpeech();
           const sentenceKey =
             typeof sentence.sentence_id === "number"
               ? `id:${sentence.sentence_id}`
@@ -419,6 +434,7 @@ export function createAsr(opts: {
       sendAudio(chunk: Buffer) {
         if (closed || stopping || chunk.length === 0) return;
         resetIdle();
+        resetNoSpeech();
         if (started) {
           if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
           return;

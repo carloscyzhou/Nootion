@@ -1,56 +1,21 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import rnnoiseWorkletUrl from "@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url";
-import rnnoiseWasmUrl from "@sapphi-red/web-noise-suppressor/rnnoise.wasm?url";
-import rnnoiseSimdWasmUrl from "@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url";
 import { t, type AsrServerMessage, type AsrStatus } from "@nootion/shared";
 import { api } from "./api";
 
-const RNNOISE_SAMPLE_RATE = 48000;
-let rnnoiseBinaryPromise: Promise<ArrayBuffer> | null = null;
-
-/**
- * Connects a 120Hz high-pass filter + local RNNoise neural denoiser (48kHz AudioWorklet)
- * with graceful fallback to high-pass only if WASM/Worklet is unavailable.
- */
-async function attachLocalDenoiser(
+/** Connects a native 120Hz high-pass filter to remove low-frequency rumble without external WASM worklets. */
+function attachLocalDenoiser(
   ctx: AudioContext,
   source: MediaStreamAudioSourceNode,
-): Promise<{ output: AudioNode; destroy: () => void }> {
+): { output: AudioNode; destroy: () => void } {
   const highpass = ctx.createBiquadFilter();
   highpass.type = "highpass";
   highpass.frequency.value = 120;
   highpass.Q.value = 0.707;
   source.connect(highpass);
-
-  let rnnoiseNode: (AudioWorkletNode & { destroy?: () => void }) | null = null;
-  if (typeof AudioWorkletNode !== "undefined" && ctx.audioWorklet && Math.abs(ctx.sampleRate - RNNOISE_SAMPLE_RATE) < 100) {
-    try {
-      const { loadRnnoise, RnnoiseWorkletNode } = await import("@sapphi-red/web-noise-suppressor");
-      if (!rnnoiseBinaryPromise) {
-        rnnoiseBinaryPromise = loadRnnoise({ url: rnnoiseWasmUrl, simdUrl: rnnoiseSimdWasmUrl }).catch((err) => {
-          rnnoiseBinaryPromise = null;
-          throw err;
-        });
-      }
-      const wasmBinary = await rnnoiseBinaryPromise;
-      await ctx.audioWorklet.addModule(rnnoiseWorkletUrl);
-      rnnoiseNode = new RnnoiseWorkletNode(ctx, { maxChannels: 1, wasmBinary });
-      highpass.connect(rnnoiseNode);
-    } catch {
-      rnnoiseNode = null;
-    }
-  }
-
   return {
-    output: rnnoiseNode ?? highpass,
+    output: highpass,
     destroy: () => {
-      try {
-        rnnoiseNode?.disconnect();
-        rnnoiseNode?.destroy?.();
-      } catch {
-        // Ignore.
-      }
       try {
         highpass.disconnect();
       } catch {
@@ -67,6 +32,8 @@ export const PCM_CHUNK_SAMPLES = 640;
 /** Keep recording briefly after user taps Stop so trailing words in the audio pipeline are not clipped. */
 const STOP_TAIL_MS = 250;
 const STOP_TIMEOUT_MS = 3000;
+/** Hard cap on a single recording session (2 minutes) to prevent accidental runaway billing. */
+export const MAX_RECORDING_MS = 2 * 60_000;
 
 export interface VoiceMergeAnchor {
   start: number;
@@ -214,6 +181,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
   const denoiserDestroyRef = useRef<(() => void) | null>(null);
   const stopTimerRef = useRef<number | null>(null);
   const stopTailTimerRef = useRef<number | null>(null);
+  const maxDurationTimerRef = useRef<number | null>(null);
   const pcmQueueRef = useRef<Int16Array[]>([]);
   const pcmQueuedSamplesRef = useRef(0);
   const discardedCurrentSentenceRef = useRef(false);
@@ -282,6 +250,10 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
 
   const cleanup = useCallback(
     (notifyEnd = true) => {
+      if (maxDurationTimerRef.current !== null) {
+        window.clearTimeout(maxDurationTimerRef.current);
+        maxDurationTimerRef.current = null;
+      }
       if (stopTailTimerRef.current !== null) {
         window.clearTimeout(stopTailTimerRef.current);
         stopTailTimerRef.current = null;
@@ -366,11 +338,11 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
 
     const setupAudio = async () => {
       const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: RNNOISE_SAMPLE_RATE });
+      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
       audioCtxRef.current = ctx;
       if (ctx.state === "suspended") await ctx.resume();
       const source = ctx.createMediaStreamSource(stream);
-      const denoiser = await attachLocalDenoiser(ctx, source);
+      const denoiser = attachLocalDenoiser(ctx, source);
       denoiserDestroyRef.current = denoiser.destroy;
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
@@ -421,7 +393,25 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
         return;
       }
       if (msg.type === "ready") {
-        if (stateRef.current === "connecting") setState("recording");
+        if (stateRef.current === "connecting") {
+          setState("recording");
+          maxDurationTimerRef.current = window.setTimeout(() => {
+            maxDurationTimerRef.current = null;
+            stopAudio();
+            const curWs = wsRef.current;
+            if (curWs && curWs.readyState === WebSocket.OPEN) {
+              setState("stopping");
+              try {
+                curWs.send(JSON.stringify({ type: "stop" }));
+                stopTimerRef.current = window.setTimeout(() => cleanup(true), STOP_TIMEOUT_MS);
+              } catch {
+                cleanup(true);
+              }
+            } else {
+              cleanup(true);
+            }
+          }, MAX_RECORDING_MS);
+        }
       } else if (msg.type === "partial") {
         if (!discardedCurrentSentenceRef.current) {
           setPartialText(msg.text);
@@ -845,11 +835,11 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
 
     const setupAudio = async () => {
       const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: RNNOISE_SAMPLE_RATE });
+      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
       audioCtx = ctx;
       if (ctx.state === "suspended") await ctx.resume();
       const source = ctx.createMediaStreamSource(stream!);
-      const denoiser = await attachLocalDenoiser(ctx, source);
+      const denoiser = attachLocalDenoiser(ctx, source);
       denoiserDestroy = denoiser.destroy;
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
