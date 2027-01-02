@@ -1,3 +1,4 @@
+import { Popover } from "radix-ui";
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { Download, File, FileCode2, MessageSquarePlus, Users } from "lucide-react";
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
@@ -340,6 +341,7 @@ export function LatexEditor({
   } | null>(null);
   const [fallbackReady, setFallbackReady] = useState(false);
   const [reconnectNonce, setReconnectNonce] = useState(0);
+  const [peersOpen, setPeersOpen] = useState(false);
 
   // Connect Hocuspocus Yjs document for the currently open text file (skipped for public read-only links).
   useEffect(() => {
@@ -360,7 +362,7 @@ export function LatexEditor({
     let connected = false;
     let wasSynced = false;
     const refresh = () => {
-      const peers = provider.awareness ? listOnlinePeers(provider.awareness) : [];
+      const peers = provider.awareness ? listOnlinePeers(provider.awareness, user?.id) : [];
       const next = {
         doc,
         provider,
@@ -484,6 +486,7 @@ export function LatexEditor({
       ...(useYjs
         ? [
             createYCollabExtension(ytext!, collab.provider.awareness, {
+              id: user?.id,
               name: user?.name ?? t("latex.unknownAuthor"),
               colorIndex: peerColorIndex(user?.id ?? user?.name ?? "me"),
             }),
@@ -721,14 +724,43 @@ export function LatexEditor({
             {file.path}
           </span>
           {peers.length > 0 && (
-            <span
-              className="inline-flex shrink-0 items-center gap-1 rounded-full bg-fill px-2 py-0.5 text-xs text-ink tabular-nums"
-              title={peers.map((p) => p.name).join(", ")}
-              data-latex-online-peers
-            >
-              <Users className="size-3 text-accent" />
-              {peers.length}
-            </span>
+            <Popover.Root open={peersOpen} onOpenChange={setPeersOpen}>
+              <Popover.Trigger asChild>
+                <button
+                  type="button"
+                  onMouseEnter={() => setPeersOpen(true)}
+                  onMouseLeave={() => setPeersOpen(false)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-full bg-fill px-2 py-0.5 text-xs text-ink tabular-nums transition-colors hover:bg-fill/80"
+                  title={peers.map((p) => p.name).join(", ")}
+                  data-latex-online-peers
+                >
+                  <Users className="size-3 text-accent" />
+                  {peers.length}
+                </button>
+              </Popover.Trigger>
+              <Popover.Portal>
+                <Popover.Content
+                  side="bottom"
+                  align="start"
+                  sideOffset={6}
+                  onMouseEnter={() => setPeersOpen(true)}
+                  onMouseLeave={() => setPeersOpen(false)}
+                  className="z-50 min-w-36 rounded-lg border border-line bg-card p-1.5 text-xs text-ink"
+                  data-latex-online-peers-popover
+                >
+                  <div className="flex flex-col gap-1">
+                    {peers.map((p) => (
+                      <div key={p.userId ?? p.clientId} className="flex items-center gap-2 rounded-md px-1.5 py-1">
+                        <span className="inline-flex size-5 shrink-0 items-center justify-center rounded-full bg-accent/15 text-xs font-medium text-accent">
+                          {p.name.slice(0, 1).toUpperCase()}
+                        </span>
+                        <span className="truncate text-ink">{p.name}</span>
+                      </div>
+                    ))}
+                  </div>
+                </Popover.Content>
+              </Popover.Portal>
+            </Popover.Root>
           )}
         </div>
         <div className="flex shrink-0 items-center gap-1.5">

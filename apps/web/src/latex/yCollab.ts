@@ -13,6 +13,7 @@ export interface CollabAwareness {
 
 export interface CollabPeer {
   clientId: number;
+  userId?: string;
   name: string;
   colorIndex: number;
 }
@@ -33,20 +34,25 @@ export function peerColorIndex(seed: string): number {
   return h % PEER_PALETTE_SIZE;
 }
 
-/** Lists remote collaborators currently present on the same Awareness channel. */
-export function listOnlinePeers(awareness: CollabAwareness): CollabPeer[] {
-  const peers: CollabPeer[] = [];
+/** Lists remote collaborators currently present on the same Awareness channel, excluding self tabs and deduplicating by user. */
+export function listOnlinePeers(awareness: CollabAwareness, selfUserId?: string): CollabPeer[] {
+  const seen = new Map<string, CollabPeer>();
   for (const [clientId, state] of awareness.getStates()) {
     if (clientId === awareness.clientID) continue;
-    const user = state?.user as { name?: unknown; colorIndex?: unknown } | undefined;
+    const user = state?.user as { id?: unknown; name?: unknown; colorIndex?: unknown } | undefined;
     if (!user || typeof user.name !== "string" || !user.name.trim()) continue;
+    const userId = typeof user.id === "string" && user.id.trim() ? user.id : undefined;
+    if (selfUserId && userId === selfUserId) continue;
     const colorIndex =
       typeof user.colorIndex === "number" && Number.isInteger(user.colorIndex)
         ? ((user.colorIndex % PEER_PALETTE_SIZE) + PEER_PALETTE_SIZE) % PEER_PALETTE_SIZE
-        : peerColorIndex(user.name);
-    peers.push({ clientId, name: user.name, colorIndex });
+        : peerColorIndex(userId ?? user.name);
+    const key = userId ? `id:${userId}` : `name:${user.name}`;
+    if (!seen.has(key)) {
+      seen.set(key, { clientId, userId, name: user.name, colorIndex });
+    }
   }
-  return peers.sort((a, b) => a.name.localeCompare(b.name) || a.clientId - b.clientId);
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name) || a.clientId - b.clientId);
 }
 
 class RemoteCaretWidget extends WidgetType {
@@ -144,7 +150,7 @@ function buildRemoteDecorations(view: EditorView, ytext: Y.Text, awareness: Coll
 export function createYCollabExtension(
   ytext: Y.Text,
   awareness: CollabAwareness | null,
-  user: { name: string; colorIndex: number },
+  user: { id?: string; name: string; colorIndex: number },
 ): Extension {
   const undoManager = new Y.UndoManager(ytext, { trackedOrigins: new Set([LOCAL_ORIGIN]) });
 
