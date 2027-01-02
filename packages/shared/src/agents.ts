@@ -1182,6 +1182,23 @@ export interface TaskExecutionRound {
   fallbackReason: string | null;
 }
 
+/** Tools belong to the round in which they started, including updates reported later. */
+export function taskToolsForRound(
+  tools: AgentToolUse[],
+  round: TaskExecutionRound,
+  rounds: readonly TaskExecutionRound[],
+): AgentToolUse[] {
+  // A handoff could replace claimedAt before older tasks recorded their first round.
+  const start = round.round === 1 ? -Infinity : Date.parse(round.startedAt);
+  const next = rounds.find((item) => item.round > round.round);
+  const finish = round.finishedAt ?? round.submittedAt;
+  const end = next ? Date.parse(next.startedAt) : finish ? Date.parse(finish) + 1 : Infinity;
+  return tools.filter((tool) => {
+    const at = Date.parse(tool.startedAt ?? tool.at);
+    return at >= start && at < end;
+  });
+}
+
 export interface TaskRevision {
   version: number;
   at: string;

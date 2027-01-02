@@ -11,7 +11,7 @@ import { blockedText, forPeople, groupTasks, heldUp, holdersOf, isRounds, progre
 import { LazyScroll } from "./LazyScroll";
 import { useMobileHeader } from "./mobileHeader";
 import { buildAgentsPath } from "./pane";
-import { AgentMark, agentState, Ago, clock, holdsBack, IconButton, isFull, LastSign, loadOf, PriorityMark, quotaText } from "./parts";
+import { AgentMark, agentState, Ago, clock, holdsBack, IconButton, isFull, LastSign, loadOf, Picker, PriorityMark, quotaText } from "./parts";
 import { fmtTokens } from "./Usage";
 
 const PROJECT_COLORS = ["#2563eb", "#0d9488", "#c2410c", "#7c3aed", "#be185d", "#4d7c0f", "#0369a1", "#a16207"];
@@ -271,27 +271,21 @@ export function Board({
               {t("agents.board.filter.mine")}
             </button>
           )}
-          <span className="mx-0.5 h-4 w-px shrink-0 bg-line" aria-hidden />
-          {owners.map((owner) => {
-            const selected = activeFilter.mode === "selected" && activeFilter.userIds.includes(owner.id);
-            return (
-              <button
-                key={owner.id}
-                type="button"
-                aria-pressed={selected}
-                title={owner.name}
-                aria-label={owner.name}
-                onClick={() => toggleOwner(owner.id)}
-                data-filter-user={owner.id}
-                className={`inline-flex h-7 max-md:h-8 shrink-0 items-center gap-1 rounded-full pr-2 pl-0.5 text-xs font-medium whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent ${
-                  selected ? "bg-accent text-white" : "bg-fill text-ink hover:bg-fill-hover"
-                }`}
-              >
-                <Avatar name={owner.name} url={owner.avatarUrl} size={18} />
-                <span className="max-w-24 truncate">{owner.name}</span>
-              </button>
-            );
-          })}
+          <Picker
+            chip
+            multiple
+            search
+            className="max-w-40 overflow-hidden"
+            label={t("view.filter")}
+            placeholder={t("editor.people")}
+            options={owners.map((owner) => ({
+              value: owner.id,
+              label: owner.name,
+              icon: <Avatar name={owner.name} url={owner.avatarUrl} size={16} />,
+            }))}
+            value={activeFilter.mode === "selected" ? activeFilter.userIds : []}
+            onChange={(userIds) => setFilter(userIds.length ? { mode: "selected", userIds } : DEFAULT_BOARD_USER_FILTER)}
+          />
           {activeFilter.mode !== "all" && (
             <button
               type="button"

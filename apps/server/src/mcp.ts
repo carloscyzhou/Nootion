@@ -1567,11 +1567,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_tools",
     {
       title: "List task tool calls",
-      description: "Retained task execution history by agent, in event order. Public progress, tool calls and per-run plans. A tool update stays at its first report; a progress fragment updates its own thought; replaying the same ids does not duplicate. Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
+      description: "Retained task execution history by agent, in event order. Public progress, tool calls and per-run plans. A tool update stays at its first report; a progress fragment updates its own thought; replaying the same ids does not duplicate. Filter by execution round (see task_get). Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
       inputSchema: {
         task_id: id("task"),
         tool_id: z.string().max(128).optional().describe("Optional specific tool record id."),
         agent_id: id("agent").optional(),
+        round: z.number().int().positive().optional().describe("Execution round number from task_get."),
         kind: z.enum(["thinking", "tools", "steps"]).optional(),
         limit: z.number().int().min(1).max(200).optional(),
         summary: z.boolean().optional().describe("Omit inputs and outputs."),
@@ -1579,9 +1580,12 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       },
       annotations: read,
     },
-    async ({ task_id, tool_id, space_id, agent_id, kind, limit, summary }) => {
+    async ({ task_id, tool_id, space_id, agent_id, kind, limit, summary, round }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
-      const qs = tool_id ? `?id=${encodeURIComponent(tool_id)}` : "";
+      const params = new URLSearchParams();
+      if (tool_id) params.set("id", tool_id);
+      if (round !== undefined) params.set("round", String(round));
+      const qs = params.size ? `?${params}` : "";
       const result = await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/tools${qs}`) as { tools: Record<string, unknown>[] };
       const matched = result.tools.filter((item) => {
         const category = item.name === "Thinking" ? "thinking" : item.name === "Plan" ? "steps" : "tools";

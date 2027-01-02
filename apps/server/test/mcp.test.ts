@@ -654,6 +654,9 @@ describe("OAuth", () => {
       })
     ).json().task;
     expect((await call(mcpA, "task_claim", { task_id: task.id, space_id: personal })).error).toBe(false);
+    expect((await call(mcpA, "task_update_progress", {
+      task_id: task.id, space_id: personal, progress_note: "Parsed input", steps: [{ title: "Parse input", done: true }],
+    })).error).toBe(false);
     const handed = (await call(mcpA, "task_handoff", {
       task_id: task.id,
       to_agent_id: workerB.agent.id,
@@ -668,11 +671,20 @@ describe("OAuth", () => {
       space_id: personal,
     })).error).toBe(true);
     expect((await call(mcpB, "task_claim", { task_id: task.id, space_id: personal })).json().task.assigneeAgentId).toBe(workerB.agent.id);
+    expect((await call(mcpB, "task_update_progress", {
+      task_id: task.id, space_id: personal, progress_note: "Tested export", steps: [{ title: "Test export", done: true }],
+    })).error).toBe(false);
     expect((await call(mcpB, "task_submit", { task_id: task.id, result_summary: "export done", space_id: personal })).error).toBe(false);
 
     const after = (await call(client, "task_get", { task_id: task.id, space_id: personal })).json().task;
     expect(after.status).toBe("in_review");
     expect(after.createdById).toBe(director);
+    expect((await call(mcpB, "task_tools", { task_id: task.id, space_id: personal, round: 1, kind: "steps" })).json().tools)
+      .toEqual([
+        expect.objectContaining({ name: "Plan", agentId: workerA.agent.id }),
+        expect.objectContaining({ name: "Plan", agentId: workerB.agent.id }),
+      ]);
+    expect((await call(mcpB, "task_tools", { task_id: task.id, space_id: personal, round: 2 })).json().tools).toEqual([]);
 
     const stolenA = await call(mcpA, "task_review", { task_id: task.id, verdict: "approve", comment: "mine now", space_id: personal });
     expect(stolenA.error).toBe(true);
