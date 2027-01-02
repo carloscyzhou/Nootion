@@ -2,13 +2,25 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
-import { AVATAR_MAX_BYTES, deleteMeInput, loginInput, t, updateMeInput } from "@nootion/shared";
+import {
+  AVATAR_MAX_BYTES,
+  CHAT_DONE_SOUND_MAX_BYTES,
+  CHAT_DONE_SOUND_MAX_SECONDS,
+  CHAT_DONE_SOUND_MIME,
+  chatDoneSoundExt,
+  chatDoneSoundSeconds,
+  deleteMeInput,
+  isChatDoneSoundType,
+  loginInput,
+  t,
+  updateMeInput,
+} from "@nootion/shared";
 import { and, count, countDistinct, eq, inArray, ne } from "drizzle-orm";
 import { burnPasswordCheck, hashPassword, verifyPassword } from "../auth/password.js";
 import { deleteSession, deleteUserSessions, SESSION_COOKIE } from "../auth/sessions.js";
 import { effectiveWorkspaceMembers, users, workspaceMembers, workspaces } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
-import { avatarsDir, toPublicUser, type UserRow } from "../users.js";
+import { avatarsDir, chatDoneSoundsDir, toPublicUser, type UserRow } from "../users.js";
 import { imageExtension } from "../images.js";
 import { clearSessionCookie, startSession } from "./session-cookie.js";
 import { guestsAllowed, guestsOff, isGuest } from "../guests.js";
@@ -107,6 +119,12 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     if (input.pdfPreview !== undefined) set.pdfPreview = input.pdfPreview;
     if (input.pageProperties !== undefined) set.pageProperties = input.pageProperties;
     if (input.nameNewPages !== undefined) set.nameNewPages = input.nameNewPages;
+    if (input.chatDoneSound !== undefined) {
+      if (input.chatDoneSound === "custom" && !user.chatDoneSoundFile) {
+        throw new HttpError(400, "chat_done_sound_missing", t("error.chatDoneSoundMissing"));
+      }
+      set.chatDoneSound = input.chatDoneSound;
+    }
     if (changesEmail) set.email = input.email;
     if (input.newPassword) set.passwordHash = await hashPassword(input.newPassword);
     const updated = Object.keys(set).length ? app.db.update(users).set(set).where(eq(users.id, user.id)).returning().get() : user;
@@ -149,6 +167,70 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
     const user = requireUser(req);
     removeAvatarFile(user.avatar);
     const updated = app.db.update(users).set({ avatar: null }).where(eq(users.id, user.id)).returning().get();
+    return { user: toPublicUser(updated) };
+  });
+
+  app.post("/me/chat-done-sound", async (req) => {
+    const user = requireUser(req);
+    const file = await req.file();
+    if (!file) throw new HttpError(400, "no_file", t("error.noFile"));
+    if (!isChatDoneSoundType(file.mimetype, file.filename)) {
+      throw new HttpError(400, "bad_audio", t("error.chatDoneSoundFormat"));
+    }
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const chunk of file.file) {
+      size += chunk.length;
+      if (size > CHAT_DONE_SOUND_MAX_BYTES) throw new HttpError(413, "too_large", t("error.chatDoneSoundTooLarge"));
+      chunks.push(chunk);
+    }
+    const data = Buffer.concat(chunks);
+    const ext = chatDoneSoundExt(data);
+    if (!ext) throw new HttpError(400, "bad_audio", t("error.chatDoneSoundFormat"));
+    const seconds = chatDoneSoundSeconds(data);
+    if (seconds == null) throw new HttpError(400, "bad_audio", t("error.chatDoneSoundFormat"));
+    if (seconds > CHAT_DONE_SOUND_MAX_SECONDS) throw new HttpError(400, "too_long", t("error.chatDoneSoundTooLong"));
+    const dir = chatDoneSoundsDir(app.config.dataDir);
+    fs.mkdirSync(dir, { recursive: true });
+    const name = `${user.id}-${randomBytes(6).toString("hex")}${ext}`;
+    fs.writeFileSync(path.join(dir, name), data);
+    removeChatDoneSoundFile(user.chatDoneSoundFile);
+    const original = path.basename(file.filename || `sound${ext}`).slice(0, 200);
+    const updated = app.db
+      .update(users)
+      .set({ chatDoneSound: "custom", chatDoneSoundFile: name, chatDoneSoundName: original })
+      .where(eq(users.id, user.id))
+      .returning()
+      .get();
+    return { user: toPublicUser(updated) };
+  });
+
+  app.get("/me/chat-done-sound", async (req, reply) => {
+    const user = requireUser(req);
+    if (!user.chatDoneSoundFile) throw new HttpError(404, "not_found", t("error.notFound"));
+    const file = path.join(chatDoneSoundsDir(app.config.dataDir), path.basename(user.chatDoneSoundFile));
+    if (!fs.existsSync(file)) throw new HttpError(404, "not_found", t("error.notFound"));
+    const ext = path.extname(user.chatDoneSoundFile) as keyof typeof CHAT_DONE_SOUND_MIME;
+    return reply
+      .header("Content-Type", CHAT_DONE_SOUND_MIME[ext] ?? "application/octet-stream")
+      .header("X-Content-Type-Options", "nosniff")
+      .header("Cache-Control", "private, max-age=31536000, immutable")
+      .send(fs.createReadStream(file));
+  });
+
+  app.delete("/me/chat-done-sound", async (req) => {
+    const user = requireUser(req);
+    removeChatDoneSoundFile(user.chatDoneSoundFile);
+    const updated = app.db
+      .update(users)
+      .set({
+        chatDoneSoundFile: null,
+        chatDoneSoundName: null,
+        chatDoneSound: user.chatDoneSound === "custom" ? "none" : user.chatDoneSound,
+      })
+      .where(eq(users.id, user.id))
+      .returning()
+      .get();
     return { user: toPublicUser(updated) };
   });
 
@@ -205,11 +287,16 @@ export const authRoutes: FastifyPluginAsync = async (app) => {
       tx.delete(users).where(eq(users.id, user.id)).run();
     });
     removeAvatarFile(user.avatar);
+    removeChatDoneSoundFile(user.chatDoneSoundFile);
     clearSessionCookie(reply);
     return { ok: true };
   });
 
   function removeAvatarFile(name: string | null) {
     if (name) fs.rmSync(path.join(avatarsDir(app.config.dataDir), path.basename(name)), { force: true });
+  }
+
+  function removeChatDoneSoundFile(name: string | null) {
+    if (name) fs.rmSync(path.join(chatDoneSoundsDir(app.config.dataDir), path.basename(name)), { force: true });
   }
 };

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { LOCALES, t, type Locale } from "./i18n/index.js";
 import { propertiesDisplaySchema, type PropertiesDisplay } from "./page-properties.js";
+import { CHAT_DONE_SOUNDS, type ChatDoneSound } from "./chat-done-sound.js";
 
 /** A guest only sees the pages shared with them: no space of their own, no shared spaces, no directory, no tokens. */
 export const USER_ROLES = ["admin", "member", "guest"] as const;
@@ -129,6 +130,7 @@ export const updateMeInput = z
     pdfPreview: z.boolean().optional(),
     pageProperties: propertiesDisplaySchema.optional(),
     nameNewPages: z.boolean().optional(),
+    chatDoneSound: z.enum(CHAT_DONE_SOUNDS).optional(),
   })
   .strict();
 export type UpdateMeInput = z.infer<typeof updateMeInput>;
@@ -164,6 +166,12 @@ export interface PublicUser {
   pageProperties: PropertiesDisplay;
   /** A page they create opens with the cursor in its title, its text selected: on until the person turns it off. */
   nameNewPages: boolean;
+  /** Sound played when the open chat's agent finishes a turn; `none` is off. */
+  chatDoneSound: ChatDoneSound;
+  /** Original file name of the uploaded custom sound, or null. */
+  chatDoneSoundName: string | null;
+  /** URL of the uploaded custom sound, or null. */
+  chatDoneSoundUrl: string | null;
   createdAt: string;
 }
 

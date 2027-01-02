@@ -81,6 +81,7 @@ import { api, ApiError, LIVE_TIMEOUT_MS } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
 import { usePaneSearchParams, useShown } from "../lib/shown";
+import { useChatDoneSound } from "../lib/useChatDoneSound";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
@@ -1741,6 +1742,7 @@ function Conversation({
     });
   }, [messages]);
   const waiting = !!answered;
+  useChatDoneSound(waiting, chat?.id);
   const pendingChoice = canEdit && !waiting ? pendingChoices(messages) : null;
   const showChoice = !!pendingChoice && dismissedChoice !== pendingChoice.message.id;
   const hasActiveTurn = chatSendModeVisible(answered, chat?.agentId, liveReplyToId, optimisticById.get(answered?.id ?? "")?.status === "failed");

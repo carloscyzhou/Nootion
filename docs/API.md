@@ -62,6 +62,10 @@ Ids are UUIDs. Dates are ISO 8601.
 | Request | What it does |
 | --- | --- |
 | `GET /api/auth/me` | The token's user. |
+| `PATCH /api/auth/me` | Changes one's own account. `chatDoneSound` is `none`, `chime`, `drop`, `bell`, `ping` or `custom` (custom needs an uploaded clip). |
+| `POST /api/auth/me/chat-done-sound` | Uploads a custom chat-done sound (multipart `file`: MP3, WAV, OGG, M4A or WebM, at most 512 KB and 5 seconds). Only the signed-in user. |
+| `GET /api/auth/me/chat-done-sound` | The signed-in user's custom clip. |
+| `DELETE /api/auth/me/chat-done-sound` | Deletes that clip; if it was selected, the sound turns off. |
 | `GET /api/users` | The people you work with (`id`, `name`, `email`), for person columns and mentions: those who share a space or a page with you. Administrators get everyone. |
 | `GET /api/workspaces` | The token's spaces, with your role in each (`viewer` with a read-only token). |
 | `GET /api/workspaces/:id/pages` | Every page and database of a space (`id`, `parentId`, `kind`, `title`, `icon`, `position`…). Database rows are not listed: query their database. |
