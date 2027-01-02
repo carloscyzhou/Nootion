@@ -1,5 +1,5 @@
 import { visibleCli } from "./cliOrder";
-import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
@@ -648,24 +648,24 @@ export function AgentsPage() {
   return (
     <Crossfade state="ready">
       <AgentBoardProvider value={spaces}>
-        <div className={`flex h-full overflow-hidden bg-canvas text-sm text-ink ${rail.resizing ? "cursor-col-resize select-none" : ""}`} data-agents-page>
-          {!rail.collapsed && (
-            <nav className={RAIL} style={{ width: rail.width }} aria-label={t("agents.title")} data-agents-list>
-              {railTop}
-              {railBody}
-              {railFoot}
-              <PaneResizeHandle pane={rail} label={t("agents.sidebar.resize")} data-agents-rail-resize="" />
-            </nav>
-          )}
-          {railOpen && (
-            <RailSheet onClose={closeRail} scrollTopRef={railScrollTop}>
-              {railTop}
-              {railBody}
-              {railFoot}
-            </RailSheet>
-          )}
+        <MobileHeaderProvider resetKey={`${view}:${project?.id ?? ""}:${task?.id ?? ""}:${agent?.id ?? ""}`}>
+          <AgentsViewportFrame resizing={rail.resizing}>
+            {!rail.collapsed && (
+              <nav className={RAIL} style={{ width: rail.width }} aria-label={t("agents.title")} data-agents-list>
+                {railTop}
+                {railBody}
+                {railFoot}
+                <PaneResizeHandle pane={rail} label={t("agents.sidebar.resize")} data-agents-rail-resize="" />
+              </nav>
+            )}
+            {railOpen && (
+              <RailSheet onClose={closeRail} scrollTopRef={railScrollTop}>
+                {railTop}
+                {railBody}
+                {railFoot}
+              </RailSheet>
+            )}
 
-          <MobileHeaderProvider resetKey={`${view}:${project?.id ?? ""}:${task?.id ?? ""}:${agent?.id ?? ""}`}>
             <AgentsDetailChrome
               railCollapsed={rail.collapsed}
               onToggleRail={rail.toggle}
@@ -727,8 +727,8 @@ export function AgentsPage() {
               )}
               </AgentViewBoundary>
             </AgentsDetailChrome>
-          </MobileHeaderProvider>
-        </div>
+          </AgentsViewportFrame>
+        </MobileHeaderProvider>
         <Suspense fallback={null}>
           {typeof dialog === "object" && dialog && "connect" in dialog && (
             <ConnectAgentsDialog first={dialog.connect} projectId={dialog.to} onClose={closeDialog} />
@@ -1127,6 +1127,27 @@ function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: str
         );
       })}
       <ErrorText error={act.error} />
+    </div>
+  );
+}
+
+/** Outer agents viewport frame: locks to visualViewport on mobile when the soft keyboard opens so iOS Safari never pushes the header off-screen. */
+function AgentsViewportFrame({ resizing, children }: { resizing: boolean; children: ReactNode }) {
+  const { viewport } = useMobileHeader();
+  const locked = viewport.locked;
+  const style = locked
+    ? ({ "--vv-h": `${viewport.height}px`, "--vv-top": `${viewport.top}px` } as CSSProperties)
+    : undefined;
+  return (
+    <div
+      style={style}
+      className={`flex h-full overflow-hidden bg-canvas text-sm text-ink ${resizing ? "cursor-col-resize select-none" : ""} ${
+        locked ? "max-md:fixed max-md:inset-x-0 max-md:top-(--vv-top) max-md:z-30 max-md:h-(--vv-h) max-md:pt-[env(safe-area-inset-top)]" : ""
+      }`}
+      data-agents-page
+      data-mobile-viewport-locked={locked ? "true" : undefined}
+    >
+      {children}
     </div>
   );
 }

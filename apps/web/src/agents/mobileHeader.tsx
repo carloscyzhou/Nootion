@@ -94,8 +94,60 @@ export function nextMobileHeaderState(input: MobileScrollDecisionInput): MobileS
   return { collapsed: input.collapsed, toggled: false, anchorScrollTop, direction };
 }
 
+export interface MobileViewportMetrics {
+  innerWidth: number;
+  innerHeight: number;
+  visualHeight: number;
+  visualOffsetTop: number;
+  scale?: number;
+  baselineHeight: number;
+}
+
+export interface MobileViewportState {
+  /** Locked to visualViewport on mobile when the soft keyboard is open or iOS Safari pans the visual viewport. */
+  locked: boolean;
+  keyboardOpen: boolean;
+  height: number;
+  top: number;
+  baselineHeight: number;
+}
+
+const DEFAULT_VIEWPORT: MobileViewportState = {
+  locked: false,
+  keyboardOpen: false,
+  height: 0,
+  top: 0,
+  baselineHeight: 0,
+};
+
+/**
+ * Pure computation for mobile visualViewport locking and virtual keyboard detection.
+ * Desktop viewports (>= 768px) and pinch-zoomed viewports (scale > 1.01) never lock.
+ */
+export function readMobileViewport(input: MobileViewportMetrics): MobileViewportState {
+  const height = Math.max(0, Math.round(input.visualHeight));
+  if (input.innerWidth >= 768) {
+    return {
+      locked: false,
+      keyboardOpen: false,
+      height,
+      top: 0,
+      baselineHeight: Math.max(input.innerHeight, input.visualHeight),
+    };
+  }
+  const baselineHeight = Math.max(input.baselineHeight, input.innerHeight, input.visualHeight);
+  const shrink = baselineHeight - input.visualHeight;
+  const keyboardOpen = shrink > 120;
+  const zoomed = (input.scale ?? 1) > 1.01;
+  const top = Math.max(0, Math.round(input.visualOffsetTop));
+  const locked = !zoomed && (keyboardOpen || top > 1);
+  return { locked, keyboardOpen, height, top, baselineHeight };
+}
+
 interface MobileHeaderContextValue {
   compact: boolean;
+  keyboardOpen: boolean;
+  viewport: MobileViewportState;
   expand: () => void;
   collapse: () => void;
   reportScroll: (scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number; upThreshold?: number }) => void;
@@ -104,6 +156,8 @@ interface MobileHeaderContextValue {
 
 const NOOP_CTX: MobileHeaderContextValue = {
   compact: false,
+  keyboardOpen: false,
+  viewport: DEFAULT_VIEWPORT,
   expand: () => {},
   collapse: () => {},
   reportScroll: () => {},
@@ -113,11 +167,12 @@ const NOOP_CTX: MobileHeaderContextValue = {
 const MobileHeaderContext = createContext<MobileHeaderContextValue>(NOOP_CTX);
 
 /**
- * Coordinates mobile auto-collapsing header across AgentsPage, ChatView, Board, and TaskView.
- * Active only on narrow/mobile viewports; desktop always remains expanded.
+ * Coordinates mobile auto-collapsing header and visualViewport locking across AgentsPage, ChatView, Board, and TaskView.
+ * Active only on narrow/mobile viewports; desktop always remains expanded and unlocked.
  */
 export function MobileHeaderProvider({ resetKey, children }: { resetKey: string; children: ReactNode }) {
   const [compact, setCompact] = useState(false);
+  const [viewport, setViewport] = useState<MobileViewportState>(DEFAULT_VIEWPORT);
   const compactRef = useRef(false);
   compactRef.current = compact;
   const lastScrollTopRef = useRef(0);
@@ -125,10 +180,11 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
   const directionRef = useRef<"down" | "up" | null>(null);
   const lastToggleMsRef = useRef(0);
   const keyboardOpenRef = useRef(false);
+  const wasCompactBeforeKeyboardRef = useRef(false);
   const lastClientHeightRef = useRef(0);
 
   useEffect(() => {
-    setCompact(false);
+    setCompact(keyboardOpenRef.current);
     lastScrollTopRef.current = 0;
     anchorScrollTopRef.current = 0;
     directionRef.current = null;
@@ -149,28 +205,67 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
     };
   }, [compact]);
 
-  // Auto-compact when mobile virtual keyboard opens (visualViewport shrinks significantly).
+  // Track visualViewport height/offset for iOS Safari keyboard locking and auto-compact header transitions.
   useEffect(() => {
     if (typeof window === "undefined" || !window.visualViewport) return;
     const vv = window.visualViewport;
-    let baseline = window.innerHeight;
-    const onResize = () => {
+    let lastWidth = window.innerWidth;
+    let baselineHeight = Math.max(window.innerHeight, vv.height);
+    const sync = () => {
+      if (window.innerWidth !== lastWidth) {
+        lastWidth = window.innerWidth;
+        baselineHeight = Math.max(window.innerHeight, vv.height);
+      }
+      const next = readMobileViewport({
+        innerWidth: window.innerWidth,
+        innerHeight: window.innerHeight,
+        visualHeight: vv.height,
+        visualOffsetTop: vv.offsetTop,
+        scale: vv.scale,
+        baselineHeight,
+      });
+      baselineHeight = next.baselineHeight;
+      const wasOpen = keyboardOpenRef.current;
+      keyboardOpenRef.current = next.keyboardOpen;
+
+      setViewport((prev) =>
+        prev.locked === next.locked &&
+        prev.keyboardOpen === next.keyboardOpen &&
+        prev.height === next.height &&
+        prev.top === next.top
+          ? prev
+          : next,
+      );
+
       if (window.innerWidth >= 768) {
-        keyboardOpenRef.current = false;
+        wasCompactBeforeKeyboardRef.current = false;
         if (compactRef.current) setCompact(false);
         return;
       }
-      baseline = Math.max(baseline, window.innerHeight);
-      const shrink = baseline - vv.height;
-      const open = shrink > 120;
-      keyboardOpenRef.current = open;
-      if (open && !compactRef.current) {
-        lastToggleMsRef.current = Date.now();
-        setCompact(true);
+      if (next.keyboardOpen && !wasOpen) {
+        wasCompactBeforeKeyboardRef.current = compactRef.current;
+        if (!compactRef.current) {
+          lastToggleMsRef.current = Date.now();
+          setCompact(true);
+        }
+      } else if (!next.keyboardOpen && wasOpen) {
+        const shouldRestore = !wasCompactBeforeKeyboardRef.current || lastScrollTopRef.current <= 16;
+        wasCompactBeforeKeyboardRef.current = false;
+        if (shouldRestore && compactRef.current) {
+          lastToggleMsRef.current = Date.now();
+          setCompact(false);
+        }
       }
     };
-    vv.addEventListener("resize", onResize);
-    return () => vv.removeEventListener("resize", onResize);
+    sync();
+    vv.addEventListener("resize", sync);
+    vv.addEventListener("scroll", sync);
+    window.addEventListener("resize", sync);
+    return () => {
+      vv.removeEventListener("resize", sync);
+      vv.removeEventListener("scroll", sync);
+      window.removeEventListener("resize", sync);
+    };
   }, []);
 
   const expand = useCallback(() => {
@@ -241,8 +336,8 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
   }, []);
 
   const value = useMemo(
-    () => ({ compact, expand, collapse, reportScroll, resetScroll }),
-    [compact, expand, collapse, reportScroll, resetScroll],
+    () => ({ compact, keyboardOpen: viewport.keyboardOpen, viewport, expand, collapse, reportScroll, resetScroll }),
+    [compact, viewport, expand, collapse, reportScroll, resetScroll],
   );
 
   return <MobileHeaderContext.Provider value={value}>{children}</MobileHeaderContext.Provider>;
