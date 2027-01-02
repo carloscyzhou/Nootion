@@ -7,6 +7,7 @@ import {
   ArrowRightLeft,
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   CircleAlert,
@@ -54,6 +55,7 @@ import {
   unanswered,
   chatTurnOf,
   type AgentChatActivity,
+  type AgentChatBranchInfo,
   type AgentChatInfo,
   type AgentChatTalkInfo,
   type AgentFile,
@@ -448,6 +450,9 @@ export interface OptimisticMessage {
   status: "sending" | "failed";
   error?: string;
   realId?: string;
+  /** When resending after rewinding a human message, replaces that message and everything after it. */
+  replaceId?: string;
+  replaceFromSeq?: number;
 }
 
 function matchesServerOptimistic(opt: OptimisticMessage, recentHuman: AgentMessageInfo[]): boolean {
@@ -467,8 +472,15 @@ export function mergeOptimisticMessages(
   if (!optimistic.length) return { messages: serverMessages, optimisticById };
   const serverIds = new Set(serverMessages.map((m) => m.id));
   const recentHuman = serverMessages.filter((m) => m.fromType === "human");
-  const maxSeq = serverMessages.reduce((n, m) => Math.max(n, m.seq), 0);
-  const merged = [...serverMessages];
+  const pendingReplaceSeq = optimistic.reduce<number | null>((min, opt) => {
+    if (opt.replaceFromSeq == null) return min;
+    if (opt.realId && serverIds.has(opt.realId)) return min;
+    if (!opt.realId && matchesServerOptimistic(opt, recentHuman)) return min;
+    return min == null ? opt.replaceFromSeq : Math.min(min, opt.replaceFromSeq);
+  }, null);
+  const baseMessages = pendingReplaceSeq == null ? serverMessages : serverMessages.filter((m) => m.seq < pendingReplaceSeq);
+  const maxSeq = baseMessages.reduce((n, m) => Math.max(n, m.seq), 0);
+  const merged = [...baseMessages];
   let offset = 1;
   for (const opt of optimistic) {
     if (opt.realId && serverIds.has(opt.realId)) continue;
@@ -920,6 +932,7 @@ type Read = {
   latestSeq?: number | null;
   nextBeforeSeq?: number | null;
   nextAfterSeq?: number | null;
+  branches?: Record<string, AgentChatBranchInfo>;
 };
 
 /** Merges chat message pages deduplicated by id and ordered by ascending seq. */
@@ -1372,9 +1385,29 @@ function Conversation({
     setFilesOpen(true);
   }, []);
   /** The message said over again, with its words while they are changed. */
-  const [editing, setEditing] = useState<string | null>(null);
+  const [rewindTarget, setRewindTarget] = useState<AgentMessageInfo | null>(null);
+  useEffect(() => {
+    setRewindTarget(null);
+  }, [chat?.id]);
   const act = useAgentAction<{ chat: AgentChatInfo }>(spaceId);
   const say = useAgentAction<{ message: AgentMessageInfo }>(spaceId);
+  const branchAct = useMutation({
+    mutationFn: async ({ chatId, branchId }: { chatId: string; branchId: string }) => {
+      await api<{ ok: true; chat: AgentChatInfo }>(spacePath(spaceId, `/chats/${chatId}/branches/switch`), {
+        method: "POST",
+        body: { branchId },
+      });
+      return api<Read>(spacePath(spaceId, `/chats/${chatId}?limit=30`), { timeoutMs: LIVE_TIMEOUT_MS });
+    },
+    onSuccess: (fresh, { chatId }) => {
+      const key = ["agents", spaceId, "chat", chatId] as const;
+      setOlderPages(null);
+      setRewindTarget(null);
+      void qc.cancelQueries({ queryKey: key, exact: true });
+      qc.setQueryData<Read>(key, fresh);
+      void qc.invalidateQueries({ queryKey: ["agents", spaceId, "chats"], exact: true });
+    },
+  });
   const read = useQuery({
     queryKey: ["agents", spaceId, "chat", chat?.id],
     queryFn: async () => {
@@ -1577,8 +1610,16 @@ function Conversation({
     return map;
   }, [mergedTasks, liveTaskById]);
   const serverMessages = useMemo(
-    () => inTurn(rawServerMessages.filter((m) => (m.kind !== "status_update" || isSwitchNotice(m)) && !recallingIds.current.has(m.id))),
-    [rawServerMessages],
+    () =>
+      inTurn(
+        rawServerMessages.filter(
+          (m) =>
+            (m.kind !== "status_update" || isSwitchNotice(m)) &&
+            !recallingIds.current.has(m.id) &&
+            (!rewindTarget || m.seq < rewindTarget.seq),
+        ),
+      ),
+    [rawServerMessages, rewindTarget],
   );
   const { messages, optimisticById } = useMemo(
     () => mergeOptimisticMessages(serverMessages, optimistic, spaceId, `chat:${chat?.id ?? NEW}`),
@@ -1888,6 +1929,7 @@ function Conversation({
             body: opt.body,
             fileIds: opt.files.map((f) => f.id),
             idempotencyKey: opt.tempId,
+            ...(opt.replaceId ? { replaceId: opt.replaceId } : {}),
             ...(sendInterrupt ? { mode: "interrupt" } : { mode: "queue" }),
           },
           // Sent again under the same key, it is the same message.
@@ -1898,9 +1940,10 @@ function Conversation({
         await qc.cancelQueries({ queryKey: key, exact: true });
         qc.setQueryData<Read>(key, (now) => {
           if (!now) return now;
-          const exists = now.messages.some((m) => m.id === res.message.id);
-          const nextMessages = exists ? now.messages.map((m) => (m.id === res.message.id ? res.message : m)) : [...now.messages, res.message];
-          return { ...now, messages: nextMessages, liveActivity: sendInterrupt ? null : now.liveActivity, chat: { ...now.chat, waiting: true, updatedAt: res.message.createdAt } };
+          const base = opt.replaceFromSeq != null ? now.messages.filter((m) => m.seq < opt.replaceFromSeq!) : now.messages;
+          const exists = base.some((m) => m.id === res.message.id);
+          const nextMessages = exists ? base.map((m) => (m.id === res.message.id ? res.message : m)) : [...base, res.message];
+          return { ...now, messages: nextMessages, liveActivity: sendInterrupt || opt.replaceId ? null : now.liveActivity, chat: { ...now.chat, waiting: true, updatedAt: res.message.createdAt } };
         });
         // Left on screen as it was sent until the conversation has it, also where that isn't loaded yet.
         settle({ realId: res.message.id });
@@ -1932,6 +1975,7 @@ function Conversation({
     const text = composeMessageBody(quotes, body);
     const sentFiles = files.items.flatMap((x) => (x.file ? [x.file] : []));
     const sendMode = hasActiveTurn ? mode : "queue";
+    const rewinding = rewindTarget;
     const opt: OptimisticMessage = {
       tempId: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
       body: text,
@@ -1939,7 +1983,9 @@ function Conversation({
       mode: sendMode,
       createdAt: new Date().toISOString(),
       status: "sending",
+      ...(rewinding ? { replaceId: rewinding.id, replaceFromSeq: rewinding.seq } : {}),
     };
+    setRewindTarget(null);
     setBody(() => "");
     setQuotes(() => NO_QUOTES);
     files.clear();
@@ -2003,13 +2049,24 @@ function Conversation({
       recallingIds.current.delete(m.id);
     }
   };
-  const again = async (m: AgentMessageInfo, text: string) => {
-    // Its own answer goes without a word; more than that is asked about.
-    if (messages.length - messages.indexOf(m) > 2 && !(await ask(t("agents.chat.confirmReplace")))) return;
-    say.mutate(
-      { path: `/chats/${chat!.id}/messages`, body: { body: text, fileIds: m.files.map((f) => f.id), replaceId: m.id } },
-      { onSuccess: () => setEditing(null) },
-    );
+  const rewindMessage = (m: AgentMessageInfo) => {
+    if (!chat || m.id.startsWith("opt-")) return;
+    setRewindTarget(m);
+    const restored = parseComposedQuotes(m.body);
+    setQuotes(() => restored.quotes);
+    files.clear();
+    updateDraftText(draftName, () => "");
+    refillDraft(draftName, restored.body, m.files);
+    requestAnimationFrame(() => {
+      const el = box.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    });
+  };
+  const switchBranch = (branchId: string) => {
+    if (!chat || branchAct.isPending) return;
+    branchAct.mutate({ chatId: chat.id, branchId });
   };
 
   const shown = !!read.data;
@@ -2197,10 +2254,11 @@ function Conversation({
     onOpen(openChatId, { spaceId, projectId });
   };
 
-  const handlersRef = useRef({ again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
-  handlersRef.current = { again, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat };
+  const handlersRef = useRef({ rewindMessage, switchBranch, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat });
+  handlersRef.current = { rewindMessage, switchBranch, quoteMessage, recall, retryOptimistic, refillOptimistic, referenceMessageToChat };
   const handleQuoteStable = useCallback((sender: string, text: string) => handlersRef.current.quoteMessage(sender, text), []);
-  const handleAgainStable = useCallback((m: AgentMessageInfo, text: string) => void handlersRef.current.again(m, text), []);
+  const handleRewindStable = useCallback((m: AgentMessageInfo) => handlersRef.current.rewindMessage(m), []);
+  const handleSwitchBranchStable = useCallback((branchId: string) => handlersRef.current.switchBranch(branchId), []);
   const handleRecallStable = useCallback((m: AgentMessageInfo) => void handlersRef.current.recall(m, true), []);
   const handleRetryOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.retryOptimistic(opt), []);
   const handleRefillOptStable = useCallback((opt: OptimisticMessage) => handlersRef.current.refillOptimistic(opt), []);
@@ -2474,14 +2532,14 @@ function Conversation({
                         // Made for what was asked: shown under the answer, once there is one.
                         tasks={resolvedTasksByMsgId.get(forMessageId ?? "") ?? NO_TASKS}
                         talks={mergedTalks[m.id] ?? NO_TALKS}
-                        editing={editing === m.id}
-                        onEdit={(on) => setEditing(on ? m.id : null)}
-                        onAgain={canEdit && !opt ? (text) => handleAgainStable(m, text) : undefined}
+                        onRewind={canEdit && !opt && chat ? () => handleRewindStable(m) : undefined}
+                        branch={read.data?.branches?.[m.id]}
+                        onSwitchBranch={canEdit && !opt && chat ? handleSwitchBranchStable : undefined}
                         onQuote={canEdit ? handleQuoteStable : undefined}
                         onReferenceToChat={chat && mayEdit && !opt ? handleReferenceStable : undefined}
                         referenceTargets={referenceTargetChats}
                         onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" && !recallLocked.has(m.id) ? () => handleRecallStable(m) : undefined}
-                        busy={say.isPending || queueAct.isPending}
+                        busy={say.isPending || queueAct.isPending || branchAct.isPending}
                         humanState={chat?.readOnly ? undefined : humanState}
                         quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
                         optimistic={opt}
@@ -2615,7 +2673,7 @@ function Conversation({
                   </div>
                 )}
                 <ComposerErrorBar
-                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error}
+                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error ?? branchAct.error}
                   className={compactWarn ? "mb-12" : ""}
                   onDismiss={() => {
                     approval.reset();
@@ -2623,6 +2681,7 @@ function Conversation({
                     act.reset();
                     tuneAct.reset();
                     queueAct.reset();
+                    branchAct.reset();
                     setQueueNotice(null);
                   }}
                 />
@@ -2645,54 +2704,77 @@ function Conversation({
                   maxLength={20_000}
                   onSend={send}
                   head={
-                    quotes.length > 0 ? (
-                      <div className="max-h-40 space-y-1.5 overflow-y-auto px-3 pt-2.5" data-chat-quotes="">
-                        {quotes.map((q) => (
+                    rewindTarget || quotes.length > 0 ? (
+                      <div className="space-y-1.5 px-3 pt-2.5">
+                        {rewindTarget && (
                           <div
-                            key={q.id}
-                            className="rounded-lg border border-line bg-fill px-2.5 py-1.5 text-xs"
-                            data-chat-quote-item={q.id}
+                            className="flex h-7 items-center gap-2 rounded-lg border border-line bg-fill px-2.5 text-xs text-dim"
+                            data-chat-rewinding={rewindTarget.id}
                           >
-                            <div className="flex h-6 items-center gap-1.5">
-                              <span className="shrink-0 font-serif text-base leading-none font-semibold text-accent select-none" aria-hidden>
-                                “
-                              </span>
-                              {q.sender && (
-                                <span className="max-w-28 shrink-0 truncate font-medium text-accent" title={q.sender}>
-                                  {q.sender}:
-                                </span>
-                              )}
-                              <span className="min-w-0 flex-1 truncate text-dim" title={q.text}>
-                                {briefText(q.text, 120)}
-                              </span>
-                              <button
-                                type="button"
-                                aria-label={t("agents.chat.quoteRemove")}
-                                title={t("agents.chat.quoteRemove")}
-                                onClick={() => removeQuote(q.id)}
-                                className="flex size-5 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-                                data-chat-quote-remove={q.id}
-                              >
-                                <X size={12} aria-hidden />
-                              </button>
-                            </div>
-                            <input
-                              type="text"
-                              value={q.note ?? ""}
-                              onChange={(e) => updateQuoteNote(q.id, e.target.value)}
-                              onKeyDown={(e) => {
-                                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                                  e.preventDefault();
-                                  box.current?.focus();
-                                }
-                              }}
-                              placeholder={t("agents.chat.annotatePlaceholder")}
-                              aria-label={t("agents.chat.annotate")}
-                              data-chat-quote-note={q.id}
-                              className="mt-1 h-7 w-full rounded-md bg-card px-2 text-xs text-ink outline-none placeholder:text-dim focus-visible:ring-2 focus-visible:ring-accent"
-                            />
+                            <Undo2 size={13} className="shrink-0 text-accent" aria-hidden />
+                            <span className="min-w-0 flex-1 truncate font-medium text-ink" title={t("agents.chat.rewinding")}>
+                              {t("agents.chat.rewinding")}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setRewindTarget(null)}
+                              className="inline-flex h-5 shrink-0 items-center rounded-md px-1.5 text-xs text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                              data-chat-rewind-cancel=""
+                            >
+                              {t("common.cancel")}
+                            </button>
                           </div>
-                        ))}
+                        )}
+                        {quotes.length > 0 && (
+                          <div className="max-h-40 space-y-1.5 overflow-y-auto" data-chat-quotes="">
+                            {quotes.map((q) => (
+                              <div
+                                key={q.id}
+                                className="rounded-lg border border-line bg-fill px-2.5 py-1.5 text-xs"
+                                data-chat-quote-item={q.id}
+                              >
+                                <div className="flex h-6 items-center gap-1.5">
+                                  <span className="shrink-0 font-serif text-base leading-none font-semibold text-accent select-none" aria-hidden>
+                                    “
+                                  </span>
+                                  {q.sender && (
+                                    <span className="max-w-28 shrink-0 truncate font-medium text-accent" title={q.sender}>
+                                      {q.sender}:
+                                    </span>
+                                  )}
+                                  <span className="min-w-0 flex-1 truncate text-dim" title={q.text}>
+                                    {briefText(q.text, 120)}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    aria-label={t("agents.chat.quoteRemove")}
+                                    title={t("agents.chat.quoteRemove")}
+                                    onClick={() => removeQuote(q.id)}
+                                    className="flex size-5 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                                    data-chat-quote-remove={q.id}
+                                  >
+                                    <X size={12} aria-hidden />
+                                  </button>
+                                </div>
+                                <input
+                                  type="text"
+                                  value={q.note ?? ""}
+                                  onChange={(e) => updateQuoteNote(q.id, e.target.value)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                                      e.preventDefault();
+                                      box.current?.focus();
+                                    }
+                                  }}
+                                  placeholder={t("agents.chat.annotatePlaceholder")}
+                                  aria-label={t("agents.chat.annotate")}
+                                  data-chat-quote-note={q.id}
+                                  className="mt-1 h-7 w-full rounded-md bg-card px-2 text-xs text-ink outline-none placeholder:text-dim focus-visible:ring-2 focus-visible:ring-accent"
+                                />
+                              </div>
+                            ))}
+                          </div>
+                        )}
                       </div>
                     ) : null
                   }
@@ -3500,9 +3582,9 @@ export const Said = memo(function Said({
   message: m,
   tasks,
   talks,
-  editing,
-  onEdit,
-  onAgain,
+  onRewind,
+  branch,
+  onSwitchBranch,
   onQuote,
   onReferenceToChat,
   referenceTargets,
@@ -3518,10 +3600,12 @@ export const Said = memo(function Said({
   message: AgentMessageInfo;
   tasks: AgentTaskInfo[];
   talks: AgentChatTalkInfo[];
-  editing: boolean;
-  onEdit: (on: boolean) => void;
-  /** Says it over again, in these words. */
-  onAgain?: (text: string) => void;
+  /** Rewinds to this message: refills composer and hides this message and subsequent ones until resent. */
+  onRewind?: () => void;
+  /** Sibling branch switcher metadata when this message is a fork point with >= 2 branches. */
+  branch?: AgentChatBranchInfo;
+  /** Switches to another sibling branch by its head message ID. */
+  onSwitchBranch?: (branchId: string) => void;
   /** Quotes the selected text in this message, or the whole message, into the composer. */
   onQuote?: (sender: string, text: string) => void;
   /** Inserts a quote-from-here reference into another conversation draft. */
@@ -3542,9 +3626,7 @@ export const Said = memo(function Said({
   replyInfo?: ReplyAttribution;
 }) {
   const { allAgents } = useAgentSpace();
-  const [text, setText] = useState(m.body);
   const bodyRef = useRef<HTMLDivElement>(null);
-  useEffect(() => setText(m.body), [m.body, editing]);
   const agent = allAgents.find((a) => a.id === m.fromAgentId);
   const quoteSelf = () => {
     if (!onQuote || !m.body.trim()) return;
@@ -3633,39 +3715,17 @@ export const Said = memo(function Said({
     );
   }
   return (
-    <li className={`${editing ? "" : "ag-chat-item "}group flex flex-col items-end gap-1.5`} data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
+    <li className="ag-chat-item group flex flex-col items-end gap-1.5" data-chat-message="human" data-optimistic={optimistic?.status ?? undefined}>
       <FileList files={m.files} align="end" className="max-w-full sm:max-w-xl" />
-      {editing ? (
-        <div className="w-full max-w-xl space-y-2">
-          <textarea
-            autoFocus
-            value={text}
-            maxLength={20_000}
-            onChange={(e) => setText(e.target.value)}
-            aria-label={t("agents.chat.edit")}
-            className="block h-32 w-full resize-none overflow-y-auto overscroll-contain rounded-2xl bg-fill px-4 py-3 text-sm outline-none focus:ring-2 focus:ring-accent"
-            data-chat-edit
-          />
-          <div className="flex justify-end gap-2">
-            <Button small variant="ghost" onClick={() => onEdit(false)}>
-              {t("common.cancel")}
-            </Button>
-            <Button small disabled={busy || (!text.trim() && !m.files.length)} onClick={() => onAgain?.(text.trim())} data-chat-resend>
-              {t("agents.chat.send")}
-            </Button>
-          </div>
+      {m.body && (
+        <div
+          ref={bodyRef}
+          data-chat-message-body=""
+          data-sender={m.senderName}
+          className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"} ${optimistic?.status === "sending" ? "nt-send" : ""}`}
+        >
+          <RichText text={m.body} className="text-sm" />
         </div>
-      ) : (
-        m.body && (
-          <div
-            ref={bodyRef}
-            data-chat-message-body=""
-            data-sender={m.senderName}
-            className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"} ${optimistic?.status === "sending" ? "nt-send" : ""}`}
-          >
-            <RichText text={m.body} className="text-sm" />
-          </div>
-        )
       )}
       {optimistic ? (
         <div className="flex h-6 flex-wrap items-center justify-end gap-2 text-xs" data-chat-status={optimistic.status}>
@@ -3770,31 +3830,71 @@ export const Said = memo(function Said({
           <ChatProcessLog tools={m.activity} active={false} />
         </div>
       )}
-      {(onAgain || (onReferenceToChat && m.body.trim())) && !editing && (
-        <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">
-          {onQuote && m.body.trim() && (
-            <IconButton
-              label={t("agents.chat.quote")}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={quoteSelf}
-              className="size-8 rounded-lg"
-              data-chat-quote=""
-            >
-              <TextQuote size={16} />
-            </IconButton>
+      {(onRewind || (onReferenceToChat && m.body.trim()) || (branch && branch.total > 1)) && (
+        <div className="flex h-8 items-center justify-end gap-1">
+          {(onRewind || (onReferenceToChat && m.body.trim())) && (
+            <div className="flex h-8 items-center opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100">
+              {onQuote && m.body.trim() && (
+                <IconButton
+                  label={t("agents.chat.quote")}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={quoteSelf}
+                  className="size-8 rounded-lg"
+                  data-chat-quote=""
+                >
+                  <TextQuote size={16} />
+                </IconButton>
+              )}
+              {onReferenceToChat && m.body.trim() && (
+                <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
+              )}
+              {onRewind && (
+                <IconButton
+                  label={t("agents.chat.rewind")}
+                  disabled={busy}
+                  onClick={onRewind}
+                  className="size-8 rounded-lg"
+                  data-chat-rewind=""
+                >
+                  <Undo2 size={15} />
+                </IconButton>
+              )}
+            </div>
           )}
-          {onReferenceToChat && m.body.trim() && (
-            <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
-          )}
-          {onAgain && (
-            <>
-              <IconButton label={t("agents.chat.edit")} disabled={busy} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit="">
-                <Pencil size={15} />
-              </IconButton>
-              <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
-                <RotateCcw size={16} />
-              </IconButton>
-            </>
+          {branch && branch.total > 1 && (
+            <div className="inline-flex h-7 items-center gap-0.5 text-xs text-dim" data-chat-branch="">
+              <button
+                type="button"
+                disabled={busy || !onSwitchBranch || branch.index <= 1}
+                aria-label={t("agents.chat.branchPrev")}
+                title={t("agents.chat.branchPrev")}
+                onClick={() => {
+                  const prevId = branch.branchIds[branch.index - 2];
+                  if (prevId) onSwitchBranch?.(prevId);
+                }}
+                className="inline-flex size-6 items-center justify-center rounded-md transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-35"
+                data-chat-branch-prev=""
+              >
+                <ChevronLeft size={14} aria-hidden />
+              </button>
+              <span className="min-w-8 text-center whitespace-nowrap tabular-nums select-none" data-chat-branch-indicator="">
+                {branch.index} / {branch.total}
+              </span>
+              <button
+                type="button"
+                disabled={busy || !onSwitchBranch || branch.index >= branch.total}
+                aria-label={t("agents.chat.branchNext")}
+                title={t("agents.chat.branchNext")}
+                onClick={() => {
+                  const nextId = branch.branchIds[branch.index];
+                  if (nextId) onSwitchBranch?.(nextId);
+                }}
+                className="inline-flex size-6 items-center justify-center rounded-md transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent disabled:pointer-events-none disabled:opacity-35"
+                data-chat-branch-next=""
+              >
+                <ChevronRight size={14} aria-hidden />
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -3805,17 +3905,20 @@ export const Said = memo(function Said({
   a.message === b.message &&
   a.tasks === b.tasks &&
   a.talks === b.talks &&
-  a.editing === b.editing &&
   a.busy === b.busy &&
   a.quotaBlocked === b.quotaBlocked &&
   a.optimistic === b.optimistic &&
+  a.branch?.index === b.branch?.index &&
+  a.branch?.total === b.branch?.total &&
+  a.branch?.branchIds.join(",") === b.branch?.branchIds.join(",") &&
   a.humanState?.status === b.humanState?.status &&
   a.humanState?.queuePosition === b.humanState?.queuePosition &&
   a.humanState?.direct === b.humanState?.direct &&
   a.humanState?.mergedCount === b.humanState?.mergedCount &&
   a.replyInfo?.settledCount === b.replyInfo?.settledCount &&
   a.replyInfo?.target === b.replyInfo?.target &&
-  Boolean(a.onAgain) === Boolean(b.onAgain) &&
+  Boolean(a.onRewind) === Boolean(b.onRewind) &&
+  Boolean(a.onSwitchBranch) === Boolean(b.onSwitchBranch) &&
   Boolean(a.onQuote) === Boolean(b.onQuote) &&
   Boolean(a.onReferenceToChat) === Boolean(b.onReferenceToChat) &&
   a.referenceTargets === b.referenceTargets &&

@@ -1284,3 +1284,63 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
     shouldCompact: false,
   });
 });
+
+it("preserves rewound branches and switches between historical branches", async () => {
+  const { token, agent, chat, say } = await begin(null);
+  const reply = async (replyToId: string, body: string) => {
+    const res = await app.inject({
+      method: "POST",
+      url: url("/messages"),
+      headers: { authorization: `Bearer ${token}` },
+      payload: { threadId: `chat:${chat.id}`, replyToId, body },
+    });
+    expect(res.statusCode).toBe(200);
+    return res.json().message as AgentMessageInfo;
+  };
+  const read = async () =>
+    (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      chat: AgentChatInfo;
+      messages: AgentMessageInfo[];
+      branches?: Record<string, { index: number; total: number; branchIds: string[] }>;
+    };
+
+  const m1 = await say("first question");
+  const a1 = await reply(m1.id, "first answer");
+  const m2a = await say("branch A question");
+  await reply(m2a.id, "branch A answer");
+
+  // Rewind m2a -> branch B, keeping current chat agent intact.
+  const m2b = await say("branch B question", { replaceId: m2a.id });
+  expect(m2b.toAgentId).toBe(agent.id);
+  await reply(m2b.id, "branch B answer");
+
+  let view = await read();
+  expect(view.messages.map((m) => m.body)).toEqual(["first question", "first answer", "branch B question", "branch B answer"]);
+  expect(view.branches?.[m2b.id]).toEqual({ index: 2, total: 2, branchIds: [m2a.id, m2b.id] });
+
+  // Switch back to branch A (1 / 2)
+  const sw1 = await admin.post(url(`/chats/${chat.id}/branches/switch`), { branchId: m2a.id });
+  expect(sw1.statusCode).toBe(200);
+  view = await read();
+  expect(view.messages.map((m) => m.body)).toEqual(["first question", "first answer", "branch A question", "branch A answer"]);
+  expect(view.branches?.[m2a.id]).toEqual({ index: 1, total: 2, branchIds: [m2a.id, m2b.id] });
+
+  // Create a 3rd branch (branch C) from branch A -> 3 / 3
+  const m2c = await say("branch C question", { replaceId: m2a.id });
+  await reply(m2c.id, "branch C answer");
+  view = await read();
+  expect(view.messages.map((m) => m.body)).toEqual(["first question", "first answer", "branch C question", "branch C answer"]);
+  expect(view.branches?.[m2c.id]).toEqual({ index: 3, total: 3, branchIds: [m2a.id, m2b.id, m2c.id] });
+
+  // Switch to branch B (2 / 3)
+  const sw2 = await admin.post(url(`/chats/${chat.id}/branches/switch`), { branchId: m2b.id });
+  expect(sw2.statusCode).toBe(200);
+  view = await read();
+  expect(view.messages.map((m) => m.body)).toEqual(["first question", "first answer", "branch B question", "branch B answer"]);
+  expect(view.branches?.[m2b.id]).toEqual({ index: 2, total: 3, branchIds: [m2a.id, m2b.id, m2c.id] });
+  expect(a1.id).toBeTruthy();
+
+  // Unknown branch returns 404
+  const bad = await admin.post(url(`/chats/${chat.id}/branches/switch`), { branchId: "non-existent" });
+  expect(bad.statusCode).toBe(404);
+});
