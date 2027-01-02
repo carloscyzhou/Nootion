@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, RefreshCw, UserMinus, UserPlus } from "lucide-react";
+import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, RefreshCw } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, projectRepositories, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
@@ -10,7 +10,7 @@ import { useShown } from "../lib/shown";
 import { AgentSpaceProvider, useAgentAction, useAgentBoard, useAgentSpace } from "./data";
 import { projectColor } from "./Board";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, areaClass, Button, IconButton, Picker, PickerList, Switch } from "./parts";
+import { areaClass, Button, Picker, PickerList } from "./parts";
 import { RulesHistoryView } from "./RulesDialog";
 import { Pane, PaneFoot, Section } from "./Split";
 
@@ -83,7 +83,7 @@ function ProjectForm({
   onDeleted: () => void;
   children: React.ReactNode;
 }) {
-  const { spaceId, canEdit: canManage, projects, agents, allAgents, openAgent } = useAgentSpace();
+  const { spaceId, canEdit: canManage, projects } = useAgentSpace();
   const canEdit = canManage || !!project;
   const qc = useQueryClient();
   const githubRepos = useQuery({
@@ -141,22 +141,13 @@ function ProjectForm({
   const liveProject = project ? (projects.find((p) => p.id === project.id) ?? project) : undefined;
   const save = useAgentAction<{ project: AgentProject }>(spaceId);
   const remove = useAgentAction(spaceId);
-  const memberAct = useAgentAction<{ project: AgentProject }>(spaceId);
   const [draft, setDraft] = useState({
     color: project?.color ?? null,
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
-    skipReview: project?.skipReview ?? true,
     repository: projectRepositories(project)[0] ?? "",
     otherRepositories: projectRepositories(project).slice(1).join("\n"),
   });
-  const activeMembers = liveProject
-    ? allAgents.filter((a) => !a.revokedAt && liveProject.memberAgentIds?.includes(a.id) && !liveProject.removedAgentIds?.includes(a.id))
-    : [];
-  const removedMembers = liveProject ? allAgents.filter((a) => !a.revokedAt && liveProject.removedAgentIds?.includes(a.id)) : [];
-  const addable = liveProject
-    ? agents.filter((a) => !a.parentAgentId && !liveProject.memberAgentIds?.includes(a.id))
-    : [];
   const [badRepository, setBadRepository] = useState(false);
   const [rulesFullscreen, setRulesFullscreen] = useState(false);
   const [rulesHistoryOpen, setRulesHistoryOpen] = useState(false);
@@ -420,108 +411,6 @@ function ProjectForm({
                   data-project-rules
                 />
               </div>
-              <div className="flex h-11 items-center" title={t("agents.task.noReviewOn")} data-project-skip-review>
-                <Switch checked={draft.skipReview} onChange={(skipReview) => set({ skipReview })} label={t("agents.task.noReview")} disabled={!canEdit} />
-              </div>
-              {liveProject && (
-                <Section
-                  title={t("agents.project.members")}
-                  aside={
-                    canEdit ? (
-                      <Picker
-                        pill
-                        disabled={!addable.length || memberAct.isPending}
-                        label={t("agents.project.addMember")}
-                        placeholder={t("agents.project.addMember")}
-                        options={addable.map((a) => ({
-                          value: a.id,
-                          label: a.name,
-                          icon: <AgentMark kind={a.kind} size={16} agent={a} />,
-                          hint: agentState(a),
-                        }))}
-                        value=""
-                        onChange={([id]) => id && memberAct.mutate({ path: `/projects/${liveProject.id}/members/${id}`, method: "PUT" })}
-                      />
-                    ) : undefined
-                  }
-                >
-                  <div className="space-y-2" data-project-members>
-                    {activeMembers.length > 0 && (
-                      <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
-                        {activeMembers.map((a) => (
-                          <li key={a.id} className="flex h-14 items-center gap-3 px-3 text-sm">
-                            <AgentMark kind={a.kind} size={18} agent={a} />
-                            <button
-                              type="button"
-                              onClick={() => {
-                                onClose();
-                                openAgent(a.identityId, liveProject.id);
-                              }}
-                              className="min-w-0 flex-1 rounded-lg text-left outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
-                              title={a.name}
-                            >
-                              <span className="block truncate font-medium">{a.name}</span>
-                              <span className="block truncate text-xs text-dim" title={agentState(a)}>
-                                {agentState(a)}
-                              </span>
-                            </button>
-                            {canEdit && (
-                              <IconButton
-                                label={t("agents.project.removeMember")}
-                                className="size-8 shrink-0 rounded-lg"
-                                disabled={memberAct.isPending}
-                                onClick={async () => {
-                                  if (!(await ask(t("agents.project.confirmRemoveMember", { name: a.name, project: liveProject.name })))) return;
-                                  memberAct.mutate({ path: `/projects/${liveProject.id}/members/${a.id}`, method: "DELETE" });
-                                }}
-                                data-remove-member={a.name}
-                              >
-                                <UserMinus size={16} />
-                              </IconButton>
-                            )}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                    {removedMembers.length > 0 && (
-                      <div className="space-y-1">
-                        <p className="text-xs text-dim">{t("agents.project.removedMembers")}</p>
-                        <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-canvas">
-                          {removedMembers.map((a) => (
-                            <li key={a.id} className="flex h-11 items-center gap-2.5 px-3 text-sm">
-                              <AgentMark kind={a.kind} size={18} agent={a} />
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  onClose();
-                                  openAgent(a.identityId, liveProject.id);
-                                }}
-                                className="min-w-0 flex-1 truncate text-left text-dim hover:text-link"
-                                title={a.name}
-                              >
-                                {a.name}
-                              </button>
-                              {canEdit && (
-                                <Button
-                                  type="button"
-                                  small
-                                  variant="plain"
-                                  disabled={memberAct.isPending}
-                                  onClick={() => memberAct.mutate({ path: `/projects/${liveProject.id}/members/${a.id}`, method: "PUT" })}
-                                  data-readd-member={a.name}
-                                >
-                                  <UserPlus size={14} />
-                                  {t("agents.project.readdMember")}
-                                </Button>
-                              )}
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    )}
-                  </div>
-                </Section>
-              )}
             </div>
           </fieldset>
           {project && canManage && (
@@ -553,7 +442,7 @@ function ProjectForm({
               </Button>
             </div>
           )}
-          <ErrorText error={save.error ?? remove.error ?? memberAct.error} />
+          <ErrorText error={save.error ?? remove.error} />
         </div>
 
         <PaneFoot>
