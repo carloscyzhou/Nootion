@@ -10,7 +10,7 @@ import { fmtTokens } from "./Usage";
 const RANGES: AgentInsightRange[] = ["24h", "7d", "30d"];
 const HEAT = ["bg-fill", "bg-accent/20", "bg-accent/40", "bg-accent/70", "bg-accent"] as const;
 const CURVE_H = "h-48";
-const HEAT_H = "h-36";
+const HEAT_H = "h-32";
 
 /**
  * Intensity 0–4 of a heatmap cell from token use against the busiest day.
@@ -43,6 +43,29 @@ export function curvePoints(values: number[], max: number): string {
     .join(" ");
 }
 
+function formatWindowMinutes(minutes: number | null): string {
+  if (!minutes || minutes <= 0) return "";
+  if (minutes % 1440 === 0) return `${minutes / 1440}d`;
+  if (minutes % 60 === 0) return `${minutes / 60}h`;
+  return `${minutes}m`;
+}
+
+function formatWindowLabel(w: { name: string; minutes: number | null }): string {
+  const dur = formatWindowMinutes(w.minutes);
+  if (w.name && dur) return `${w.name} · ${dur}`;
+  if (w.name) return w.name;
+  if (dur) return dur;
+  return t("agents.quota.allModels");
+}
+
+function shortAxisTime(iso: string, range: AgentInsightRange): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  if (range === "24h") return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
 /** Token and quota curves, then the activity heatmap, of one CLI. */
 export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agentId: string }) {
   const [metric, setMetric] = useState<"tokens" | "quota">("tokens");
@@ -61,6 +84,7 @@ export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agent
     if (!data || !activeWindow) return [];
     return data.quota.filter((p) => p.window === activeWindow.name && p.minutes === activeWindow.minutes);
   }, [data, activeWindow]);
+  const tokenTotal = useMemo(() => (data?.tokens ?? []).reduce((sum, p) => sum + p.tokensUsed, 0), [data?.tokens]);
   const tokenMax = Math.max(1, ...(data?.tokens.map((p) => p.tokensUsed) ?? [0]));
   const heatMax = Math.max(0, ...(data?.activity.map((d) => d.tokens) ?? [0]));
   const heatDay = data?.activity.find((d) => d.date === heatHover);
@@ -68,11 +92,26 @@ export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agent
   const curveEmpty = metric === "tokens" ? !!data && data.tokens.every((p) => p.tokensUsed === 0) : !!data && quotaSeries.length === 0;
   const heatEmpty = !!data && data.activity.every((d) => d.tokens === 0 && d.calls === 0);
 
+  const seriesValues = metric === "tokens" ? (data?.tokens.map((p) => p.tokensUsed) ?? []) : quotaSeries.map((p) => p.leftPercent);
+  const seriesTimes = metric === "tokens" ? (data?.tokens.map((p) => p.at) ?? []) : quotaSeries.map((p) => p.at);
+  const seriesMax = metric === "tokens" ? tokenMax : 100;
+  const headline =
+    metric === "tokens"
+      ? fmtTokens(tokenTotal)
+      : quotaSeries.length
+        ? `${quotaSeries.at(-1)!.leftPercent}%`
+        : "—";
+
   return (
     <div className="space-y-5" data-agent-insights>
       <section className={`${cardClass} flex min-h-80 flex-col p-4 @3xl:p-5`} data-insights-curve>
         <div className="flex min-h-9 flex-wrap items-center justify-between gap-2">
-          <h2 className="truncate text-sm font-semibold tracking-tight">{t("agents.insights.curve")}</h2>
+          <div className="flex min-w-0 items-baseline gap-2.5">
+            <h2 className="truncate text-sm font-semibold tracking-tight">{t("agents.insights.curve")}</h2>
+            {!loading && !query.isError && !curveEmpty && (
+              <span className="shrink-0 text-sm font-medium text-ink tabular-nums">{headline}</span>
+            )}
+          </div>
           <div className="flex min-w-0 flex-wrap items-center justify-end gap-2">
             <Segments
               label={t("agents.insights.curve")}
@@ -81,13 +120,19 @@ export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agent
                 { value: "quota", label: t("agents.insights.quota") },
               ]}
               value={metric}
-              onChange={setMetric}
+              onChange={(next) => {
+                setMetric(next);
+                setHover(null);
+              }}
             />
             <Segments
               label={t("agents.insights.range")}
               options={RANGES.map((value) => ({ value, label: t(`agents.insights.range.${value}`) }))}
               value={range}
-              onChange={setRange}
+              onChange={(next) => {
+                setRange(next);
+                setHover(null);
+              }}
             />
           </div>
         </div>
@@ -98,9 +143,12 @@ export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agent
               arrow
               className="mx-0"
               label={t("agents.insights.window")}
-              options={windows.map((w) => ({ value: `${w.name}|${w.minutes ?? ""}`, label: w.name || t("agents.quota.allModels") }))}
+              options={windows.map((w) => ({ value: `${w.name}|${w.minutes ?? ""}`, label: formatWindowLabel(w) }))}
               value={`${activeWindow?.name ?? ""}|${activeWindow?.minutes ?? ""}`}
-              onChange={([next]) => setWindowKey(next ?? "")}
+              onChange={([next]) => {
+                setWindowKey(next ?? "");
+                setHover(null);
+              }}
             />
           </div>
         )}
@@ -115,8 +163,11 @@ export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agent
             </p>
           ) : data ? (
             <Curve
-              values={metric === "tokens" ? data.tokens.map((p) => p.tokensUsed) : quotaSeries.map((p) => p.leftPercent)}
-              max={metric === "tokens" ? tokenMax : 100}
+              values={seriesValues}
+              times={seriesTimes}
+              range={range}
+              max={seriesMax}
+              formatY={metric === "tokens" ? fmtTokens : (v) => `${Math.round(v)}%`}
               hover={hover}
               onHover={setHover}
               label={(i) =>
@@ -146,8 +197,15 @@ export function AgentInsightsPane({ spaceId, agentId }: { spaceId: string; agent
         </p>
       </section>
 
-      <section className={`${cardClass} flex min-h-56 flex-col p-4 @3xl:p-5`} data-insights-heat>
-        <h2 className="h-6 truncate text-sm font-semibold tracking-tight">{t("agents.insights.heatmap")}</h2>
+      <section className={`${cardClass} flex min-h-52 flex-col p-4 @3xl:p-5`} data-insights-heat>
+        <div className="flex h-6 items-center justify-between gap-2">
+          <h2 className="truncate text-sm font-semibold tracking-tight">{t("agents.insights.heatmap")}</h2>
+          <div className="flex shrink-0 items-center gap-1" aria-hidden>
+            {HEAT.map((cls, idx) => (
+              <span key={idx} className={`size-2.5 rounded-sm ${cls}`} />
+            ))}
+          </div>
+        </div>
         <div className={`mt-3 ${HEAT_H} overflow-x-auto`}>
           {loading ? (
             <SkeletonBar className="h-full w-full rounded-xl" />
@@ -181,48 +239,103 @@ function EmptyError({ error, onRetry }: { error: unknown; onRetry: () => void })
   );
 }
 
-/** Lightweight SVG area and line; hover reports the nearest point. */
+/** Lightweight SVG line chart with Y-axis ticks, grid lines, and safe single-point rendering. */
 function Curve({
   values,
+  times,
+  range,
   max,
+  formatY,
   hover,
   onHover,
   label,
 }: {
   values: number[];
+  times: string[];
+  range: AgentInsightRange;
   max: number;
+  formatY: (v: number) => string;
   hover: number | null;
   onHover: (i: number | null) => void;
   label: (i: number) => string;
 }) {
-  const line = curvePoints(values, max);
-  const area = line ? `0,40 ${line} 100,40` : "";
+  const top = Math.max(max, 1);
+  const single = values.length === 1;
+  const pts = values.map((v, i) => ({
+    x: single ? 50 : (i / (values.length - 1)) * 100,
+    y: 40 - (Math.max(0, v) / top) * 36 - 2,
+  }));
+  const line = curvePoints(values, top);
+  const area = !single && line ? `0,38 ${line} 100,38` : "";
+  const activePt = hover !== null ? pts[hover] : null;
+  const firstTime = shortAxisTime(times[0] ?? "", range);
+  const midTime = times.length > 2 ? shortAxisTime(times[Math.floor(times.length / 2)] ?? "", range) : "";
+  const lastTime = times.length > 1 ? shortAxisTime(times.at(-1) ?? "", range) : "";
+
   return (
-    <svg
-      viewBox="0 0 100 40"
-      preserveAspectRatio="none"
-      className="h-full w-full text-accent"
-      role="img"
-      onMouseLeave={() => onHover(null)}
-      onMouseMove={(e) => {
-        const box = e.currentTarget.getBoundingClientRect();
-        const x = (e.clientX - box.left) / Math.max(box.width, 1);
-        onHover(Math.min(values.length - 1, Math.max(0, Math.round(x * (values.length - 1)))));
-      }}
-    >
-      {area && <polygon points={area} className="fill-accent/15" />}
-      {line && <polyline points={line} fill="none" className="stroke-accent" strokeWidth="1.5" vectorEffect="non-scaling-stroke" />}
-      {hover !== null && values[hover] !== undefined && (
-        <circle
-          cx={values.length === 1 ? 50 : (hover / (values.length - 1)) * 100}
-          cy={40 - (Math.max(0, values[hover]!) / Math.max(max, 1)) * 36 - 2}
-          r="1.6"
-          className="fill-accent"
-        >
-          <title>{label(hover)}</title>
-        </circle>
-      )}
-    </svg>
+    <div className="flex h-full flex-col">
+      <div className="flex min-h-0 flex-1 items-stretch gap-2">
+        <div className="flex w-10 shrink-0 flex-col justify-between py-0.5 text-right text-xs text-dim tabular-nums">
+          <span className="truncate">{formatY(top)}</span>
+          <span className="truncate">{formatY(top / 2)}</span>
+          <span className="truncate">{formatY(0)}</span>
+        </div>
+        <div className="relative min-w-0 flex-1">
+          <svg
+            viewBox="0 0 100 40"
+            preserveAspectRatio="none"
+            className="h-full w-full text-accent"
+            role="img"
+            onMouseLeave={() => onHover(null)}
+            onMouseMove={(e) => {
+              if (!values.length) return;
+              if (single) {
+                onHover(0);
+                return;
+              }
+              const box = e.currentTarget.getBoundingClientRect();
+              const x = (e.clientX - box.left) / Math.max(box.width, 1);
+              onHover(Math.min(values.length - 1, Math.max(0, Math.round(x * (values.length - 1)))));
+            }}
+          >
+            <line x1="0" y1="2" x2="100" y2="2" className="stroke-line" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+            <line x1="0" y1="20" x2="100" y2="20" className="stroke-line" strokeWidth="1" strokeDasharray="2 2" vectorEffect="non-scaling-stroke" />
+            <line x1="0" y1="38" x2="100" y2="38" className="stroke-line" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+            {single && pts[0] && (
+              <line x1="0" y1={pts[0].y} x2="100" y2={pts[0].y} className="stroke-accent/50" strokeWidth="1.2" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" />
+            )}
+            {area && <polygon points={area} className="fill-accent/10" />}
+            {!single && line && <polyline points={line} fill="none" className="stroke-accent" strokeWidth="1.75" vectorEffect="non-scaling-stroke" />}
+            {activePt && (
+              <line x1={activePt.x} y1="2" x2={activePt.x} y2="38" className="stroke-accent/40" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+            )}
+          </svg>
+          {(single || values.length <= 24) &&
+            pts.map((p, i) => (
+              <span
+                key={i}
+                title={label(i)}
+                style={{ left: `${p.x}%`, top: `${(p.y / 40) * 100}%` }}
+                className={`pointer-events-none absolute -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent ${
+                  hover === i || single ? "size-2.5 ring-2 ring-card" : "size-1.5"
+                }`}
+              />
+            ))}
+          {activePt && values.length > 24 && (
+            <span
+              title={label(hover!)}
+              style={{ left: `${activePt.x}%`, top: `${(activePt.y / 40) * 100}%` }}
+              className="pointer-events-none absolute size-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-accent ring-2 ring-card"
+            />
+          )}
+        </div>
+      </div>
+      <div className="mt-1.5 flex h-4 items-center justify-between pl-12 text-xs text-dim tabular-nums">
+        <span>{firstTime}</span>
+        {midTime && <span>{midTime}</span>}
+        <span>{lastTime}</span>
+      </div>
+    </div>
   );
 }
 

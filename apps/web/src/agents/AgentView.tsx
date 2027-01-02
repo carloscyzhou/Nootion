@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { Archive, ArchiveRestore, Check, ChevronRight, Folder, Layers, Maximize2, Pause, Play, Unplug, UserMinus, UserPlus } from "lucide-react";
-import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentAccepts, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
+import { AGENT_MAX_BODY_CHARS, TASKS_AT_ONCE, t, type AgentInfo, type AgentProject, type AgentTaskInfo, type WorkspaceSummary } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
@@ -13,7 +13,7 @@ import { ChatView } from "./ChatView";
 import { AgentSpaceProvider, common, holdersOf, progressText, useAgentBoard, useAgentChanges, workloadOf, type AgentInSpaces } from "./data";
 import { LazyScroll } from "./LazyScroll";
 import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
-import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, clock, headingClass, inputClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
+import { AgentMark, agentDoing, agentState, Ago, areaClass, Button, cardClass, headingClass, kindName, LastSign, Picker, Segments, Switch } from "./parts";
 import { ProbeDetails } from "./ProbeDetails";
 import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
@@ -475,7 +475,6 @@ function Settings({
   const conversation = agent.scope === "conversation";
   const duty = common(members.map((m) => m.duty));
   const projects = spaceOf(agent)?.projects ?? [];
-  const shared = members.filter((m) => canEdit && spaceOf(m)?.canEdit && !spaceOf(m)?.personal);
   const { tuning } = agent;
   return (
     <>
@@ -576,7 +575,6 @@ function Settings({
         </Group>
       )}
       {!conversation && <AgentSpaces agent={agent} members={members} />}
-      {canEdit && !agent.parentAgentId && shared.length > 0 && <Accepts members={shared} />}
       {canEdit && (
         <KeptSection
           title={t("agents.rules.ownLabel", { name: agent.name })}
@@ -719,72 +717,6 @@ function KeptSection({
         </Modal>
       )}
     </>
-  );
-}
-
-const DAY = 86_400_000;
-
-/** Whether the other people of its spaces may give it work without its owner being asked each time, and which. */
-function Accepts({ members }: { members: AgentInfo[] }) {
-  const act = useAgentChanges();
-  const now = common(members.map((m) => JSON.stringify(m.accepts))) !== undefined ? members[0]!.accepts : (members.find((m) => m.accepts)?.accepts ?? null);
-  const set = (accepts: AgentAccepts | null) => act.mutate(members.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body: { accepts } })));
-  const field = (label: string, value: string, save: (text: string) => void) => (
-    <input
-      key={value}
-      defaultValue={value}
-      placeholder={label}
-      aria-label={label}
-      title={label}
-      onKeyDown={(e) => {
-        if (e.key !== "Enter" || e.nativeEvent.isComposing) return;
-        e.preventDefault();
-        e.currentTarget.blur();
-      }}
-      onBlur={(e) => e.target.value.trim() !== value && save(e.target.value.trim())}
-      className={inputClass}
-    />
-  );
-  return (
-    <Group title={t("agents.accepts.title")}>
-      <div className="px-3.5 py-3">
-        <div data-agent-accepts>
-          <Switch label={t("agents.accepts.switch")} checked={!!now} onChange={(on) => set(on ? { capabilities: [], tokenBudget: null, until: null } : null)} />
-          {now && (
-            <div className="mt-3 grid gap-2">
-              {field(t("agents.accepts.capabilities"), now.capabilities.join(", "), (text) =>
-                set({
-                  ...now,
-                  capabilities: [
-                    ...new Set(
-                      text
-                        .split(/[,，、]/)
-                        .map((c) => c.trim())
-                        .filter(Boolean),
-                    ),
-                  ],
-                }),
-              )}
-              {field(t("agents.accepts.budget"), now.tokenBudget?.toLocaleString("en") ?? "", (text) => {
-                const most = Number(text.replace(/[^\d]/g, ""));
-                set({ ...now, tokenBudget: most ? Math.max(1000, most) : null });
-              })}
-              <Picker
-                label={t("agents.accepts.until")}
-                options={[
-                  { value: "", label: t("agents.accepts.forever") },
-                  ...(now.until ? [{ value: "set", label: `${t("agents.accepts.until")} ${clock(now.until)}` }] : []),
-                  ...[1, 7, 30].map((n) => ({ value: String(n), label: t("agents.accepts.days", { count: n }) })),
-                ]}
-                value={now.until ? "set" : ""}
-                onChange={([v]) => v !== "set" && set({ ...now, until: v ? new Date(Date.now() + Number(v) * DAY).toISOString() : null })}
-              />
-            </div>
-          )}
-          <ErrorText error={act.error} />
-        </div>
-      </div>
-    </Group>
   );
 }
 
