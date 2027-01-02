@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ChevronRight, Files, Paperclip } from "lucide-react";
 import { t, type AgentMessageInfo, type AgentTaskInfo } from "@nootion/shared";
 import { LazyScroll } from "./LazyScroll";
@@ -57,6 +57,11 @@ const row = "flex h-9 min-w-0 items-center gap-2 rounded-lg px-2 text-xs text-in
 
 export function ChatOutputs({ chatId, items }: { chatId: string; items: Output[] }) {
   const [expanded, setExpanded] = useState(false);
+  const prevCount = useRef(items.length);
+  useEffect(() => {
+    if (items.length > prevCount.current) setExpanded(true);
+    prevCount.current = items.length;
+  }, [items.length]);
   if (!items.length) return null;
   const open = expanded;
   return (

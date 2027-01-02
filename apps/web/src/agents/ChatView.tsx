@@ -311,6 +311,7 @@ export function resolveChatAgent(
   team: AgentInfo[],
   isNew: boolean,
   agentIds?: string[],
+  recentAgentId?: string | null,
 ): AgentInfo | undefined {
   if (agentId) {
     const active = (isNew ? team : allAgents).find((a) => a.id === agentId && !a.revokedAt);
@@ -320,7 +321,8 @@ export function resolveChatAgent(
       if (exact) return exact;
     }
   }
-  return isNew ? (team.find((a) => agentIds?.includes(a.id)) ?? team[0]) : undefined;
+  const recent = recentAgentId ? team.find((a) => a.id === recentAgentId && !a.revokedAt) : undefined;
+  return isNew ? (team.find((a) => agentIds?.includes(a.id)) ?? recent ?? team[0]) : undefined;
 }
 
 /** Flattens, deduplicates, overlays live state, and orders tasks dispatched from a conversation (active first, then newest). */
@@ -1018,11 +1020,11 @@ export function reconcileChatWindow(
   return { messages, tasks, talks, hasMore, oldestSeq, latestSeq, nextBeforeSeq };
 }
 
-/** Conversations in the current chat view: one project's, or those with no project. Archived projects stay out of the unscoped list. */
+/** Conversations in the current chat view: one project's, or all conversations in "All Tasks". */
 export function chatsForView(chats: AgentChatInfo[], projectId: string | null, agentIds?: string[], wanted?: string | null): AgentChatInfo[] {
   // An agent's own page without a project lists its conversations of every project.
   if (agentIds) return chats.filter((c) => (!projectId || c.projectId === projectId) && (c.id === wanted || agentIds.includes(c.agentId ?? "")));
-  return chats.filter((c) => (projectId ? c.projectId === projectId : !c.projectId));
+  return projectId ? chats.filter((c) => c.projectId === projectId) : chats;
 }
 
 /**
@@ -1033,7 +1035,7 @@ export function chatScopeRedirect(
   chat: Pick<AgentChatInfo, "projectId"> | undefined,
   currentProjectId: string | null,
 ): string | null | undefined {
-  if (!chat) return undefined;
+  if (!chat || currentProjectId === null) return undefined;
   const target = chat.projectId ?? null;
   return target === currentProjectId ? undefined : target;
 }
@@ -1453,7 +1455,8 @@ function Conversation({
   );
   const activeChat = read.data?.chat ?? chat;
   const set = activeChat ?? begun;
-  const agent = resolveChatAgent(set.agentId, allAgents, team, !activeChat, agentIds);
+  const recentAgentId = chats.find((c) => c.agentId)?.agentId ?? null;
+  const agent = resolveChatAgent(set.agentId, allAgents, team, !activeChat, agentIds, recentAgentId);
   const chatModel = modelOfferedBy(set.model, agent) ? set.model : agent?.model && modelOfferedBy(agent.model, agent) ? agent.model : "";
   const tuneInFlight = useRef(0);
   const tuneAct = useMutation({
@@ -2435,7 +2438,7 @@ function Conversation({
             >
               {unfinishedTasks.length > 0 && (
                 <details
-                  open={unfinishedTasks.some((task) => task.status === "in_review")}
+                  open
                   className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card md:pointer-events-auto md:w-full md:flex-none md:basis-auto md:shadow-sm"
                   data-chat-tasks-overlay=""
                 >
