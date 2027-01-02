@@ -8,6 +8,7 @@ import { isAtWork, TaskProgress } from "./Board";
 import { spacePath, useAgentSpace } from "./data";
 import { Ago, clock, LastSign } from "./parts";
 import { LazyScroll } from "./LazyScroll";
+import { RichText } from "./RichText";
 
 export { taskToolsForRound as toolsForRound } from "@nootion/shared";
 
@@ -342,10 +343,10 @@ function ThinkingProseBody({
       data-chat-thinking-outside={scope === "chat" ? "" : undefined}
       data-task-thinking-prose={scope === "task" ? "" : undefined}
       data-thinking-prose=""
-      className="flex items-start gap-2 text-xs leading-relaxed text-dim"
+      className="flex items-start gap-2 text-sm leading-relaxed text-ink"
     >
-      {outcome === "running" && <Loader2 size={13} className="mt-0.5 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
-      <p className="min-w-0 flex-1 whitespace-pre-wrap [overflow-wrap:anywhere]">{prose}</p>
+      {outcome === "running" && <Loader2 size={14} className="mt-1 shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
+      <RichText text={prose} className="min-w-0 flex-1 text-sm leading-relaxed text-ink" />
     </div>
   );
 }
@@ -740,9 +741,9 @@ function ToolRow({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex h-7 w-full items-center gap-2 px-1 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+        className="flex h-6 w-full items-center gap-1.5 px-1 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       >
-        <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        <ChevronRight size={12} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
         {statusIcon}
         <span className="max-w-28 shrink-0 truncate font-mono font-medium text-ink @sm:max-w-48" title={use.name}>
           {use.name}
@@ -1171,15 +1172,15 @@ function ToolGroup({
         type="button"
         onClick={onToggle}
         aria-expanded={open}
-        className="flex h-7 w-full items-center gap-2 px-1 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
+        className="flex h-6 w-full items-center gap-1.5 px-1 text-left text-xs transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset"
       >
-        <ChevronRight size={13} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
+        <ChevronRight size={12} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />
         {running ? (
-          <Loader2 size={14} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+          <Loader2 size={12} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
         ) : failed ? (
-          <XCircle size={14} className="shrink-0 text-bad" aria-hidden />
+          <XCircle size={12} className="shrink-0 text-bad" aria-hidden />
         ) : (
-          <CheckCircle2 size={14} className="shrink-0 text-good" aria-hidden />
+          <CheckCircle2 size={12} className="shrink-0 text-good" aria-hidden />
         )}
         <span className="shrink-0 whitespace-nowrap tabular-nums text-ink">{t("agents.tools.count", { count: items.length })}</span>
         <span className="min-w-0 flex-1 truncate font-mono text-dim" title={names}>
