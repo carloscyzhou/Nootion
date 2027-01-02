@@ -3,6 +3,8 @@ import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  ArrowLeft,
+  ArrowRight,
   History,
   Loader2,
   Lock,
@@ -18,7 +20,6 @@ import {
 } from "lucide-react";
 import {
   atLeast,
-  LATEX_COMPILERS,
   parseLatexCommentAnchor,
   t,
   type LatexCompile,
@@ -56,14 +57,18 @@ import {
 } from "./api";
 import { useComments } from "../comments/queries";
 import { LatexCommentsPanel } from "./LatexCommentsPanel";
+import { LatexCompilerMenu } from "./LatexCompilerMenu";
 import { LatexEditor, type EditorLineComment, type InlineCommentDraft, type JumpTarget } from "./LatexEditor";
 import { LatexFileTree } from "./LatexFileTree";
 import { LatexHistoryDialog } from "./LatexHistoryDialog";
-import { LatexPreview, type PdfSyncTarget } from "./LatexPreview";
-import { isTexFile, joinLatexPath, resolveProblemFile } from "./tree";
+import { LatexOutline } from "./LatexOutline";
+import { LatexPreview, type LatexPreviewHandle, type PdfSyncTarget } from "./LatexPreview";
+import { isTexFile, joinLatexPath, resolveCompileTarget, resolveProblemFile } from "./tree";
 
 const TREE_WIDTH_KEY = "nootion.latex.treeWidth";
 const PREVIEW_RATIO_KEY = "nootion.latex.previewRatio";
+const OUTLINE_HEIGHT_KEY = "nootion.latex.outlineHeight";
+const OUTLINE_COLLAPSED_KEY = "nootion.latex.outlineCollapsed";
 
 function readNumber(key: string, fallback: number, min: number, max: number): number {
   try {
@@ -106,6 +111,8 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [liveContent, setLiveContent] = useState<string | null>(null);
+  const [cursorLine, setCursorLine] = useState(1);
   const [saving, setSaving] = useState(false);
   const [compiling, setCompiling] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
@@ -116,12 +123,22 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   const [showPreview, setShowPreview] = useState(true);
   const [treeWidth, setTreeWidth] = useState(() => readNumber(TREE_WIDTH_KEY, 240, 180, 420));
   const [previewRatio, setPreviewRatio] = useState(() => readNumber(PREVIEW_RATIO_KEY, 46, 26, 68));
+  const [outlineHeight, setOutlineHeight] = useState(() => readNumber(OUTLINE_HEIGHT_KEY, 220, 120, 460));
+  const [outlineCollapsed, setOutlineCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(OUTLINE_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [isDesktop, setIsDesktop] = useState(() =>
     typeof window !== "undefined" && typeof window.matchMedia === "function"
       ? window.matchMedia("(min-width: 768px)").matches
       : true,
   );
   const workspaceRef = useRef<HTMLDivElement>(null);
+  const leftPaneRef = useRef<HTMLDivElement>(null);
+  const previewRef = useRef<LatexPreviewHandle>(null);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -165,18 +182,15 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     return fileQuery.data?.content ?? null;
   }, [activeFile, drafts, fileQuery.data?.content]);
 
+  const effectiveActiveContent = liveContent ?? activeContent;
+
+  // Reset live content & cursor line when switching files.
+  useEffect(() => {
+    setLiveContent(null);
+    setCursorLine(1);
+  }, [selectedPath]);
+
   const dirtyPaths = useMemo(() => new Set(Object.keys(drafts)), [drafts]);
-
-  const texFiles = useMemo(
-    () => (data?.files ?? []).filter((f) => f.kind === "text" && isTexFile(f.path)).map((f) => f.path),
-    [data?.files],
-  );
-
-  const effectiveMainFile = useMemo(() => {
-    if (!data) return "";
-    if (texFiles.includes(data.project.mainFile)) return data.project.mainFile;
-    return texFiles[0] ?? data.project.mainFile;
-  }, [data, texFiles]);
 
   // Filter diagnostics matching the currently open file.
   const activeErrors = useMemo(() => {
@@ -256,11 +270,19 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     if (!savedOk) return;
     setCompiling(true);
     try {
-      const result: LatexCompile = await compileLatexProject(page.id);
+      const targetMain = resolveCompileTarget({
+        activeFilePath: activeFile?.kind === "text" ? activeFile.path : null,
+        activeContent: effectiveActiveContent,
+        lastCompileMainFile: data?.lastCompile?.mainFile,
+        projectMainFile: data?.project.mainFile,
+        files: data?.files ?? [],
+      });
+      const result: LatexCompile = await compileLatexProject(page.id, targetMain ? { mainFile: targetMain } : undefined);
       qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) => {
         if (!prev) return prev;
         return {
           ...prev,
+          project: targetMain ? { ...prev.project, mainFile: targetMain } : prev.project,
           lastCompile: result,
           pdf: result.pdf ? { ...result.pdf, compileId: result.id } : prev.pdf,
           compiling: false,
@@ -272,7 +294,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     } finally {
       setCompiling(false);
     }
-  }, [canEdit, compiling, flushDrafts, page.id, qc, refreshProject]);
+  }, [activeFile, canEdit, compiling, data?.files, data?.lastCompile?.mainFile, data?.project.mainFile, effectiveActiveContent, flushDrafts, page.id, qc, refreshProject]);
 
   // Global Cmd/Ctrl+S shortcut when focus is outside CodeMirror.
   useEffect(() => {
@@ -291,19 +313,6 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     setBannerError(null);
     try {
       const updated = await updateLatexSettings(page.id, { compiler });
-      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
-        prev ? { ...prev, project: updated } : prev,
-      );
-    } catch (e) {
-      setBannerError(e instanceof Error ? e.message : String(e));
-    }
-  };
-
-  const handleChangeMainFile = async (mainFile: string) => {
-    if (!canEdit) return;
-    setBannerError(null);
-    try {
-      const updated = await updateLatexSettings(page.id, { mainFile });
       qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
         prev ? { ...prev, project: updated } : prev,
       );
@@ -505,6 +514,47 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     window.addEventListener("pointerup", onUp);
   };
 
+  const startOutlineResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const pane = leftPaneRef.current;
+    const maxH = pane ? Math.max(160, Math.floor(pane.clientHeight * 0.65)) : 460;
+    const startY = e.clientY;
+    const startH = outlineHeight;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(maxH, Math.max(120, startH + (startY - ev.clientY)));
+      setOutlineHeight(next);
+      try {
+        localStorage.setItem(OUTLINE_HEIGHT_KEY, String(Math.round(next)));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const toggleOutlineCollapsed = () => {
+    setOutlineCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(OUTLINE_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
+
+  const handleSeamReverseSync = () => {
+    const pt = previewRef.current?.getCenterPdfPoint();
+    if (!pt) return;
+    void handleReverseSync(pt.page, pt.xPt, pt.yPt);
+  };
+
   const startPreviewResize = (e: ReactPointerEvent<HTMLDivElement>) => {
     e.preventDefault();
     const container = workspaceRef.current;
@@ -621,37 +671,12 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
-          <select
+          <LatexCompilerMenu
             value={data.project.compiler}
             disabled={!canEdit}
-            onChange={(e) => void handleChangeCompiler(e.target.value as LatexCompiler)}
-            aria-label={t("latex.compiler")}
-            title={t("latex.compiler")}
-            className="hidden h-8 rounded-lg border border-line bg-fill px-2 text-xs text-ink outline-none focus:border-accent sm:block"
-            data-latex-compiler
-          >
-            {LATEX_COMPILERS.map((c) => (
-              <option key={c} value={c}>
-                {c}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={effectiveMainFile}
-            disabled={!canEdit || texFiles.length === 0}
-            onChange={(e) => void handleChangeMainFile(e.target.value)}
-            aria-label={t("latex.mainFileLabel")}
-            title={t("latex.mainFileLabel")}
-            className="hidden h-8 max-w-40 truncate rounded-lg border border-line bg-fill px-2 text-xs text-ink outline-none focus:border-accent lg:block"
-            data-latex-main-file
-          >
-            {(texFiles.length ? texFiles : [data.project.mainFile]).map((p) => (
-              <option key={p} value={p}>
-                {p}
-              </option>
-            ))}
-          </select>
+            onChange={(c) => void handleChangeCompiler(c)}
+            className="hidden sm:inline-flex"
+          />
 
           <Button
             size="sm"
@@ -806,38 +831,17 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         >
           <div className="flex h-full w-full flex-col md:hidden">
             <div className="flex shrink-0 items-center gap-2 border-b border-line bg-canvas px-2 py-1.5">
-              <select
+              <LatexCompilerMenu
                 value={data.project.compiler}
                 disabled={!canEdit}
-                onChange={(e) => void handleChangeCompiler(e.target.value as LatexCompiler)}
-                aria-label={t("latex.compiler")}
-                className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-card px-2 text-xs text-ink outline-none focus:border-accent"
-              >
-                {LATEX_COMPILERS.map((c) => (
-                  <option key={c} value={c}>
-                    {c}
-                  </option>
-                ))}
-              </select>
-              <select
-                value={data.project.mainFile}
-                disabled={!canEdit || texFiles.length === 0}
-                onChange={(e) => void handleChangeMainFile(e.target.value)}
-                aria-label={t("latex.mainFileLabel")}
-                className="h-8 min-w-0 flex-1 truncate rounded-lg border border-line bg-card px-2 text-xs text-ink outline-none focus:border-accent"
-              >
-                {(texFiles.length ? texFiles : [data.project.mainFile]).map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
+                onChange={(c) => void handleChangeCompiler(c)}
+                className="w-full"
+              />
             </div>
             <div className="min-h-0 flex-1">
               <LatexFileTree
                 pageId={page.id}
                 files={data.files}
-                mainFile={data.project.mainFile}
                 selectedPath={selectedPath}
                 dirtyPaths={dirtyPaths}
                 canEdit={canEdit}
@@ -853,23 +857,66 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
                 onImportZip={handleImportZip}
               />
             </div>
+            <div className={`shrink-0 border-t border-line ${outlineCollapsed ? "" : "h-52"}`}>
+              <LatexOutline
+                content={effectiveActiveContent}
+                isTex={!!activeFile && isTexFile(activeFile.path)}
+                cursorLine={cursorLine}
+                collapsed={outlineCollapsed}
+                onToggleCollapse={toggleOutlineCollapsed}
+                onSelectLine={(line) => {
+                  if (!activeFile) return;
+                  setJumpTarget((prev) => ({ file: activeFile.path, line, seq: (prev?.seq ?? 0) + 1 }));
+                  setMobileTab("editor");
+                }}
+              />
+            </div>
           </div>
-          <div className="hidden h-full flex-col md:flex" style={{ width: `${treeWidth}px` }}>
-            <LatexFileTree
-              pageId={page.id}
-              files={data.files}
-              mainFile={data.project.mainFile}
-              selectedPath={selectedPath}
-              dirtyPaths={dirtyPaths}
-              canEdit={canEdit}
-              onSelect={setSelectedPath}
-              onCreateFile={handleCreateFile}
-              onCreateFolder={handleCreateFolder}
-              onRenameOrMove={handleRenameOrMove}
-              onDelete={handleDelete}
-              onUploadFiles={handleUploadFiles}
-              onImportZip={handleImportZip}
-            />
+          <div ref={leftPaneRef} className="hidden h-full flex-col md:flex" style={{ width: `${treeWidth}px` }}>
+            <div className="min-h-0 flex-1 overflow-hidden">
+              <LatexFileTree
+                pageId={page.id}
+                files={data.files}
+                selectedPath={selectedPath}
+                dirtyPaths={dirtyPaths}
+                canEdit={canEdit}
+                onSelect={setSelectedPath}
+                onCreateFile={handleCreateFile}
+                onCreateFolder={handleCreateFolder}
+                onRenameOrMove={handleRenameOrMove}
+                onDelete={handleDelete}
+                onUploadFiles={handleUploadFiles}
+                onImportZip={handleImportZip}
+              />
+            </div>
+            {!outlineCollapsed && (
+              <div
+                role="separator"
+                aria-orientation="horizontal"
+                aria-label={t("latex.resizeOutline")}
+                onPointerDown={startOutlineResize}
+                className="group flex h-2 shrink-0 cursor-row-resize items-center justify-center border-t border-line bg-canvas transition-colors hover:bg-fill"
+                data-latex-resize-outline
+              >
+                <span className="h-0.5 w-6 rounded-full bg-dim/30 transition-colors group-hover:bg-accent" />
+              </div>
+            )}
+            <div
+              className={`shrink-0 overflow-hidden ${outlineCollapsed ? "border-t border-line" : ""}`}
+              style={outlineCollapsed ? undefined : { height: `${outlineHeight}px` }}
+            >
+              <LatexOutline
+                content={effectiveActiveContent}
+                isTex={!!activeFile && isTexFile(activeFile.path)}
+                cursorLine={cursorLine}
+                collapsed={outlineCollapsed}
+                onToggleCollapse={toggleOutlineCollapsed}
+                onSelectLine={(line) => {
+                  if (!activeFile) return;
+                  setJumpTarget((prev) => ({ file: activeFile.path, line, seq: (prev?.seq ?? 0) + 1 }));
+                }}
+              />
+            </div>
           </div>
         </aside>
 
@@ -908,6 +955,8 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
                 setDrafts((prev) => ({ ...prev, [activeFile.path]: val }));
               }
             }}
+            onLiveContentChange={setLiveContent}
+            onCursorLineChange={setCursorLine}
             onSaveAndCompile={() => void handleCompile()}
             onSyncToPdf={(fp, ln) => void handleForwardSync(fp, ln)}
             onAddComment={(draft) => {
@@ -922,16 +971,45 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           />
         </section>
 
-        {/* Right resize handle */}
+        {/* Right resize handle + floating bidirectional SyncTeX capsule */}
         {showPreview && (
           <div
             role="separator"
             aria-orientation="vertical"
             aria-label={t("latex.resizePreview")}
             onPointerDown={startPreviewResize}
-            className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-accent md:block"
+            className="relative hidden w-1.5 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-accent/50 md:block"
             data-latex-resize-right
-          />
+          >
+            <div
+              onPointerDown={(e) => e.stopPropagation()}
+              className="absolute top-1/2 left-1/2 z-20 flex -translate-x-1/2 -translate-y-1/2 flex-col items-center gap-0.5 rounded-full border border-line bg-card p-0.5 shadow-md"
+              data-latex-sync-seam
+            >
+              <button
+                type="button"
+                disabled={!data.pdf || !activeFile || !isTexFile(activeFile.path)}
+                onClick={() => activeFile && void handleForwardSync(activeFile.path, cursorLine)}
+                title={t("latex.syncToPdfHint")}
+                aria-label={t("latex.syncToPdf")}
+                data-latex-sync-forward
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-dim transition-colors hover:bg-fill hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ArrowRight className="size-3.5" />
+              </button>
+              <button
+                type="button"
+                disabled={!data.pdf}
+                onClick={handleSeamReverseSync}
+                title={t("latex.syncToCodeHint")}
+                aria-label={t("latex.syncToCode")}
+                data-latex-sync-reverse
+                className="inline-flex h-6 w-6 items-center justify-center rounded-full text-dim transition-colors hover:bg-fill hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <ArrowLeft className="size-3.5" />
+              </button>
+            </div>
+          </div>
         )}
 
         {/* Right pane: PDF preview + collapsible compile log */}
@@ -942,6 +1020,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           style={isDesktop && showPreview ? { flexBasis: `${previewRatio}%` } : undefined}
         >
           <LatexPreview
+            ref={previewRef}
             pageId={page.id}
             pdf={data.pdf}
             lastCompile={data.lastCompile}

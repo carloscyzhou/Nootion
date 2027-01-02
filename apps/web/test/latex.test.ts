@@ -17,20 +17,33 @@ import {
   baseName,
   buildLatexTree,
   formatBytes,
+  hasDocumentClass,
   isBibFile,
   isImageFile,
   isTexFile,
   joinLatexPath,
   parentDir,
+  resolveCompileTarget,
   resolveProblemFile,
 } from "../src/latex/tree";
 import { latexExportUrl, latexPdfDownloadUrl, latexPdfUrl, latexRawUrl } from "../src/latex/api";
 import { createYCollabExtension, listOnlinePeers, peerColorIndex, type CollabAwareness } from "../src/latex/yCollab";
 import { PageGlyph } from "../src/lib/icons";
+import { LatexCompilerMenu } from "../src/latex/LatexCompilerMenu";
 import { LatexFileTree } from "../src/latex/LatexFileTree";
+import { LatexOutline } from "../src/latex/LatexOutline";
 import { LatexPreview } from "../src/latex/LatexPreview";
 import { LatexCommentsPanel } from "../src/latex/LatexCommentsPanel";
 import { LatexHistoryDialog } from "../src/latex/LatexHistoryDialog";
+import { LatexVisualEditor } from "../src/latex/LatexVisualEditor";
+import { buildOutlineTree, findActiveOutlineId, parseLatexOutline } from "../src/latex/outline";
+import {
+  parseInlineLatex,
+  parseLatexVisualBlocks,
+  serializeBlockEdit,
+  serializeListItemEdit,
+  type ListBlock,
+} from "../src/latex/visual";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const makeFile = (partial: Partial<LatexFile> & Pick<LatexFile, "path">): LatexFile => ({
@@ -109,7 +122,7 @@ describe("latex sidebar & workbench components", () => {
     expect(html).toContain("data-latex-mark");
   });
 
-  it("renders the file tree with CRUD toolbar actions and main-file badge", () => {
+  it("renders the file tree with CRUD toolbar actions and no main-file badge", () => {
     const files: LatexFile[] = [
       makeFile({ path: "main.tex" }),
       makeFile({ path: "refs.bib" }),
@@ -118,7 +131,6 @@ describe("latex sidebar & workbench components", () => {
       createElement(LatexFileTree, {
         pageId: "p1",
         files,
-        mainFile: "main.tex",
         selectedPath: "main.tex",
         dirtyPaths: new Set(["main.tex"]),
         canEdit: true,
@@ -138,6 +150,7 @@ describe("latex sidebar & workbench components", () => {
     expect(html).toContain("data-latex-export-zip");
     expect(html).toContain('data-latex-file-row="main.tex"');
     expect(html).toContain('data-latex-file-row="refs.bib"');
+    expect(html).not.toContain("主文件");
   });
 
   it("renders preview toolbar, empty PDF state, and compile error/warning counters", () => {
@@ -304,5 +317,192 @@ describe("latex stage 3: collab, comments, history & protocol helpers", () => {
     );
     expect(historyHtml).toContain("data-latex-history-dialog");
     expect(historyHtml).toContain("data-latex-save-snapshot");
+  });
+});
+
+describe("latex overleaf experience upgrades", () => {
+  it("resolves compile target directly from active \\documentclass file and falls back for non-main files", () => {
+    const files: LatexFile[] = [
+      makeFile({ path: "main_v1.tex" }),
+      makeFile({ path: "main_v2.tex" }),
+      makeFile({ path: "chapters/intro.tex" }),
+      makeFile({ path: "refs.bib" }),
+    ];
+
+    expect(hasDocumentClass("\\documentclass{article}\n\\begin{document}")).toBe(true);
+    expect(hasDocumentClass("% \\documentclass{article}\n\\section{Intro}")).toBe(false);
+    expect(hasDocumentClass(null)).toBe(false);
+
+    // Active file has \documentclass -> compile it directly
+    expect(
+      resolveCompileTarget({
+        activeFilePath: "main_v2.tex",
+        activeContent: "\\documentclass[11pt]{article}\n\\begin{document}\nHi\n\\end{document}",
+        lastCompileMainFile: "main_v1.tex",
+        projectMainFile: "main_v1.tex",
+        files,
+      }),
+    ).toBe("main_v2.tex");
+
+    // Active file is a child .tex without \documentclass -> fall back to lastCompileMainFile
+    expect(
+      resolveCompileTarget({
+        activeFilePath: "chapters/intro.tex",
+        activeContent: "\\section{Intro}\nHello world.",
+        lastCompileMainFile: "main_v2.tex",
+        projectMainFile: "main_v1.tex",
+        files,
+      }),
+    ).toBe("main_v2.tex");
+
+    // Active file is .bib and no lastCompile -> fall back to projectMainFile
+    expect(
+      resolveCompileTarget({
+        activeFilePath: "refs.bib",
+        activeContent: "@article{a, title={A}}",
+        lastCompileMainFile: null,
+        projectMainFile: "main_v1.tex",
+        files,
+      }),
+    ).toBe("main_v1.tex");
+
+    // Missing stored mainFile -> return undefined for server fallback
+    expect(
+      resolveCompileTarget({
+        activeFilePath: "refs.bib",
+        activeContent: "@article{a}",
+        lastCompileMainFile: "deleted.tex",
+        projectMainFile: "also-deleted.tex",
+        files,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("renders custom compiler menu trigger without native select", () => {
+    const html = renderToStaticMarkup(
+      createElement(LatexCompilerMenu, {
+        value: "xelatex",
+        onChange: vi.fn(),
+      }),
+    );
+    expect(html).toContain("data-latex-compiler");
+    expect(html).toContain("xelatex");
+    expect(html).not.toContain("<select");
+  });
+
+  it("parses and builds hierarchical LaTeX outline and tracks active cursor section", () => {
+    const tex = [
+      "\\documentclass{article}",
+      "% \\section{Commented Out}",
+      "\\begin{document}",
+      "\\section{Introduction}",
+      "Some text.",
+      "\\subsection[Short]{Background and \\textbf{Context}}",
+      "More text.",
+      "\\subsubsection*{Details}",
+      "\\section{Experiments}",
+      "\\paragraph{Setup.}",
+      "\\end{document}",
+    ].join("\n");
+
+    const items = parseLatexOutline(tex);
+    expect(items.map((it) => `${it.command}:${it.title}@${it.line}`)).toEqual([
+      "section:Introduction@4",
+      "subsection:Background and Context@6",
+      "subsubsection:Details@8",
+      "section:Experiments@9",
+      "paragraph:Setup.@10",
+    ]);
+
+    const tree = buildOutlineTree(items);
+    expect(tree).toHaveLength(2);
+    expect(tree[0]!.children).toHaveLength(1);
+    expect(tree[0]!.children[0]!.children).toHaveLength(1);
+    expect(tree[1]!.children).toHaveLength(1);
+
+    expect(findActiveOutlineId(items, 2)).toBeNull();
+    expect(findActiveOutlineId(items, 5)).toBe(items[0]!.id);
+    expect(findActiveOutlineId(items, 7)).toBe(items[1]!.id);
+    expect(findActiveOutlineId(items, 10)).toBe(items[4]!.id);
+
+    const html = renderToStaticMarkup(
+      createElement(LatexOutline, {
+        content: tex,
+        isTex: true,
+        cursorLine: 7,
+        collapsed: false,
+        onToggleCollapse: vi.fn(),
+        onSelectLine: vi.fn(),
+      }),
+    );
+    expect(html).toContain("data-latex-outline");
+    expect(html).toContain('data-latex-outline-item="6"');
+    expect(html).toContain('data-active="true"');
+  });
+
+  it("parses LaTeX into lossless visual blocks and serializes edits without corrupting surrounding TeX", () => {
+    const tex = [
+      "\\documentclass{article}",
+      "\\title{Role-Conditioned Memory}",
+      "\\author{Anonymous ACL Submission}",
+      "\\begin{document}",
+      "\\maketitle",
+      "\\begin{abstract}",
+      "We propose \\textbf{RCM} with $O(n)$ cost.",
+      "\\end{abstract}",
+      "\\section{Method}",
+      "A paragraph with \\textit{italic} and \\texttt{code}.",
+      "\\begin{itemize}",
+      "  \\item First point",
+      "  \\item Second point",
+      "\\end{itemize}",
+      "\\begin{equation}",
+      "E = mc^2",
+      "\\end{equation}",
+      "\\end{document}",
+      "",
+    ].join("\n");
+
+    const blocks = parseLatexVisualBlocks(tex);
+    // Strict lossless round-trip guarantee
+    expect(blocks.map((b) => b.raw).join("")).toBe(tex);
+
+    const kinds = blocks.filter((b) => !(b.kind === "raw" && b.raw.trim() === "")).map((b) => b.kind);
+    expect(kinds).toEqual([
+      "preamble",
+      "title",
+      "author",
+      "preamble",
+      "raw",
+      "abstract",
+      "heading",
+      "paragraph",
+      "list",
+      "math",
+      "raw",
+    ]);
+
+    const heading = blocks.find((b) => b.kind === "heading")!;
+    expect(serializeBlockEdit(heading, "Our Method")).toBe("\\section{Our Method}\n");
+
+    const list = blocks.find((b): b is ListBlock => b.kind === "list")!;
+    expect(serializeListItemEdit(list, 1, "Updated second")).toContain("\\item Updated second");
+
+    const inline = parseInlineLatex("We propose \\textbf{RCM} with $O(n)$ and \\cite{vaswani}.");
+    expect(inline.map((tok) => tok.kind)).toEqual(["text", "bold", "text", "math", "text", "cite", "text"]);
+
+    const visualHtml = renderToStaticMarkup(
+      createElement(LatexVisualEditor, {
+        content: tex,
+        readOnly: false,
+        onApplyEdit: vi.fn(),
+      }),
+    );
+    expect(visualHtml).toContain("data-latex-visual-editor");
+    expect(visualHtml).toContain("Role-Conditioned Memory");
+    expect(visualHtml).toContain("Anonymous ACL Submission");
+    expect(visualHtml).toContain('data-visual-kind="abstract"');
+    expect(visualHtml).toContain('data-visual-kind="math"');
+    expect(visualHtml).toContain('data-visual-kind="list"');
   });
 });

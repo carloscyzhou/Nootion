@@ -28,6 +28,37 @@ export function isBibFile(path: string): boolean {
   return BIB_EXT.test(path);
 }
 
+/** Whether a TeX source contains a non-commented `\documentclass` declaration. */
+export function hasDocumentClass(content: string | null | undefined): boolean {
+  if (!content) return false;
+  return /^[^%\n]*\\documentclass\b/m.test(content);
+}
+
+/**
+ * Determines which `.tex` file should be compiled when the user triggers Compile:
+ * 1. If the currently open file is a `.tex` file containing `\documentclass`, compile it directly.
+ * 2. Otherwise fall back to the last compiled main file (if it still exists as a text `.tex` file).
+ * 3. Otherwise fall back to the project's stored `mainFile` (if it still exists as a text `.tex` file).
+ * 4. Otherwise return `undefined` so the server picks the first `.tex` file containing `\documentclass`.
+ */
+export function resolveCompileTarget(opts: {
+  activeFilePath: string | null;
+  activeContent: string | null;
+  lastCompileMainFile: string | null | undefined;
+  projectMainFile: string | null | undefined;
+  files: Pick<LatexFile, "path" | "kind">[];
+}): string | undefined {
+  const { activeFilePath, activeContent, lastCompileMainFile, projectMainFile, files } = opts;
+  if (activeFilePath && isTexFile(activeFilePath) && hasDocumentClass(activeContent)) {
+    return activeFilePath;
+  }
+  const hasTex = (p: string | null | undefined): p is string =>
+    !!p && isTexFile(p) && files.some((f) => f.kind === "text" && f.path === p);
+  if (hasTex(lastCompileMainFile)) return lastCompileMainFile;
+  if (hasTex(projectMainFile)) return projectMainFile;
+  return undefined;
+}
+
 export function parentDir(path: string): string {
   const idx = path.lastIndexOf("/");
   return idx < 0 ? "" : path.slice(0, idx);
