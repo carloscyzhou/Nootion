@@ -4729,4 +4729,8 @@ export const fr: Messages = {
   "latex.recompile": "Recompiler",
   "latex.staleBanner": "Le PDF est obsolète. Veuillez recompiler.",
   "latex.staleBannerFrom": "Le PDF est obsolète (depuis {file}). Veuillez recompiler.",
+  "latex.compileNotTex": "Le fichier actuel « {file} » n’est pas un fichier .tex compilable. Passez sur un fichier .tex principal pour compiler.",
+  "latex.compileMissingDocClass": "Le fichier actuel « {file} » ne contient pas \\documentclass et ne peut pas être compilé directement. Passez sur un fichier .tex principal pour compiler.",
+  "latex.compileNoFile": "Ouvrez un fichier .tex principal contenant \\documentclass avant de compiler.",
+  "latex.publicReadOnly": "Lecture seule",
 };

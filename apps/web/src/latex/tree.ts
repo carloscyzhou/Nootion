@@ -34,29 +34,29 @@ export function hasDocumentClass(content: string | null | undefined): boolean {
   return /^[^%\n]*\\documentclass\b/m.test(content);
 }
 
+export type CompileTargetResult =
+  | { ok: true; mainFile: string }
+  | { ok: false; reason: "noFile" | "notTex" | "missingDocumentClass"; filePath: string | null };
+
 /**
- * Determines which `.tex` file should be compiled when the user triggers Compile:
- * 1. If the currently open file is a `.tex` file containing `\documentclass`, compile it directly.
- * 2. Otherwise fall back to the last compiled main file (if it still exists as a text `.tex` file).
- * 3. Otherwise fall back to the project's stored `mainFile` (if it still exists as a text `.tex` file).
- * 4. Otherwise return `undefined` so the server picks the first `.tex` file containing `\documentclass`.
+ * Validates whether the currently open file can be compiled directly.
+ * Never silently falls back to another file: only a `.tex` text file containing `\documentclass` is compilable.
  */
 export function resolveCompileTarget(opts: {
-  activeFilePath: string | null;
+  activeFile: Pick<LatexFile, "path" | "kind"> | null;
   activeContent: string | null;
-  lastCompileMainFile: string | null | undefined;
-  projectMainFile: string | null | undefined;
-  files: Pick<LatexFile, "path" | "kind">[];
-}): string | undefined {
-  const { activeFilePath, activeContent, lastCompileMainFile, projectMainFile, files } = opts;
-  if (activeFilePath && isTexFile(activeFilePath) && hasDocumentClass(activeContent)) {
-    return activeFilePath;
+}): CompileTargetResult {
+  const { activeFile, activeContent } = opts;
+  if (!activeFile || activeFile.kind === "folder") {
+    return { ok: false, reason: "noFile", filePath: null };
   }
-  const hasTex = (p: string | null | undefined): p is string =>
-    !!p && isTexFile(p) && files.some((f) => f.kind === "text" && f.path === p);
-  if (hasTex(lastCompileMainFile)) return lastCompileMainFile;
-  if (hasTex(projectMainFile)) return projectMainFile;
-  return undefined;
+  if (activeFile.kind !== "text" || !isTexFile(activeFile.path)) {
+    return { ok: false, reason: "notTex", filePath: activeFile.path };
+  }
+  if (!hasDocumentClass(activeContent)) {
+    return { ok: false, reason: "missingDocumentClass", filePath: activeFile.path };
+  }
+  return { ok: true, mainFile: activeFile.path };
 }
 
 export type LatexStaleState =

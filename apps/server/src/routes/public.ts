@@ -1,8 +1,10 @@
+import yazl from "yazl";
 import type { FastifyPluginAsync, FastifyReply, FastifyRequest } from "fastify";
-import { eq, inArray } from "drizzle-orm";
-import { attachments, pages, publicLinks } from "../db/schema.js";
+import { and, eq, inArray } from "drizzle-orm";
+import { attachments, latexCompiles, pages, publicLinks } from "../db/schema.js";
 import { sendAttachment } from "../attachments.js";
-import type { ProseMirrorNode } from "../collab.js";
+import { readLatexCollabText, type ProseMirrorNode } from "../collab.js";
+import { safeName } from "../export.js";
 import { HttpError, notFound, parseBody } from "../http.js";
 import { verifyPassword } from "../auth/password.js";
 import { isExpired, requireOpen, setUnlockCookie, tooManyAttempts, unlockLimiter } from "../public-access.js";
@@ -10,8 +12,40 @@ import { getChain, getPageRole, isTrashed } from "../permissions.js";
 import { inlineSyncedBlocks } from "../synced-blocks.js";
 import { getPageMeta, listDescendants, inTree, toSummary } from "../pages.js";
 import { enrichRows, listProperties, listViews, loadDatabase, toRow } from "../databases.js";
-import { atLeast, calendarSources, publicLinkUnlockInput, SITE_SEARCH_LIMIT, t, type PublicSiteSearchResult } from "@nootion/shared";
+import {
+  compilingLatexPages,
+  hasLatexDocumentClass,
+  isLatexTexPath,
+  latestLatexPdf,
+  latestLatexPdfFile,
+  latexFile,
+  latexProject,
+  latexSources,
+  listLatexCompiles,
+  listLatexFiles,
+  publicLatexPdfUrl,
+  readLatexSynctex,
+  saveLatexCompile,
+  toLatexCompile,
+  toLatexFile,
+} from "../latex.js";
+import { compileLatex } from "../latex-engine.js";
+import { synctexForward, synctexReverse } from "../latex-parse.js";
+import {
+  atLeast,
+  calendarSources,
+  compileLatexInput,
+  latexForwardQuery,
+  latexPathQuery,
+  latexReverseQuery,
+  publicLinkUnlockInput,
+  SITE_SEARCH_LIMIT,
+  t,
+  type LatexProjectResponse,
+  type PublicSiteSearchResult,
+} from "@nootion/shared";
 import { isSite, siteView } from "../sites.js";
+import { attachmentHeader } from "./databases.js";
 import { ftsQuery } from "./search.js";
 
 /** Read-only access through a public link. No account needed. */
@@ -219,4 +253,125 @@ export const publicRoutes: FastifyPluginAsync = async (app) => {
     if (!a || !inScope(link, a.pageId)) throw notFound();
     return sendAttachment(reply, app.config.dataDir, a, false, req.headers.range, req.query.embed !== undefined);
   });
+
+  // --- Read-only LaTeX project access (view files, PDF, SyncTeX, and rate-limited read-only compile) ---
+
+  const resolveLatex = (req: FastifyRequest<{ Params: { token: string; pageId: string } }>, reply: FastifyReply) => {
+    const link = resolve(req, reply);
+    if (!inScope(link, req.params.pageId)) throw notFound();
+    const meta = getPageMeta(db, req.params.pageId);
+    if (!meta || meta.kind !== "latex") throw notFound();
+    return { link, page: meta };
+  };
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/latex/:pageId", async (req, reply): Promise<LatexProjectResponse> => {
+    const { link, page } = resolveLatex(req, reply);
+    const pdfUrl = publicLatexPdfUrl(link.token);
+    const latest = latestLatexPdf(db, page.id);
+    return {
+      project: latexProject(db, page.id),
+      files: listLatexFiles(db, page.id),
+      lastCompile: listLatexCompiles(db, page.id, pdfUrl)[0] ?? null,
+      pdf: latest ? { url: pdfUrl(latest), size: latest.pdfSize ?? 0, compileId: latest.id } : null,
+      compiling: compilingLatexPages.has(page.id),
+    };
+  });
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/latex/:pageId/file", async (req, reply) => {
+    const { page } = resolveLatex(req, reply);
+    const row = latexFile(db, page.id, parseBody(latexPathQuery, req.query).path);
+    const liveContent = row.kind === "text" ? readLatexCollabText(app.collab, page.id, row.path) : undefined;
+    return { file: { ...toLatexFile(row), content: liveContent ?? row.content } };
+  });
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/latex/:pageId/raw", async (req, reply) => {
+    const { page } = resolveLatex(req, reply);
+    const row = latexFile(db, page.id, parseBody(latexPathQuery, req.query).path);
+    const filename = row.path.split("/").pop()!;
+    if (row.kind === "folder") throw new HttpError(400, "is_folder", t("latex.error.badPath", { path: row.path }));
+    if (row.kind === "text") {
+      return reply.header("content-type", "text/plain; charset=utf-8").header("content-disposition", attachmentHeader(filename)).send(row.content);
+    }
+    return sendAttachment(reply, app.config.dataDir, { id: row.fileId!, filename, mimeType: row.mimeType! }, false, req.headers.range);
+  });
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/latex/:pageId/export", async (req, reply) => {
+    const { page } = resolveLatex(req, reply);
+    const zip = new yazl.ZipFile();
+    for (const f of latexSources(db, app.config.dataDir, page.id, (p) => readLatexCollabText(app.collab, page.id, p))) {
+      if (f.kind === "folder") zip.addEmptyDirectory(f.path);
+      else zip.addBuffer(Buffer.from((await f.data()) ?? ""), f.path);
+    }
+    zip.end();
+    return reply
+      .header("content-type", "application/zip")
+      .header("content-disposition", attachmentHeader(`${safeName(page.title)}.zip`))
+      .send(zip.outputStream);
+  });
+
+  app.get<{ Params: { token: string; pageId: string }; Querystring: { download?: string } }>("/:token/latex/:pageId/pdf", async (req, reply) => {
+    const { page } = resolveLatex(req, reply);
+    return sendAttachment(reply, app.config.dataDir, latestLatexPdfFile(db, page), req.query.download !== undefined, req.headers.range);
+  });
+
+  app.get<{ Params: { token: string; pageId: string; compileId: string } }>("/:token/latex/:pageId/compiles/:compileId", async (req, reply) => {
+    const { link, page } = resolveLatex(req, reply);
+    const row = db
+      .select()
+      .from(latexCompiles)
+      .where(and(eq(latexCompiles.pageId, page.id), eq(latexCompiles.id, req.params.compileId)))
+      .get();
+    if (!row) throw notFound();
+    return { compile: toLatexCompile(row, publicLatexPdfUrl(link.token)), log: row.log };
+  });
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/latex/:pageId/synctex/forward", async (req, reply) => {
+    const { page } = resolveLatex(req, reply);
+    const { file, line } = parseBody(latexForwardQuery, req.query);
+    return { places: synctexForward(await readLatexSynctex(db, app.config.dataDir, page.id), file, line) };
+  });
+
+  app.get<{ Params: { token: string; pageId: string } }>("/:token/latex/:pageId/synctex/reverse", async (req, reply) => {
+    const { page } = resolveLatex(req, reply);
+    const q = parseBody(latexReverseQuery, req.query);
+    return { source: synctexReverse(await readLatexSynctex(db, app.config.dataDir, page.id), q.page, q.x, q.y) };
+  });
+
+  app.post<{ Params: { token: string; pageId: string } }>(
+    "/:token/latex/:pageId/compile",
+    { config: { rateLimit: { max: 10, timeWindow: "1 minute" } } },
+    async (req, reply) => {
+      const { link, page } = resolveLatex(req, reply);
+      const input = parseBody(compileLatexInput, req.body ?? {});
+      const project = latexProject(db, page.id);
+      const mainFile = input.mainFile ?? project.mainFile;
+      const row = latexFile(db, page.id, mainFile);
+      const fileLabel = mainFile.split("/").pop() ?? mainFile;
+      if (row.kind !== "text" || !isLatexTexPath(mainFile)) {
+        throw new HttpError(400, "not_tex", t("latex.compileNotTex", { file: fileLabel }));
+      }
+      const content = readLatexCollabText(app.collab, page.id, mainFile) ?? row.content;
+      if (!hasLatexDocumentClass(content)) {
+        throw new HttpError(400, "missing_documentclass", t("latex.compileMissingDocClass", { file: fileLabel }));
+      }
+      // Read-only compile: always use the project's configured compiler and never mutate project settings.
+      const compiler = project.compiler;
+      if (compilingLatexPages.has(page.id)) throw new HttpError(409, "compiling", t("latex.error.compiling"));
+      compilingLatexPages.add(page.id);
+      try {
+        const run = await compileLatex(app.config, {
+          pageId: page.id,
+          compiler,
+          mainFile,
+          files: latexSources(db, app.config.dataDir, page.id, (p) => readLatexCollabText(app.collab, page.id, p)),
+        });
+        // Re-verify public link & page remain valid after compilation finishes.
+        resolveLatex(req, reply);
+        const { log: _log, ...saved } = await saveLatexCompile(db, app.config.dataDir, page.id, null, mainFile, compiler, run);
+        return { compile: toLatexCompile(saved, publicLatexPdfUrl(link.token)) };
+      } finally {
+        compilingLatexPages.delete(page.id);
+      }
+    },
+  );
 };

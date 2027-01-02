@@ -26,6 +26,7 @@ const TREE_DRAG_TYPE = "application/x-nootion-latex-path";
 
 interface LatexFileTreeProps {
   pageId: string;
+  publicToken?: string;
   files: LatexFile[];
   selectedPath: string | null;
   dirtyPaths: ReadonlySet<string>;
@@ -44,6 +45,7 @@ type PendingEdit = { mode: "rename" | "move"; path: string };
 
 export function LatexFileTree({
   pageId,
+  publicToken,
   files,
   selectedPath,
   dirtyPaths,
@@ -250,7 +252,7 @@ export function LatexFileTree({
             </>
           )}
           <a
-            href={latexExportUrl(pageId)}
+            href={latexExportUrl(pageId, publicToken)}
             download
             className={iconBtn}
             title={t("latex.exportZip")}

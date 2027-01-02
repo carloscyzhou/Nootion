@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -18,6 +18,8 @@ import { lockOf, PublicLock } from "./PublicLock";
 import { usePageFontFamily } from "../lib/fonts";
 import { domainSiteToken, publicPath } from "../lib/site";
 import { SiteLayout } from "./PublicSite";
+
+const LatexWorkbench = lazy(() => import("../latex/LatexWorkbench").then((m) => ({ default: m.LatexWorkbench })));
 
 /** Read-only view of a page published with a public link. Works without an account. */
 export function PublicPage() {
@@ -70,6 +72,13 @@ export function PublicPage() {
   }
   const { root, pages, site: siteView } = site.data!;
   const tree = buildTree([root, ...pages]);
+  const isLatex = page.data?.kind === "latex";
+
+  const latexBody = page.data ? (
+    <Suspense fallback={<div className="flex h-full items-center justify-center text-sm text-dim">{t("common.loading")}</div>}>
+      <LatexWorkbench key={page.data.id} page={page.data} publicToken={token} />
+    </Suspense>
+  ) : null;
 
   const body = (
     <>
@@ -108,13 +117,15 @@ export function PublicPage() {
   if (siteView)
     return (
       <SiteLayout site={siteView} token={token} tree={tree} root={root} currentId={currentId} pageTitle={page.data ? pageTitle(page.data.title) : null}>
-        {body}
+        {isLatex ? <div className="h-[calc(100dvh-3.5rem)] overflow-hidden">{latexBody}</div> : body}
       </SiteLayout>
     );
 
   // A single page needs no sidebar.
   if (!pages.length)
-    return (
+    return isLatex ? (
+      <main className="h-full overflow-hidden">{latexBody}</main>
+    ) : (
       <main className="h-full overflow-y-auto">
         {body}
         {footer}
@@ -128,9 +139,15 @@ export function PublicPage() {
         </div>
       }
     >
-      <MobileBar />
-      {body}
-      {footer}
+      {isLatex ? (
+        <div className="h-full overflow-hidden">{latexBody}</div>
+      ) : (
+        <>
+          <MobileBar />
+          {body}
+          {footer}
+        </>
+      )}
     </SidebarLayout>
   );
 }

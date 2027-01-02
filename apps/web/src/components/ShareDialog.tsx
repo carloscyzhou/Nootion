@@ -110,7 +110,7 @@ export function ShareDialog({ page, onClose }: { page: PageDetail; onClose: () =
     <Modal title={t("share.title")} onClose={onClose} wide contained>
       <section className="space-y-3">
         <form
-          className="flex gap-2"
+          className="flex items-center gap-2"
           onSubmit={(e) => {
             e.preventDefault();
             if (newUser) setShare.mutate({ userId: newUser, role: newRole });

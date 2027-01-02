@@ -8,7 +8,7 @@ const BY_EMAIL = "__email__";
 export const GROUP_PREFIX = "group:";
 export const pickedGroup = (value: string) => (value.startsWith(GROUP_PREFIX) ? value.slice(GROUP_PREFIX.length) : null);
 const input =
-  "min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-blue-500 dark:border-neutral-700 dark:bg-neutral-900";
+  "min-w-0 flex-1 rounded-md border border-neutral-300 bg-white px-3 py-1.5 text-sm outline-none focus:border-accent dark:border-neutral-700 dark:bg-neutral-900";
 
 /**
  * Picks someone to share with: one of the people the user already works with, or anyone else with an account,

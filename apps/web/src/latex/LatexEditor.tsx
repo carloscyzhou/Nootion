@@ -243,6 +243,7 @@ export interface LatexEditorHandle {
 interface LatexEditorProps {
   ref?: Ref<LatexEditorHandle>;
   pageId: string;
+  publicToken?: string;
   file: LatexFile | null;
   content: string | null;
   loading: boolean;
@@ -267,6 +268,7 @@ interface LatexEditorProps {
 export function LatexEditor({
   ref,
   pageId,
+  publicToken,
   file,
   content,
   loading,
@@ -338,9 +340,9 @@ export function LatexEditor({
   } | null>(null);
   const [fallbackReady, setFallbackReady] = useState(false);
 
-  // Connect Hocuspocus Yjs document for the currently open text file.
+  // Connect Hocuspocus Yjs document for the currently open text file (skipped for public read-only links).
   useEffect(() => {
-    if (!isText || !filePath || typeof window === "undefined" || typeof WebSocket === "undefined") {
+    if (publicToken || !isText || !filePath || typeof window === "undefined" || typeof WebSocket === "undefined") {
       setCollab(null);
       setFallbackReady(true);
       return;
@@ -396,7 +398,7 @@ export function LatexEditor({
       setCollab(null);
       onCollabStateRef.current?.({ connected: false, synced: false, unsynced: 0, peers: [] });
     };
-  }, [pageId, filePath, isText]);
+  }, [pageId, publicToken, filePath, isText]);
 
   const collabReady = !!collab?.synced;
   const canMountEditor = isText && (collabReady || (!loading && content !== null && fallbackReady));
@@ -635,7 +637,7 @@ export function LatexEditor({
   }
 
   if (file.kind === "binary") {
-    const url = latexRawUrl(pageId, file.path);
+    const url = latexRawUrl(pageId, file.path, publicToken);
     if (isImageFile(file)) {
       return (
         <div className="flex h-full min-w-0 flex-1 flex-col bg-canvas" data-latex-image-preview>

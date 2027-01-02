@@ -11,10 +11,16 @@ import type {
 } from "@nootion/shared";
 import { api, ApiError } from "../lib/api";
 
+const latexScope = (publicToken?: string) => publicToken ?? "auth";
+const latexApiBase = (pageId: string, publicToken?: string) =>
+  publicToken ? `/public/${encodeURIComponent(publicToken)}/latex/${pageId}` : `/latex/${pageId}`;
+const latexHttpBase = (pageId: string, publicToken?: string) => `/api${latexApiBase(pageId, publicToken)}`;
+
 export const latexKeys = {
-  project: (pageId: string) => ["latex", "project", pageId] as const,
-  file: (pageId: string, path: string) => ["latex", "file", pageId, path] as const,
-  compileLog: (pageId: string, compileId: string) => ["latex", "compile", pageId, compileId] as const,
+  project: (pageId: string, publicToken?: string) => ["latex", "project", latexScope(publicToken), pageId] as const,
+  file: (pageId: string, path: string, publicToken?: string) => ["latex", "file", latexScope(publicToken), pageId, path] as const,
+  compileLog: (pageId: string, compileId: string, publicToken?: string) =>
+    ["latex", "compile", latexScope(publicToken), pageId, compileId] as const,
   history: (pageId: string) => ["latex", "history", pageId] as const,
   versionDiff: (pageId: string, versionId: string, toId: string | null) =>
     ["latex", "history-diff", pageId, versionId, toId ?? "current"] as const,
@@ -24,27 +30,27 @@ export interface LatexFileContent extends LatexFile {
   content: string | null;
 }
 
-export function useLatexProject(pageId: string, enabled = true) {
+export function useLatexProject(pageId: string, enabled = true, publicToken?: string) {
   return useQuery({
-    queryKey: latexKeys.project(pageId),
-    queryFn: () => api<LatexProjectResponse>(`/latex/${pageId}`),
+    queryKey: latexKeys.project(pageId, publicToken),
+    queryFn: () => api<LatexProjectResponse>(latexApiBase(pageId, publicToken)),
     enabled: enabled && !!pageId,
   });
 }
 
-export function useLatexFile(pageId: string, path: string | null, enabled = true) {
+export function useLatexFile(pageId: string, path: string | null, enabled = true, publicToken?: string) {
   return useQuery({
-    queryKey: latexKeys.file(pageId, path ?? ""),
+    queryKey: latexKeys.file(pageId, path ?? "", publicToken),
     queryFn: () =>
-      api<{ file: LatexFileContent }>(`/latex/${pageId}/file?path=${encodeURIComponent(path!)}`).then((r) => r.file),
+      api<{ file: LatexFileContent }>(`${latexApiBase(pageId, publicToken)}/file?path=${encodeURIComponent(path!)}`).then((r) => r.file),
     enabled: enabled && !!pageId && !!path,
   });
 }
 
-export function useLatexCompileLog(pageId: string, compileId: string | null, enabled = true) {
+export function useLatexCompileLog(pageId: string, compileId: string | null, enabled = true, publicToken?: string) {
   return useQuery({
-    queryKey: latexKeys.compileLog(pageId, compileId ?? ""),
-    queryFn: () => api<{ compile: LatexCompile; log: string }>(`/latex/${pageId}/compiles/${compileId}`),
+    queryKey: latexKeys.compileLog(pageId, compileId ?? "", publicToken),
+    queryFn: () => api<{ compile: LatexCompile; log: string }>(`${latexApiBase(pageId, publicToken)}/compiles/${compileId}`),
     enabled: enabled && !!pageId && !!compileId,
   });
 }
@@ -81,8 +87,9 @@ export function deleteLatexFile(pageId: string, path: string) {
 export function compileLatexProject(
   pageId: string,
   input?: Partial<{ mainFile: string; compiler: LatexCompiler }>,
+  publicToken?: string,
 ) {
-  return api<{ compile: LatexCompile }>(`/latex/${pageId}/compile`, {
+  return api<{ compile: LatexCompile }>(`${latexApiBase(pageId, publicToken)}/compile`, {
     method: "POST",
     body: input ?? {},
     timeoutMs: 120_000,
@@ -118,15 +125,15 @@ export function importLatexZip(pageId: string, file: File, replace = false) {
   );
 }
 
-export function synctexForward(pageId: string, file: string, line: number) {
+export function synctexForward(pageId: string, file: string, line: number, publicToken?: string) {
   return api<{ places: LatexPdfPlace[] }>(
-    `/latex/${pageId}/synctex/forward?file=${encodeURIComponent(file)}&line=${line}`,
+    `${latexApiBase(pageId, publicToken)}/synctex/forward?file=${encodeURIComponent(file)}&line=${line}`,
   ).then((r) => r.places);
 }
 
-export function synctexReverse(pageId: string, page: number, x: number, y: number) {
+export function synctexReverse(pageId: string, page: number, x: number, y: number, publicToken?: string) {
   return api<{ source: { file: string; line: number } | null }>(
-    `/latex/${pageId}/synctex/reverse?page=${page}&x=${x}&y=${y}`,
+    `${latexApiBase(pageId, publicToken)}/synctex/reverse?page=${page}&x=${x}&y=${y}`,
   ).then((r) => r.source);
 }
 
@@ -164,12 +171,13 @@ export function restoreLatexVersionApi(pageId: string, versionId: string) {
   });
 }
 
-export const latexRawUrl = (pageId: string, path: string) =>
-  `/api/latex/${pageId}/raw?path=${encodeURIComponent(path)}`;
+export const latexRawUrl = (pageId: string, path: string, publicToken?: string) =>
+  `${latexHttpBase(pageId, publicToken)}/raw?path=${encodeURIComponent(path)}`;
 
-export const latexExportUrl = (pageId: string) => `/api/latex/${pageId}/export`;
+export const latexExportUrl = (pageId: string, publicToken?: string) => `${latexHttpBase(pageId, publicToken)}/export`;
 
-export const latexPdfUrl = (pageId: string, compileId?: string | null) =>
-  `/api/latex/${pageId}/pdf${compileId ? `?v=${encodeURIComponent(compileId)}` : ""}`;
+export const latexPdfUrl = (pageId: string, compileId?: string | null, publicToken?: string) =>
+  `${latexHttpBase(pageId, publicToken)}/pdf${compileId ? `?v=${encodeURIComponent(compileId)}` : ""}`;
 
-export const latexPdfDownloadUrl = (pageId: string) => `/api/latex/${pageId}/pdf?download=1`;
+export const latexPdfDownloadUrl = (pageId: string, publicToken?: string) =>
+  `${latexHttpBase(pageId, publicToken)}/pdf?download=1`;

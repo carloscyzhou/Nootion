@@ -26,6 +26,7 @@ import {
   type LatexCompiler,
   type LatexProblem,
   type PageDetail,
+  type PageSummary,
 } from "@nootion/shared";
 import { api } from "../lib/api";
 import { useSession } from "../lib/session";
@@ -63,7 +64,7 @@ import { LatexFileTree } from "./LatexFileTree";
 import { LatexHistoryDialog } from "./LatexHistoryDialog";
 import { LatexOutline } from "./LatexOutline";
 import { LatexPreview, type LatexPreviewHandle, type PdfSyncTarget } from "./LatexPreview";
-import { getCompileStaleState, isTexFile, joinLatexPath, resolveCompileTarget, resolveProblemFile } from "./tree";
+import { baseName, getCompileStaleState, isTexFile, joinLatexPath, resolveCompileTarget, resolveProblemFile } from "./tree";
 
 const TREE_WIDTH_KEY = "nootion.latex.treeWidth";
 const PREVIEW_RATIO_KEY = "nootion.latex.previewRatio";
@@ -82,21 +83,24 @@ function readNumber(key: string, fallback: number, min: number, max: number): nu
 
 type MobileTab = "files" | "editor" | "preview";
 
-export function LatexWorkbench({ page }: { page: PageDetail }) {
+export function LatexWorkbench({ page, publicToken }: { page: PageDetail | PageSummary; publicToken?: string }) {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const { user } = useSession();
   const refreshPages = useRefreshPages();
-  const workspacePages = useWorkspacePages(page.workspaceId);
+  const isPublic = !!publicToken;
+  const pageDetail = !isPublic && "role" in page ? page : null;
+  const workspacePages = useWorkspacePages(pageDetail?.workspaceId ?? "", !isPublic);
   const nameNewPages = useNameNewPages().enabled;
 
-  const canWrite = atLeast(page.role, "editor");
-  const canEdit = canWrite && !page.locked;
-  const canComment = atLeast(page.role, "commenter");
-  const canManage = page.role === "full";
+  const canWrite = !!pageDetail && atLeast(pageDetail.role, "editor");
+  const canEdit = canWrite && !pageDetail.locked;
+  const canCompile = isPublic || canEdit;
+  const canComment = !!pageDetail && atLeast(pageDetail.role, "commenter");
+  const canManage = pageDetail?.role === "full";
 
-  const projectQuery = useLatexProject(page.id);
-  const commentsQuery = useComments(page.id);
+  const projectQuery = useLatexProject(page.id, true, publicToken);
+  const commentsQuery = useComments(page.id, !isPublic);
   const data = projectQuery.data;
 
   const [title, setTitle] = useState(page.title);
@@ -176,7 +180,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     [data?.files, selectedPath],
   );
 
-  const fileQuery = useLatexFile(page.id, activeFile?.kind === "text" ? activeFile.path : null, activeFile?.kind === "text");
+  const fileQuery = useLatexFile(page.id, activeFile?.kind === "text" ? activeFile.path : null, activeFile?.kind === "text", publicToken);
 
   const activeContent = useMemo(() => {
     if (!activeFile || activeFile.kind !== "text") return null;
@@ -186,10 +190,11 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
 
   const effectiveActiveContent = liveContent ?? activeContent;
 
-  // Reset live content & cursor line when switching files.
+  // Reset live content, cursor line & transient banner error when switching files.
   useEffect(() => {
     setLiveContent(null);
     setCursorLine(1);
+    setBannerError(null);
   }, [selectedPath]);
 
   const dirtyPaths = useMemo(() => new Set(Object.keys(drafts)), [drafts]);
@@ -231,8 +236,8 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   }, [activeFile, commentsQuery.data]);
 
   const refreshProject = useCallback(async () => {
-    await qc.invalidateQueries({ queryKey: latexKeys.project(page.id) });
-  }, [qc, page.id]);
+    await qc.invalidateQueries({ queryKey: latexKeys.project(page.id, publicToken) });
+  }, [qc, page.id, publicToken]);
 
   const saveTitle = async () => {
     const next = title.trim();
@@ -266,26 +271,36 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   }, [drafts, page.id, qc, refreshProject]);
 
   const handleCompile = useCallback(async () => {
-    if (!canEdit || compiling) return;
+    if (!canCompile || compiling) return;
     setBannerError(null);
-    const savedOk = await flushDrafts();
-    if (!savedOk) return;
+    if (canEdit) {
+      const savedOk = await flushDrafts();
+      if (!savedOk) return;
+    }
+    if (activeFile?.kind === "text" && fileQuery.isLoading && effectiveActiveContent === null) return;
+    const target = resolveCompileTarget({
+      activeFile,
+      activeContent: effectiveActiveContent,
+    });
+    if (!target.ok) {
+      if (target.reason === "notTex" && target.filePath) {
+        setBannerError(t("latex.compileNotTex", { file: baseName(target.filePath) }));
+      } else if (target.reason === "missingDocumentClass" && target.filePath) {
+        setBannerError(t("latex.compileMissingDocClass", { file: baseName(target.filePath) }));
+      } else {
+        setBannerError(t("latex.compileNoFile"));
+      }
+      return;
+    }
     setCompiling(true);
     try {
-      const targetMain = resolveCompileTarget({
-        activeFilePath: activeFile?.kind === "text" ? activeFile.path : null,
-        activeContent: effectiveActiveContent,
-        lastCompileMainFile: data?.lastCompile?.mainFile,
-        projectMainFile: data?.project.mainFile,
-        files: data?.files ?? [],
-      });
-      const result: LatexCompile = await compileLatexProject(page.id, targetMain ? { mainFile: targetMain } : undefined);
+      const result: LatexCompile = await compileLatexProject(page.id, { mainFile: target.mainFile }, publicToken);
       setEditedSinceCompile(false);
-      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) => {
+      qc.setQueryData(latexKeys.project(page.id, publicToken), (prev: typeof data) => {
         if (!prev) return prev;
         return {
           ...prev,
-          project: targetMain ? { ...prev.project, mainFile: targetMain } : prev.project,
+          project: !isPublic ? { ...prev.project, mainFile: target.mainFile } : prev.project,
           lastCompile: result,
           pdf: result.pdf ? { ...result.pdf, compileId: result.id } : prev.pdf,
           compiling: false,
@@ -297,7 +312,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     } finally {
       setCompiling(false);
     }
-  }, [activeFile, canEdit, compiling, data?.files, data?.lastCompile?.mainFile, data?.project.mainFile, effectiveActiveContent, flushDrafts, page.id, qc, refreshProject]);
+  }, [activeFile, canCompile, canEdit, compiling, effectiveActiveContent, fileQuery.isLoading, flushDrafts, isPublic, page.id, publicToken, qc, refreshProject]);
 
   // Global Cmd/Ctrl+S shortcut when focus is outside CodeMirror.
   useEffect(() => {
@@ -430,7 +445,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
       if (!data?.pdf) return;
       setBannerError(null);
       try {
-        const places = await synctexForward(page.id, filePath, line);
+        const places = await synctexForward(page.id, filePath, line, publicToken);
         if (!places.length) {
           setBannerError(t("latex.synctexNoMatch"));
           return;
@@ -442,7 +457,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         setBannerError(e instanceof Error ? e.message : t("latex.synctexUnavailable"));
       }
     },
-    [data?.pdf, page.id],
+    [data?.pdf, page.id, publicToken],
   );
 
   const handleReverseSync = useCallback(
@@ -450,7 +465,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
       if (!data) return;
       setBannerError(null);
       try {
-        const source = await synctexReverse(page.id, pdfPage, xPt, yPt);
+        const source = await synctexReverse(page.id, pdfPage, xPt, yPt, publicToken);
         if (!source) {
           setBannerError(t("latex.synctexNoMatch"));
           return;
@@ -468,7 +483,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         setBannerError(e instanceof Error ? e.message : t("latex.synctexUnavailable"));
       }
     },
-    [data, page.id],
+    [data, page.id, publicToken],
   );
 
   const handleJumpToCommentLine = useCallback((filePath: string, line: number) => {
@@ -483,9 +498,9 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   }, []);
 
   const handleToggleLock = async () => {
-    if (!canWrite) return;
+    if (!canWrite || !pageDetail) return;
     try {
-      await api(`/pages/${page.id}`, { method: "PATCH", body: { locked: !page.locked } });
+      await api(`/pages/${page.id}`, { method: "PATCH", body: { locked: !pageDetail.locked } });
       await qc.invalidateQueries({ queryKey: keys.page(page.id) });
     } catch (e) {
       setBannerError(e instanceof Error ? e.message : String(e));
@@ -493,7 +508,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   };
 
   const handleTrashProject = async () => {
-    if (!(await confirmTrash(page, workspacePages.data ?? []))) return;
+    if (!pageDetail || !(await confirmTrash(pageDetail, workspacePages.data ?? []))) return;
     await api(`/pages/${page.id}`, { method: "DELETE" });
     await refreshPages();
     navigate("/");
@@ -699,13 +714,22 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             className="h-8 min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 text-sm font-semibold text-ink outline-none focus:bg-fill"
             data-latex-title
           />
-          <span className="hidden shrink-0 text-xs text-dim sm:inline" data-latex-save-state>
-            {saving || collabUnsynced > 0
-              ? t("latex.saving")
-              : dirtyPaths.size > 0
-                ? t("latex.unsaved")
-                : t("latex.saved")}
-          </span>
+          {isPublic ? (
+            <span
+              className="hidden shrink-0 rounded-md bg-fill px-2 py-0.5 text-xs text-dim sm:inline"
+              data-latex-public-badge
+            >
+              {t("latex.publicReadOnly")}
+            </span>
+          ) : (
+            <span className="hidden shrink-0 text-xs text-dim sm:inline" data-latex-save-state>
+              {saving || collabUnsynced > 0
+                ? t("latex.saving")
+                : dirtyPaths.size > 0
+                  ? t("latex.unsaved")
+                  : t("latex.saved")}
+            </span>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -720,7 +744,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             size="sm"
             variant="primary"
             className="w-32"
-            disabled={!canEdit || isCompiling}
+            disabled={!canCompile || isCompiling}
             onClick={() => void handleCompile()}
             title={`${staleState ? t("latex.recompile") : t("latex.compile")} (${shortcutHint})`}
             data-latex-compile
@@ -730,32 +754,36 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             <span className="truncate">{compileButtonLabel}</span>
           </Button>
 
-          <button
-            type="button"
-            onClick={() => setCommentsOpen((v) => !v)}
-            className={`relative inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink ${
-              commentsOpen ? "bg-fill text-ink" : ""
-            }`}
-            title={t("latex.commentsTitle")}
-            aria-label={t("latex.commentsTitle")}
-            data-latex-comments-open
-          >
-            <MessageSquare className="size-4" />
-            {openCommentCount > 0 && (
-              <span className="text-xs font-medium text-ink tabular-nums">{openCommentCount}</span>
-            )}
-          </button>
+          {!isPublic && (
+            <>
+              <button
+                type="button"
+                onClick={() => setCommentsOpen((v) => !v)}
+                className={`relative inline-flex h-8 shrink-0 items-center justify-center gap-1 rounded-lg px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink ${
+                  commentsOpen ? "bg-fill text-ink" : ""
+                }`}
+                title={t("latex.commentsTitle")}
+                aria-label={t("latex.commentsTitle")}
+                data-latex-comments-open
+              >
+                <MessageSquare className="size-4" />
+                {openCommentCount > 0 && (
+                  <span className="text-xs font-medium text-ink tabular-nums">{openCommentCount}</span>
+                )}
+              </button>
 
-          <button
-            type="button"
-            onClick={() => setHistoryOpen(true)}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink"
-            title={t("latex.historyTitle")}
-            aria-label={t("latex.historyTitle")}
-            data-latex-history-open
-          >
-            <History className="size-4" />
-          </button>
+              <button
+                type="button"
+                onClick={() => setHistoryOpen(true)}
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink"
+                title={t("latex.historyTitle")}
+                aria-label={t("latex.historyTitle")}
+                data-latex-history-open
+              >
+                <History className="size-4" />
+              </button>
+            </>
+          )}
 
           <button
             type="button"
@@ -783,30 +811,32 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             <PanelRight className="size-4" />
           </button>
 
-          <MoreMenu
-            label={t("page.options")}
-            placement="below"
-            icon={<MoreHorizontal className="size-4" />}
-            buttonClass="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink"
-            items={[
-              ...(canManage
-                ? [{ key: "share", label: t("share.button"), icon: <Share2 className="size-4" />, onClick: () => setSharing(true) }]
-                : []),
-              ...(canWrite
-                ? [
-                    {
-                      key: "lock",
-                      label: page.locked ? t("lock.unlockPage") : t("lock.lockPage"),
-                      icon: page.locked ? <LockOpen className="size-4" /> : <Lock className="size-4" />,
-                      onClick: () => void handleToggleLock(),
-                    },
-                  ]
-                : []),
-              ...(canManage
-                ? [{ key: "trash", label: t("page.trash"), icon: <Trash2 className="size-4 text-bad" />, onClick: () => void handleTrashProject() }]
-                : []),
-            ]}
-          />
+          {!isPublic && pageDetail && (
+            <MoreMenu
+              label={t("page.options")}
+              placement="below"
+              icon={<MoreHorizontal className="size-4" />}
+              buttonClass="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink"
+              items={[
+                ...(canManage
+                  ? [{ key: "share", label: t("share.button"), icon: <Share2 className="size-4" />, onClick: () => setSharing(true) }]
+                  : []),
+                ...(canWrite
+                  ? [
+                      {
+                        key: "lock",
+                        label: pageDetail.locked ? t("lock.unlockPage") : t("lock.lockPage"),
+                        icon: pageDetail.locked ? <LockOpen className="size-4" /> : <Lock className="size-4" />,
+                        onClick: () => void handleToggleLock(),
+                      },
+                    ]
+                  : []),
+                ...(canManage
+                  ? [{ key: "trash", label: t("page.trash"), icon: <Trash2 className="size-4 text-bad" />, onClick: () => void handleTrashProject() }]
+                  : []),
+              ]}
+            />
+          )}
         </div>
       </header>
 
@@ -881,6 +911,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             <div className="min-h-0 flex-1">
               <LatexFileTree
                 pageId={page.id}
+                publicToken={publicToken}
                 files={data.files}
                 selectedPath={selectedPath}
                 dirtyPaths={dirtyPaths}
@@ -916,6 +947,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             <div className="min-h-0 flex-1 overflow-hidden">
               <LatexFileTree
                 pageId={page.id}
+                publicToken={publicToken}
                 files={data.files}
                 selectedPath={selectedPath}
                 dirtyPaths={dirtyPaths}
@@ -979,6 +1011,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           <LatexEditor
             ref={editorRef}
             pageId={page.id}
+            publicToken={publicToken}
             file={activeFile}
             content={activeContent}
             loading={activeFile?.kind === "text" && fileQuery.isLoading && activeContent === null}
@@ -1064,11 +1097,13 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           <LatexPreview
             ref={previewRef}
             pageId={page.id}
+            publicToken={publicToken}
             pdf={data.pdf}
             lastCompile={data.lastCompile}
             compiling={isCompiling}
             stale={staleState}
             canEdit={canEdit}
+            canCompile={canCompile}
             syncTarget={pdfSyncTarget}
             onCompile={() => void handleCompile()}
             onJumpToProblem={handleJumpToProblem}
@@ -1077,7 +1112,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         </aside>
 
         {/* Inline comments slide-over / side panel */}
-        {commentsOpen && (
+        {!isPublic && commentsOpen && (
           <div className="fixed inset-y-0 right-0 z-40 flex w-full max-w-sm md:static md:z-auto md:w-auto md:max-w-none">
             <LatexCommentsPanel
               pageId={page.id}
@@ -1095,7 +1130,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         )}
       </div>
 
-      {historyOpen && (
+      {!isPublic && historyOpen && (
         <LatexHistoryDialog
           pageId={page.id}
           pageTitle={pageTitle(page.title)}
@@ -1112,7 +1147,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         />
       )}
 
-      {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
+      {!isPublic && pageDetail && sharing && <ShareDialog page={pageDetail} onClose={() => setSharing(false)} />}
     </div>
   );
 }
