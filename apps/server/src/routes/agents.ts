@@ -82,6 +82,7 @@ import { AGENT_INSIGHT_RANGES, type AgentInsightRange } from "@nootion/shared";
 import { listWorkspaceChanges, listWorkspaceTree, resolveLocalWorkspace } from "../agent-workspace.js";
 import { chatAgentId, openWorkspaceOrRemoteFile } from "../workspace-open.js";
 import { agentCallerIn, briefTask, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOthersTask, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
+import { ackCliSessionCleanup } from "../cli-session-cleanups.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { sendAttachment } from "../attachments.js";
@@ -263,6 +264,12 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const input = parseBody(agentHeartbeatInput, req.body ?? {});
     const { caller } = resolveDirectAgentCaller(app, req);
     return app.agentCollab.heartbeatAgent(caller, input);
+  });
+
+  app.post<{ Params: { cleanupId: string } }>("/agents/cli-session-cleanups/:cleanupId/ack", async (req) => {
+    const { caller } = resolveDirectAgentCaller(app, req);
+    if (caller.type !== "agent") throw new HttpError(403, "agent_token_required", "CLI session cleanup ack requires an agent token.");
+    return ackCliSessionCleanup(app, req.params.cleanupId, { agentIds: [caller.agentId] });
   });
 
   app.post("/agents/runner-accounts/sync", async (req) => {

@@ -212,7 +212,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET PATCH DELETE", /^\/api\/memory\/[^/]+$/],
   ["POST", /^\/api\/memory\/[^/]+\/supersede$/],
   // Multi-agent collaboration endpoints (token management & space safety settings mutations stay human-only).
-  ["GET POST", /^\/api\/agents\/(register|heartbeat|runner-accounts\/sync|whoami|stream|ws|join|leave|wait|spawn|conversations)$/],
+  ["GET POST", /^\/api\/agents\/(register|heartbeat|runner-accounts\/sync|whoami|stream|ws|join|leave|wait|spawn|conversations|cli-session-cleanups\/[^/]+\/ack)$/],
   ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects(\/[^/]+\/memory)?|runner-accounts|rules(\/history)?|schedules(\/[^/]+(\/runs)?)?|tasks(\/[^/]+(\/(context|tools|files|file|tree|relations))?)?|messages(\/(inbox|thread))?|chats\/(query|[^/]+\/(context|messages))))?$/],
   ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|rules(\/restore)?|schedules(\/[^/]+\/(pause|resume|cancel))?|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume|steer|rework|continue|relations))?|messages|chats\/[^/]+\/(summary|actions|activity|quota-handoff))$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects|chats|schedules)\/[^/]+$/],

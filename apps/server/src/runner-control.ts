@@ -27,6 +27,7 @@ import {
 import { hashToken } from "./auth/tokens.js";
 import { agentIdentities, agents, personalRunners, runnerAccounts, runnerCommands, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
+import { pendingCleanupsForRunner } from "./cli-session-cleanups.js";
 import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
@@ -495,7 +496,7 @@ export function createRunnerControl(app: FastifyInstance) {
     runner: typeof personalRunners.$inferSelect,
     input: RunnerHeartbeatInput,
     now = Date.now(),
-  ): { runner: PersonalRunnerInfo; commands: RunnerCommandInfo[] } {
+  ): { runner: PersonalRunnerInfo; commands: RunnerCommandInfo[]; cliSessionCleanups: import("@nootion/shared").CliSessionCleanupInfo[] } {
     const nowDate = new Date(now);
     const patch: Partial<typeof personalRunners.$inferInsert> = {
       status: "online",
@@ -515,7 +516,7 @@ export function createRunnerControl(app: FastifyInstance) {
     const commands = pendingForRunner(runner.id, now);
     if (boot) settleRestartCommands(runner.id, nowDate, boot, previousBoot, input.runnerVersion);
     const fresh = db.select().from(personalRunners).where(eq(personalRunners.id, runner.id)).get()!;
-    return { runner: toRunnerInfo(fresh, now), commands };
+    return { runner: toRunnerInfo(fresh, now), commands, cliSessionCleanups: pendingCleanupsForRunner(app, runner.id) };
   }
 
   /** Marks a restart or update finished once the runner is back, so the page does not keep a spinner. */
@@ -561,14 +562,15 @@ export function createRunnerControl(app: FastifyInstance) {
     runner: typeof personalRunners.$inferSelect,
     timeoutMs = 20_000,
     signal?: AbortSignal,
-  ): Promise<{ commands: RunnerCommandInfo[] }> {
+  ): Promise<{ commands: RunnerCommandInfo[]; cliSessionCleanups: import("@nootion/shared").CliSessionCleanupInfo[] }> {
     const nowDate = new Date();
     db.update(personalRunners)
       .set({ status: "online", lastSeenAt: nowDate, updatedAt: nowDate })
       .where(eq(personalRunners.id, runner.id))
       .run();
     const immediate = pendingForRunner(runner.id);
-    if (immediate.length > 0 || stopped || timeoutMs <= 0) return { commands: immediate };
+    const cleanups = pendingCleanupsForRunner(app, runner.id);
+    if (immediate.length > 0 || cleanups.length > 0 || stopped || timeoutMs <= 0) return { commands: immediate, cliSessionCleanups: cleanups };
 
     await new Promise<void>((resolve) => {
       let done = false;
@@ -599,7 +601,10 @@ export function createRunnerControl(app: FastifyInstance) {
       .from(personalRunners)
       .where(and(eq(personalRunners.id, runner.id), isNull(personalRunners.revokedAt)))
       .get();
-    return { commands: stillActive ? pendingForRunner(runner.id) : [] };
+    return {
+      commands: stillActive ? pendingForRunner(runner.id) : [],
+      cliSessionCleanups: stillActive ? pendingCleanupsForRunner(app, runner.id) : [],
+    };
   }
 
   function updateCommandFromRunner(
@@ -1128,6 +1133,7 @@ export function createRunnerControl(app: FastifyInstance) {
     persistAccountProxy,
     runnerProxyOf,
     dispatchAccountProxyIfOnline,
+    wakeRunner: wake,
     stop,
   };
 }

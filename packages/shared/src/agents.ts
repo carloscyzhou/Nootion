@@ -1882,6 +1882,8 @@ export const agentHeartbeatInput = z.object({
   currentTaskId: z.string().trim().min(1).max(64).nullable().optional(),
   /** Of a runner: the conversation that what was used is for. */
   chatId: z.string().trim().min(1).max(64).optional(),
+  /** CLI session of `chatId`, kept so a later delete can clean the local files. */
+  cliSessionId: z.string().trim().min(1).max(200).optional(),
   /** Latest turn's context window occupancy (tokens) for `chatId` (0 resets after compact/new session). */
   contextTokens: z.number().int().min(0).max(100_000_000).nullable().optional(),
   /** Model context window limit (tokens) for `chatId` (null when unknown or reset). */

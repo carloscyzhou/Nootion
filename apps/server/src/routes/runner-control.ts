@@ -12,6 +12,7 @@ import {
 import { createHash } from "node:crypto";
 import { runnerSource } from "../agent-pairing.js";
 import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { ackCliSessionCleanup } from "../cli-session-cleanups.js";
 import { RUNNER_BIND_CODE, runnerBindScript } from "../runner-control.js";
 
 /** Strictly requires an authenticated human web session (never an API token or agent token). */
@@ -123,6 +124,12 @@ export const runnerControlRoutes: FastifyPluginAsync = async (app) => {
     const runner = app.runnerControl.authenticateRunner(extractBearer(req));
     const input = parseBody(runnerCommandUpdateInput, req.body ?? {});
     return app.runnerControl.updateCommandFromRunner(runner, req.params.commandId, input);
+  });
+
+  app.post<{ Params: { cleanupId: string } }>("/runner/cli-session-cleanups/:cleanupId/ack", async (req, reply) => {
+    reply.header("cache-control", "no-store");
+    const runner = app.runnerControl.authenticateRunner(extractBearer(req));
+    return ackCliSessionCleanup(app, req.params.cleanupId, { runnerId: runner.id });
   });
 
   app.post("/runner/accounts/connect", async (req, reply) => {

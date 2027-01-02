@@ -70,6 +70,7 @@ import { agentFilesOf } from "./agent-files.js";
 import { requestedSkillsOf } from "./skills.js";
 import { usageList } from "./agent-usage.js";
 import { agentChatArchives, agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
+import { enqueueChatCliSessionCleanups, priorChatCliSession } from "./cli-session-cleanups.js";
 import { HttpError } from "./http.js";
 import { withLocale } from "./i18n.js";
 import { avatarUrl } from "./users.js";
@@ -1304,7 +1305,15 @@ export function createAgentChats(app: FastifyInstance) {
 
     /** For good, with all that was said in it. The tasks made in it stay. */
     remove(caller: AgentCaller, spaceId: string, id: string): void {
-      own(caller, spaceId, id);
+      const chat = own(caller, spaceId, id);
+      const agentIds = db
+        .select({ fromAgentId: agentMessages.fromAgentId, toAgentId: agentMessages.toAgentId })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), or(inArray(agentMessages.threadId, [threadOf(id), oldThreadOf(id)]), like(agentMessages.threadId, `${branchPrefixOf(id)}%`))))
+        .all()
+        .flatMap((m) => [m.fromAgentId, m.toAgentId])
+        .filter((agentId): agentId is string => !!agentId);
+      enqueueChatCliSessionCleanups(app, chat, agentIds);
       db.transaction((tx) => {
         tx.delete(agentMessages)
           .where(and(eq(agentMessages.spaceId, spaceId), or(inArray(agentMessages.threadId, [threadOf(id), oldThreadOf(id)]), like(agentMessages.threadId, `${branchPrefixOf(id)}%`))))
@@ -2337,6 +2346,7 @@ export function createAgentChats(app: FastifyInstance) {
           .sort((a, b) => (b.finishedAt ?? b.updatedAt).localeCompare(a.finishedAt ?? a.updatedAt))
           .slice(0, 10)
           .map((x) => ({ id: x.id, title: x.title, agent: x.assigneeName, finishedAt: x.finishedAt, summary: trimReceiptText(x.resultSummary, 160) })),
+        ...(caller.type === "agent" ? { priorCliSession: priorChatCliSession(app, id, caller.agentId) } : {}),
         recentCancelledTasks: allTasks
           .filter((x) => x.status === "cancelled")
           .sort((a, b) => (b.finishedAt ?? b.updatedAt).localeCompare(a.finishedAt ?? a.updatedAt))
