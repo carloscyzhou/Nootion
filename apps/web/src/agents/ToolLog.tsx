@@ -825,6 +825,19 @@ export function scrollDeltaToClearBottom(
   return targetBottom > visibleBottom ? Math.ceil(targetBottom - visibleBottom) : 0;
 }
 
+function scrollChildIntoView(container: HTMLElement | null, child: HTMLElement) {
+  if (!container) return;
+  const cRect = container.getBoundingClientRect();
+  const rRect = child.getBoundingClientRect();
+  if (rRect.height > cRect.height) {
+    container.scrollTop += rRect.top - cRect.top;
+  } else if (rRect.bottom > cRect.bottom) {
+    container.scrollTop += rRect.bottom - cRect.bottom;
+  } else if (rRect.top < cRect.top) {
+    container.scrollTop -= cRect.top - rRect.top;
+  }
+}
+
 function revealAboveStickyDock(target: HTMLElement | null) {
   if (!target) return;
   const scroller = target.closest<HTMLElement>("[data-chat-scroller]");
@@ -923,7 +936,7 @@ export function ChatProcessLog({
     }
     if (row) {
       reveal.current = null;
-      row.scrollIntoView({ block: el && row.offsetHeight > el.clientHeight ? "start" : "end", behavior: "instant" });
+      scrollChildIntoView(el, row);
       revealAboveStickyDock(rootRef.current);
       return;
     }
