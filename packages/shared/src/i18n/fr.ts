@@ -3515,7 +3515,6 @@ export const fr: Messages = {
   "agents.task.giverReviews": "{name} (a donné la tâche)",
   "agents.task.youReview": "Vous (donnez la tâche)",
   "agents.lastUpdate": "Dernier rapport {time}",
-  "agents.reported": "Rapport",
   "agents.noReport": "Aucun rapport",
   "agents.stalled": "Aucun rapport d’exécution reçu depuis 5 minutes",
   "agents.activity.tools": "{count} appels au total",

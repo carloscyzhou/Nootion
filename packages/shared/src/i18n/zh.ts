@@ -3424,7 +3424,6 @@ export const zh: Catalogue = {
   "agents.task.giverReviews": "{name}（派单人）",
   "agents.task.youReview": "我（派单人）",
   "agents.lastUpdate": "最新上报 {time}",
-  "agents.reported": "上报",
   "agents.noReport": "暂无上报",
   "agents.stalled": "已超过 5 分钟未收到任务执行上报",
   "agents.activity.tools": "累计工具调用 {count} 次",

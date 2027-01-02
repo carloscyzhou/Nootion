@@ -3512,7 +3512,6 @@ export const es: Catalogue = {
   "agents.task.giverReviews": "{name} (dio la tarea)",
   "agents.task.youReview": "Tú (das la tarea)",
   "agents.lastUpdate": "Último informe {time}",
-  "agents.reported": "Informe",
   "agents.noReport": "Sin informe",
   "agents.stalled": "No se ha recibido un informe de ejecución en 5 minutos",
   "agents.activity.tools": "{count} llamadas en total",

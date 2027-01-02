@@ -3487,7 +3487,6 @@ export const en = {
   "agents.task.giverReviews": "{name} (gave the task)",
   "agents.task.youReview": "You (you give the task)",
   "agents.lastUpdate": "Last report {time}",
-  "agents.reported": "Reported",
   "agents.noReport": "No report yet",
   "agents.stalled": "No task execution report received for 5 minutes",
   "agents.activity.tools": "{count} total calls",

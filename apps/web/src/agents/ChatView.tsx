@@ -3842,7 +3842,7 @@ function ChatTaskRows({ tasks, className }: { tasks: AgentTaskInfo[]; className:
               </span>
             )}
             <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
-              {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
+              {reportedAt ? <Ago at={reportedAt} /> : t("agents.noReport")}
             </span>
           </div>
           <TaskProgress task={x} />

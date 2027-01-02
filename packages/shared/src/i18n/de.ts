@@ -3516,7 +3516,6 @@ export const de: Catalogue = {
   "agents.task.giverReviews": "{name} (hat die Aufgabe gestellt)",
   "agents.task.youReview": "Du (stellst die Aufgabe)",
   "agents.lastUpdate": "Letzte Meldung {time}",
-  "agents.reported": "Gemeldet",
   "agents.noReport": "Keine Meldung",
   "agents.stalled": "Seit 5 Minuten keine Ausführungsmeldung empfangen",
   "agents.activity.tools": "{count} Aufrufe gesamt",
