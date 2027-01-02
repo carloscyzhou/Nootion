@@ -21,7 +21,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse, type TaskExecutionRound, type TaskRevision } from "@nootion/shared";
+import { chosenModel, leftOrHalf, LOW, projectRepositories, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse, type TaskExecutionRound, type TaskRevision } from "@nootion/shared";
 import { ErrorText, Modal } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { Empty } from "../ui/empty";
@@ -373,7 +373,8 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       {filesOpen && (
         <WorkspaceFilesDrawer
           spaceId={spaceId}
-          scope={{ kind: "task", id: task.id }}
+          scope={{ kind: "task", id: task.id, repository: task.project?.repository }}
+          repositories={projectRepositories(space.projects.find((p) => p.id === task.project?.id))}
           open={filesOpen}
           target={fileTarget}
           onSelectTarget={setFileTarget}

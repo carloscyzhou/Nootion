@@ -33,7 +33,8 @@ import { rollupProgress } from "../src/agents/CollaborationView";
 import { agentState, clock, kindName, loadOf, QuotaRing, quotaModelLayer, quotaRingWindows, quotaText } from "../src/agents/parts";
 import fs from "node:fs";
 import path from "node:path";
-import { matching } from "../src/agents/PageTree";
+import { inheritedPageIds, matching, togglePageId } from "../src/agents/PageTree";
+import { addProjectRepository, removeProjectRepository } from "../src/agents/ProjectDialog";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
 import { formatWorkDirBytes, keyLoginText, groupAccountsByRunnerAndCli, runnerNeedsUpdate, RunnerControlSection, RunnerAccountBlock, ThresholdModal, visibleRunnerCommand } from "../src/agents/RunnerControlSection";
@@ -481,6 +482,29 @@ it("shows an agent of several spaces once", () => {
   ]);
   expect(common(["x", "x"])).toBe("x");
   expect(common(["x", "y"])).toBeUndefined();
+});
+
+it("keeps explicit page checks when a parent is checked or cleared", () => {
+  const pages = [
+    { id: "root", parentId: null },
+    { id: "child", parentId: "root" },
+    { id: "leaf", parentId: "child" },
+    { id: "other", parentId: null },
+  ];
+  const chosen = togglePageId(["child", "other"], "root");
+  expect(chosen).toEqual(["child", "other", "root"]);
+  expect([...inheritedPageIds(pages, chosen)].sort()).toEqual(["child", "leaf"]);
+  expect(togglePageId(chosen, "root")).toEqual(["child", "other"]);
+  expect([...inheritedPageIds(pages, ["child"])]).toEqual(["leaf"]);
+});
+
+it("adds and removes repositories as peers", () => {
+  const added = addProjectRepository(["owner/app"], "https://github.com/owner/paper.git");
+  expect(added.ok).toBe(true);
+  expect(added.list).toEqual(["owner/app", "https://github.com/owner/paper.git"]);
+  expect(addProjectRepository(added.list, "owner/paper").ok).toBe(false);
+  expect(removeProjectRepository(added.list, 0)).toEqual(["https://github.com/owner/paper.git"]);
+  expect(removeProjectRepository(["owner/app"], 0)).toEqual([]);
 });
 
 it("finds pages in the tree with the ones above them", () => {

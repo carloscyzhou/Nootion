@@ -14,6 +14,28 @@ import { areaClass, Button, Picker, PickerList } from "./parts";
 import { RulesHistoryView } from "./RulesDialog";
 import { Pane, PaneFoot, Section } from "./Split";
 
+/**
+ * Adds one repository to the peer list. Duplicates and invalid addresses are refused.
+ * @param list Current repositories.
+ * @param raw Address typed or picked.
+ */
+export function addProjectRepository(list: string[], raw: string): { list: string[]; ok: boolean } {
+  const trimmed = raw.trim();
+  const key = repositoryKey(trimmed);
+  const keys = new Set(list.map(repositoryKey));
+  if (!trimmed || !key || trimmed.length > 500 || keys.has(key) || list.length >= 20) return { list, ok: false };
+  return { list: [...list, trimmed], ok: true };
+}
+
+/**
+ * Removes one repository by index. The last one may be removed.
+ * @param list Current repositories.
+ * @param index Row to drop.
+ */
+export function removeProjectRepository(list: string[], index: number): string[] {
+  return list.filter((_, i) => i !== index);
+}
+
 /** A project made, or changed: what all its tasks will have without being told again. */
 export function ProjectDialog({
   project,
@@ -94,7 +116,7 @@ function ProjectForm({
     retry: false,
   });
   const [refreshingRepos, setRefreshingRepos] = useState(false);
-  const [checkingRepo, setCheckingRepo] = useState(false);
+  const [checkingRepo, setCheckingRepo] = useState<string | null>(null);
   const [repoCheck, setRepoCheck] = useState<
     | { ok: true; name: string; private: boolean; canPush: boolean }
     | { ok: false; code: string; message: string }
@@ -105,13 +127,13 @@ function ProjectForm({
   const invalidateCheck = () => {
     checkId.current++;
     setRepoCheck(null);
-    setCheckingRepo(false);
+    setCheckingRepo(null);
   };
   const checkRepositoryAccess = async (raw: string) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
     const id = ++checkId.current;
-    setCheckingRepo(true);
+    setCheckingRepo(trimmed);
     setRepoCheck(null);
     try {
       const res = await api<
@@ -122,7 +144,7 @@ function ProjectForm({
     } catch (e) {
       if (id === checkId.current) setRepoCheck({ ok: false, code: "github_unreachable", message: e instanceof Error ? e.message : String(e) });
     } finally {
-      if (id === checkId.current) setCheckingRepo(false);
+      if (id === checkId.current) setCheckingRepo(null);
     }
   };
   const refreshGithubRepos = async () => {
@@ -145,8 +167,7 @@ function ProjectForm({
     color: project?.color ?? null,
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
-    repository: projectRepositories(project)[0] ?? "",
-    otherRepositories: projectRepositories(project).slice(1),
+    repositories: projectRepositories(project),
   });
   const [newRepository, setNewRepository] = useState("");
   const [badRepository, setBadRepository] = useState(false);
@@ -168,38 +189,29 @@ function ProjectForm({
   }, [rulesFullscreen, shown]);
 
   const hasGithubRepos = !!(githubRepos.data?.token && githubRepos.data.repos.length > 0);
-  const allRepositories = [draft.repository, ...draft.otherRepositories].map((value) => value.trim()).filter(Boolean);
+  const allRepositories = draft.repositories.map((value) => value.trim()).filter(Boolean);
 
   const toggleGithubRepo = (repoName: string) => {
     invalidateCheck();
     setBadRepository(false);
     const key = repositoryKey(repoName);
-    if (repositoryKey(draft.repository) === key) {
-      const [nextPrimary = "", ...rest] = draft.otherRepositories;
-      set({ repository: nextPrimary, otherRepositories: rest });
+    const index = draft.repositories.findIndex((value) => repositoryKey(value) === key);
+    if (index >= 0) {
+      set({ repositories: removeProjectRepository(draft.repositories, index) });
       return;
     }
-    if (draft.otherRepositories.some((value) => repositoryKey(value) === key)) {
-      set({ otherRepositories: draft.otherRepositories.filter((value) => repositoryKey(value) !== key) });
-      return;
-    }
-    if (allRepositories.length >= 20) return;
-    if (!draft.repository.trim()) set({ repository: repoName });
-    else set({ otherRepositories: [...draft.otherRepositories, repoName] });
+    const next = addProjectRepository(draft.repositories, repoName);
+    if (next.ok) set({ repositories: next.list });
   };
 
   const addOtherRepository = () => {
-    const trimmed = newRepository.trim();
-    if (!trimmed) return;
-    const key = repositoryKey(trimmed);
-    const existingKeys = new Set(allRepositories.map(repositoryKey));
-    if (!key || trimmed.length > 500 || existingKeys.has(key) || allRepositories.length >= 20) {
-      setBadRepository(true);
+    const next = addProjectRepository(draft.repositories, newRepository);
+    if (!next.ok) {
+      if (newRepository.trim()) setBadRepository(true);
       return;
     }
     setBadRepository(false);
-    if (!draft.repository.trim()) set({ repository: trimmed });
-    else set({ otherRepositories: [...draft.otherRepositories, trimmed] });
+    set({ repositories: next.list });
     setNewRepository("");
   };
 
@@ -207,8 +219,8 @@ function ProjectForm({
     <form
       onSubmit={(e) => {
         e.preventDefault();
-        const { repository, otherRepositories, ...fields } = draft;
-        const repositories = [repository, ...otherRepositories, newRepository].map((value) => value.trim()).filter(Boolean);
+        const { repositories: listed, ...fields } = draft;
+        const repositories = [...listed, newRepository].map((value) => value.trim()).filter(Boolean);
         const keys = repositories.map(repositoryKey);
         const known = repositories.length <= 20 && repositories.every((value) => value.length <= 500) && keys.every(Boolean) && new Set(keys).size === keys.length;
         setBadRepository(!known);
@@ -319,38 +331,43 @@ function ProjectForm({
                     />
                   </div>
                 )}
-                <div className="flex min-w-0 items-center gap-2.5 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
-                  <GitBranch size={15} className="shrink-0 text-dim" />
-                  <input
-                    value={draft.repository}
-                    maxLength={500}
-                    onChange={(e) => {
-                      setBadRepository(false);
-                      invalidateCheck();
-                      set({ repository: e.target.value });
-                    }}
-                    placeholder="owner/name or https://github.com/owner/name"
-                    aria-label={t("agents.project.repository")}
-                    aria-invalid={badRepository || undefined}
-                    className="w-full min-w-0 bg-transparent py-2.5 text-sm outline-none placeholder:text-dim"
-                    data-project-repository
-                  />
-                  {draft.repository.trim() && (
-                    <button
-                      type="button"
-                      disabled={checkingRepo}
-                      onClick={(e) => {
-                        e.preventDefault();
-                        void checkRepositoryAccess(draft.repository);
-                      }}
-                      className="inline-flex h-7 w-24 shrink-0 items-center justify-center gap-1 rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
-                      data-repo-check
-                    >
-                      {checkingRepo && <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />}
-                      <span className="truncate">{t(checkingRepo ? "github.checking" : "github.check")}</span>
-                    </button>
-                  )}
-                </div>
+                {draft.repositories.length > 0 && (
+                  <ul className="ag-scroll max-h-40 space-y-1.5 overflow-y-auto overscroll-contain" data-project-repositories>
+                    {draft.repositories.map((repo, index) => (
+                      <li key={`${repo}-${index}`} className="flex h-9 min-w-0 items-center gap-2 rounded-xl bg-fill px-3.5 text-sm text-ink" data-project-repository={index === 0 ? "" : undefined}>
+                        <GitBranch size={14} className="shrink-0 text-dim" aria-hidden />
+                        <span className="min-w-0 flex-1 truncate" title={repo}>{repo}</span>
+                        <button
+                          type="button"
+                          disabled={!!checkingRepo}
+                          onClick={(e) => {
+                            e.preventDefault();
+                            void checkRepositoryAccess(repo);
+                          }}
+                          className="inline-flex h-7 w-24 shrink-0 items-center justify-center gap-1 rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                          data-repo-check
+                        >
+                          {checkingRepo === repo && <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />}
+                          <span className="truncate">{t(checkingRepo === repo ? "github.checking" : "github.check")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBadRepository(false);
+                            invalidateCheck();
+                            set({ repositories: removeProjectRepository(draft.repositories, index) });
+                          }}
+                          aria-label={t("common.remove")}
+                          title={t("common.remove")}
+                          className="flex size-6 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                          data-project-remove-repository
+                        >
+                          <X size={13} aria-hidden />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 <div className="h-9 min-w-0 overflow-y-auto" role="status">
                   {repoCheck && (
                     <p
@@ -381,30 +398,8 @@ function ProjectForm({
                     </p>
                   )}
                 </div>
-                {draft.otherRepositories.length > 0 && (
-                  <ul className="space-y-1.5" data-project-other-repositories>
-                    {draft.otherRepositories.map((repo, index) => (
-                      <li key={`${repo}-${index}`} className="flex h-9 min-w-0 items-center gap-2 rounded-xl bg-fill px-3.5 text-sm text-ink">
-                        <GitBranch size={14} className="shrink-0 text-dim" aria-hidden />
-                        <span className="min-w-0 flex-1 truncate" title={repo}>{repo}</span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setBadRepository(false);
-                            set({ otherRepositories: draft.otherRepositories.filter((_, i) => i !== index) });
-                          }}
-                          aria-label={t("common.remove")}
-                          title={t("common.remove")}
-                          className="flex size-6 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
-                        >
-                          <X size={13} aria-hidden />
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                )}
                 {allRepositories.length < 20 && (
-                  <div className="mt-1.5 flex min-w-0 items-center gap-2 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+                  <div className="flex min-w-0 items-center gap-2 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
                     <Plus size={14} className="shrink-0 text-dim" aria-hidden />
                     <input
                       value={newRepository}
@@ -420,7 +415,7 @@ function ProjectForm({
                         }
                       }}
                       placeholder="owner/name or https://github.com/owner/name"
-                      aria-label={t("agents.project.otherRepositories")}
+                      aria-label={t("agents.project.addRepository")}
                       aria-invalid={badRepository || undefined}
                       className="h-9 w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-dim"
                       data-project-add-repository

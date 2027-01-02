@@ -125,7 +125,6 @@ export function AgentsPage() {
   // The projects opened or closed by hand; the one shown is open.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
   const [changes, setChanges] = useState<AgentProject | null>(null);
-  const [changesRepository, setChangesRepository] = useState("");
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   // On a phone the rail comes over the page.
   const [railOpen, setRailOpen] = useState(false);
@@ -462,7 +461,6 @@ export function AgentsPage() {
                   <IconButton label={t("agents.files.changes")} className="size-8 shrink-0" onClick={() => {
                     setRailOpen(false);
                     setFileTarget(null);
-                    setChangesRepository(projectRepositories(p)[0] ?? "");
                     setChanges(p);
                   }}>
                     <GitBranch size={16} />
@@ -754,21 +752,10 @@ export function AgentsPage() {
           )}
           {changes && (
             <WorkspaceFilesDrawer
-              key={`${changes.id}:${changesRepository}`}
+              key={changes.id}
               spaceId={changes.spaceId}
-              scope={{ kind: "chat", id: "new", projectId: changes.id, repository: changesRepository || undefined, projectHistory: true }}
-              repositoryPicker={projectRepositories(changes).length > 1 && (
-                <Picker
-                  label={t("agents.project.repository")}
-                  className="max-w-44"
-                  options={projectRepositories(changes).map((value) => ({ value, label: value }))}
-                  value={changesRepository}
-                  onChange={([value]) => {
-                    if (value) setChangesRepository(value);
-                    setFileTarget(null);
-                  }}
-                />
-              )}
+              scope={{ kind: "chat", id: "new", projectId: changes.id, repository: projectRepositories(changes)[0] || undefined, projectHistory: true }}
+              repositories={projectRepositories(changes)}
               open
               target={fileTarget}
               onSelectTarget={setFileTarget}

@@ -22,6 +22,7 @@ export async function openWorkspaceOrRemoteFile(
     filePath: string;
     commit?: string;
     agentId?: string | null;
+    repo?: string | null;
   },
 ): Promise<WorkspaceFileDetail> {
   const logPath = looksLikeNootionLog(opts.filePath);
@@ -37,7 +38,7 @@ export async function openWorkspaceOrRemoteFile(
   }
 
   try {
-    const remote = await readFromOwnerRunner(app, opts.viewerId, opts.agentId ?? null, opts.filePath);
+    const remote = await readFromOwnerRunner(app, opts.viewerId, opts.agentId ?? null, opts.filePath, opts.repo);
     if (remote) return remote;
   } catch (err) {
     if (logPath) {
@@ -101,10 +102,11 @@ async function readFromOwnerRunner(
   viewerId: string,
   agentId: string | null,
   filePath: string,
+  repo?: string | null,
 ): Promise<WorkspaceFileDetail | null> {
   const runnerId = runnerIdForViewer(app, viewerId, agentId);
   if (!runnerId) return null;
-  const command = app.runnerControl.enqueueFileRead(viewerId, runnerId, filePath);
+  const command = app.runnerControl.enqueueFileRead(viewerId, runnerId, filePath, Date.now(), repo);
   const done = await app.runnerControl.waitForCommand(viewerId, command.id, LOG_WAIT_MS);
   if (done.status !== "succeeded" || !done.result) {
     throw new HttpError(502, "runner_file_failed", done.error || "The runner could not read that file.");

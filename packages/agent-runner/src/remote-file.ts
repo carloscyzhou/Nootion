@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { repositoryKey } from "@nootion/shared";
 import { listAccounts } from "./accounts.js";
 
 /** Maximum bytes returned for one remote file (same cap as the server workspace reader). */
@@ -74,6 +76,31 @@ export function knownWorkspaceRoots(home = os.homedir()): string[] {
 }
 
 /**
+ * Whether `dir` is a checkout whose remote matches `repository`.
+ * @param dir Local checkout.
+ * @param repository Repository address or `owner/name`.
+ */
+export function checkoutMatchesRepo(dir: string, repository: string): boolean {
+  const wanted = repositoryKey(repository);
+  if (!wanted) return false;
+  try {
+    const remotes = execFileSync("git", ["remote", "-v"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return remotes.split("\n").some((line) => repositoryKey(line.split(/\s+/)[1] ?? "") === wanted);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checkouts of one repository on this computer. Empty when that repository is not here.
+ * @param repository Repository address or `owner/name`.
+ * @param home User home directory.
+ */
+export function workspaceRootsForRepo(repository: string, home = os.homedir()): string[] {
+  return knownWorkspaceRoots(home).filter((root) => checkoutMatchesRepo(root, repository));
+}
+
+/**
  * True when `file` is a runner or CLI log under this user's `~/.nootion`.
  * Credentials and JSON state files stay closed.
  * @param file Absolute resolved path.
@@ -137,12 +164,15 @@ function isBinaryBuffer(buf: Buffer): boolean {
  * @param raw Path from the chat, possibly absolute or `~/…`.
  * @param home User home directory.
  */
-export function readRemoteFile(raw: string, home = os.homedir()): RemoteFileRead {
+export function readRemoteFile(raw: string, home = os.homedir(), repo?: string): RemoteFileRead {
   if (!raw.trim() || raw.includes("\0") || raw.includes("..")) {
     throw new Error("Invalid file path.");
   }
   const expanded = expandHomePath(raw, home);
-  const roots = knownWorkspaceRoots(home);
+  const roots = repo?.trim() ? workspaceRootsForRepo(repo, home) : knownWorkspaceRoots(home);
+  if (repo?.trim() && !roots.length && !isAllowedLogFile(path.isAbsolute(expanded) ? expanded : "", home)) {
+    return { path: expanded, exists: false, binary: false, truncated: false, sizeBytes: 0, lineCount: 0, content: null };
+  }
   let target = path.isAbsolute(expanded) ? path.resolve(expanded) : reanchorWorkspacePath(`/${expanded}`, roots) ?? path.resolve(expanded);
   if (path.isAbsolute(expanded) && !fs.existsSync(target)) {
     target = reanchorWorkspacePath(expanded, roots) ?? target;

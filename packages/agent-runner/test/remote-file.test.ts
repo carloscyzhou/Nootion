@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { readRemoteFile } from "../src/remote-file.js";
+import { execFileSync } from "node:child_process";
 import { checkCliGate } from "../src/cli-gate.js";
 
 const dirs: string[] = [];
@@ -50,6 +51,11 @@ describe("remote file read", () => {
     );
     const remote = "/Users/other/.nootion/accounts/codex/repos/Nootion/packages/agent-runner/src/clis.ts";
     expect(readRemoteFile(remote, home).content).toBe("export {};\n");
+    fs.rmSync(path.join(repo, ".git"));
+    execFileSync("git", ["init"], { cwd: repo, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/owner/app.git"], { cwd: repo, stdio: "ignore" });
+    expect(readRemoteFile(remote, home, "owner/missing").exists).toBe(false);
+    expect(readRemoteFile(remote, home, "owner/app").content).toBe("export {};\n");
   });
 });
 

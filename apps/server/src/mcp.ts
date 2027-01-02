@@ -1604,13 +1604,17 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       inputSchema: {
         task_id: id("task"),
         commit: z.string().max(64).optional().describe("Optional commit hash to inspect."),
+        repo: z.string().max(500).optional().describe("Optional repository of the project, when it has several."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ task_id, commit, space_id }) => {
+    async ({ task_id, commit, repo, space_id }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
-      const qs = commit ? `?commit=${encodeURIComponent(commit)}` : "";
+      const params = new URLSearchParams();
+      if (commit) params.set("commit", commit);
+      if (repo) params.set("repo", repo);
+      const qs = params.size ? `?${params}` : "";
       return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/files${qs}`));
     },
   );
@@ -1620,10 +1624,18 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List a task's workspace",
       description: "The files of a task's workspace, changed or not: read one with task_file.",
-      inputSchema: { task_id: id("task"), space_id: spaceParam },
+      inputSchema: {
+        task_id: id("task"),
+        repo: z.string().max(500).optional().describe("Optional repository of the project, when it has several."),
+        space_id: spaceParam,
+      },
       annotations: read,
     },
-    async ({ task_id, space_id }) => json(await call("GET", `/spaces/${encodeURIComponent(await resolveAgentSpace(space_id, task_id))}/agents/tasks/${encodeURIComponent(task_id)}/tree`)),
+    async ({ task_id, repo, space_id }) => {
+      const sid = await resolveAgentSpace(space_id, task_id);
+      const qs = repo ? `?repo=${encodeURIComponent(repo)}` : "";
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/tree${qs}`));
+    },
   );
 
   agentTool(
@@ -1635,14 +1647,16 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         task_id: id("task"),
         path: z.string().min(1).max(500).describe("Relative file path inside the task workspace."),
         commit: z.string().max(64).optional().describe("Optional commit hash."),
+        repo: z.string().max(500).optional().describe("Optional repository of the project, when it has several."),
         space_id: spaceParam,
       },
       annotations: read,
     },
-    async ({ task_id, path: filePath, commit, space_id }) => {
+    async ({ task_id, path: filePath, commit, repo, space_id }) => {
       const sid = await resolveAgentSpace(space_id, task_id);
       const params = new URLSearchParams({ path: filePath });
       if (commit) params.set("commit", commit);
+      if (repo) params.set("repo", repo);
       return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/tasks/${encodeURIComponent(task_id)}/file?${params}`));
     },
   );

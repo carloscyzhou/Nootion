@@ -994,7 +994,7 @@ export function createRunnerControl(app: FastifyInstance) {
    * Asks the owner's runner to read one allowed file. Not offered on the public command API:
    * only the file viewer uses it, and the body is returned to that viewer alone.
    */
-  function enqueueFileRead(userId: string, runnerId: string, filePath: string, now = Date.now()): RunnerCommandInfo {
+  function enqueueFileRead(userId: string, runnerId: string, filePath: string, now = Date.now(), repo?: string | null): RunnerCommandInfo {
     const runner = db
       .select()
       .from(personalRunners)
@@ -1013,7 +1013,7 @@ export function createRunnerControl(app: FastifyInstance) {
         runnerId: runner.id,
         ownerUserId: userId,
         type: "workspace_file_read",
-        payload: { path: pathValue },
+        payload: { path: pathValue, ...(repo?.trim() ? { repo: repo.trim() } : {}) },
         status: "pending",
         progress: "",
         logs: "",

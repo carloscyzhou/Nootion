@@ -223,6 +223,45 @@ describe("agent-workspace security and diff/file reading", () => {
   });
 });
 
+it("reads the asked repository and does not fall back to another checkout", async () => {
+  git("remote", "add", "origin", "https://github.com/owner/app.git");
+  const asked = { chat: true, spaceId: "s", projectId: null, worktree: repoDir } as const;
+  expect(await resolveLocalWorkspace({} as never, { ...asked, repository: "owner/paper" })).toBeNull();
+  expect(fs.realpathSync((await resolveLocalWorkspace({} as never, { ...asked, repository: "owner/app" }))!)).toBe(fs.realpathSync(repoDir));
+});
+
+it("opens each project repository through the workspace API and stays empty when it is missing", async () => {
+  git("remote", "add", "origin", "https://github.com/owner/app.git");
+  const cwd = process.cwd();
+  process.chdir(repoDir);
+  const app = await makeApp();
+  try {
+    const admin = await setupAdmin(app);
+    const { workspace } = (await admin.post("/api/workspaces", { name: "Team" })).json();
+    const base = `/api/spaces/${workspace.id}/agents`;
+    const { project } = (await admin.post(`${base}/projects`, { name: "App", repositories: ["owner/app", "owner/paper"] })).json();
+    const query = `projectId=${project.id}&history=1`;
+    const own = (await admin.get(`${base}/chats/new/tree?${query}&repo=owner%2Fapp`)).json();
+    expect(own.available).toBe(true);
+    expect(own.files).toContain("src/app.ts");
+    const missing = (await admin.get(`${base}/chats/new/tree?${query}&repo=owner%2Fpaper`)).json();
+    expect(missing).toEqual({ available: false, files: [], truncated: false });
+    const missingFiles = (await admin.get(`${base}/chats/new/files?${query}&repo=owner%2Fpaper`)).json();
+    expect(missingFiles.available).toBe(false);
+    expect(missingFiles.files).toEqual([]);
+    expect((await admin.get(`${base}/chats/new/file?${query}&repo=owner%2Fpaper&path=src%2Fapp.ts`)).statusCode).toBe(404);
+    expect((await admin.get(`${base}/chats/new/tree?${query}&repo=owner%2Fother`)).statusCode).toBe(400);
+    const { task } = (await admin.post(`${base}/tasks`, { title: "Work", acceptanceCriteria: "- ok", projectId: project.id })).json();
+    const taskTree = (await admin.get(`${base}/tasks/${task.id}/tree?repo=owner%2Fpaper`)).json();
+    expect(taskTree.available).toBe(false);
+    expect(taskTree.files).toEqual([]);
+    expect((await admin.get(`${base}/tasks/${task.id}/tree?repo=owner%2Fapp`)).json().files).toContain("src/app.ts");
+  } finally {
+    process.chdir(cwd);
+    await app.close();
+  }
+});
+
 it("never borrows the server checkout for an unbound chat", async () => {
   const opts = { chat: true, spaceId: "s", projectId: "paper" };
   expect(await resolveLocalWorkspace({} as never, opts)).toBeNull();
