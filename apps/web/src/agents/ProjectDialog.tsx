@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, RefreshCw } from "lucide-react";
+import { AlertCircle, CheckCircle2, Folder, FolderGit2, GitBranch, History, Loader2, Lock, Maximize2, Minimize2, Plus, RefreshCw, X } from "lucide-react";
 import { AGENT_MAX_BODY_CHARS, projectRepositories, repositoryKey, t, type AgentProject } from "@nootion/shared";
 import { githubReposKey } from "../components/GithubRepos";
 import { ErrorText, Modal } from "../components/ui";
@@ -146,8 +146,9 @@ function ProjectForm({
     pageIds: project?.pageIds ?? [],
     rules: project?.rules ?? "",
     repository: projectRepositories(project)[0] ?? "",
-    otherRepositories: projectRepositories(project).slice(1).join("\n"),
+    otherRepositories: projectRepositories(project).slice(1),
   });
+  const [newRepository, setNewRepository] = useState("");
   const [badRepository, setBadRepository] = useState(false);
   const [rulesFullscreen, setRulesFullscreen] = useState(false);
   const [rulesHistoryOpen, setRulesHistoryOpen] = useState(false);
@@ -167,13 +168,47 @@ function ProjectForm({
   }, [rulesFullscreen, shown]);
 
   const hasGithubRepos = !!(githubRepos.data?.token && githubRepos.data.repos.length > 0);
+  const allRepositories = [draft.repository, ...draft.otherRepositories].map((value) => value.trim()).filter(Boolean);
+
+  const toggleGithubRepo = (repoName: string) => {
+    invalidateCheck();
+    setBadRepository(false);
+    const key = repositoryKey(repoName);
+    if (repositoryKey(draft.repository) === key) {
+      const [nextPrimary = "", ...rest] = draft.otherRepositories;
+      set({ repository: nextPrimary, otherRepositories: rest });
+      return;
+    }
+    if (draft.otherRepositories.some((value) => repositoryKey(value) === key)) {
+      set({ otherRepositories: draft.otherRepositories.filter((value) => repositoryKey(value) !== key) });
+      return;
+    }
+    if (allRepositories.length >= 20) return;
+    if (!draft.repository.trim()) set({ repository: repoName });
+    else set({ otherRepositories: [...draft.otherRepositories, repoName] });
+  };
+
+  const addOtherRepository = () => {
+    const trimmed = newRepository.trim();
+    if (!trimmed) return;
+    const key = repositoryKey(trimmed);
+    const existingKeys = new Set(allRepositories.map(repositoryKey));
+    if (!key || trimmed.length > 500 || existingKeys.has(key) || allRepositories.length >= 20) {
+      setBadRepository(true);
+      return;
+    }
+    setBadRepository(false);
+    if (!draft.repository.trim()) set({ repository: trimmed });
+    else set({ otherRepositories: [...draft.otherRepositories, trimmed] });
+    setNewRepository("");
+  };
 
   return (
     <form
       onSubmit={(e) => {
         e.preventDefault();
         const { repository, otherRepositories, ...fields } = draft;
-        const repositories = [repository, ...otherRepositories.split("\n")].map((value) => value.trim()).filter(Boolean);
+        const repositories = [repository, ...otherRepositories, newRepository].map((value) => value.trim()).filter(Boolean);
         const keys = repositories.map(repositoryKey);
         const known = repositories.length <= 20 && repositories.every((value) => value.length <= 500) && keys.every(Boolean) && new Set(keys).size === keys.length;
         setBadRepository(!known);
@@ -268,7 +303,7 @@ function ProjectForm({
                   <div className="min-w-0 rounded-xl border border-line p-2" onKeyDown={(e) => {
                     if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); setShowRepos(false); }
                   }}>
-                    <PickerList search label={t("github.mine")} chosen={[draft.repository, ...draft.otherRepositories.split("\n")]}
+                    <PickerList search label={t("github.mine")} chosen={allRepositories}
                         options={githubRepos.data!.repos.map((r) => ({
                           value: r.name,
                           label: r.name,
@@ -280,16 +315,7 @@ function ProjectForm({
                           hint: r.description ?? undefined,
                           keywords: `${r.name} ${r.url} ${r.description ?? ""}`,
                         }))}
-                      onPick={(repository) => {
-                        invalidateCheck();
-                        setBadRepository(false);
-                        if (!draft.repository) set({ repository });
-                        else if (repositoryKey(repository) !== repositoryKey(draft.repository) &&
-                          !draft.otherRepositories.split("\n").some((value) => repositoryKey(value) === repositoryKey(repository))) {
-                          set({ otherRepositories: [draft.otherRepositories, repository].filter(Boolean).join("\n") });
-                        }
-                        setShowRepos(false);
-                      }}
+                      onPick={toggleGithubRepo}
                     />
                   </div>
                 )}
@@ -355,15 +381,62 @@ function ProjectForm({
                     </p>
                   )}
                 </div>
-                <textarea
-                  rows={3}
-                  value={draft.otherRepositories}
-                  aria-label={t("agents.project.otherRepositories")}
-                  placeholder={t("agents.project.otherRepositories")}
-                  aria-invalid={badRepository || undefined}
-                  onChange={(e) => { setBadRepository(false); set({ otherRepositories: e.target.value }); }}
-                  className="h-20 w-full min-w-0 resize-none rounded-lg bg-fill px-3 py-2 text-sm outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                />
+                {draft.otherRepositories.length > 0 && (
+                  <ul className="space-y-1.5" data-project-other-repositories>
+                    {draft.otherRepositories.map((repo, index) => (
+                      <li key={`${repo}-${index}`} className="flex h-9 min-w-0 items-center gap-2 rounded-xl bg-fill px-3.5 text-sm text-ink">
+                        <GitBranch size={14} className="shrink-0 text-dim" aria-hidden />
+                        <span className="min-w-0 flex-1 truncate" title={repo}>{repo}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setBadRepository(false);
+                            set({ otherRepositories: draft.otherRepositories.filter((_, i) => i !== index) });
+                          }}
+                          aria-label={t("common.remove")}
+                          title={t("common.remove")}
+                          className="flex size-6 shrink-0 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+                        >
+                          <X size={13} aria-hidden />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {allRepositories.length < 20 && (
+                  <div className="mt-1.5 flex min-w-0 items-center gap-2 rounded-xl bg-fill px-3.5 focus-within:ring-2 focus-within:ring-accent">
+                    <Plus size={14} className="shrink-0 text-dim" aria-hidden />
+                    <input
+                      value={newRepository}
+                      maxLength={500}
+                      onChange={(e) => {
+                        setBadRepository(false);
+                        setNewRepository(e.target.value);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") {
+                          e.preventDefault();
+                          addOtherRepository();
+                        }
+                      }}
+                      placeholder="owner/name or https://github.com/owner/name"
+                      aria-label={t("agents.project.otherRepositories")}
+                      aria-invalid={badRepository || undefined}
+                      className="h-9 w-full min-w-0 bg-transparent text-sm outline-none placeholder:text-dim"
+                      data-project-add-repository
+                    />
+                    {newRepository.trim() && (
+                      <button
+                        type="button"
+                        onClick={addOtherRepository}
+                        className="inline-flex h-7 shrink-0 items-center justify-center rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+                        data-project-add-repository-btn
+                      >
+                        {t("common.add")}
+                      </button>
+                    )}
+                  </div>
+                )}
                 {badRepository && (
                   <p role="alert" className="mt-1.5 text-sm text-bad">
                     {t("agents.project.badRepository")}
