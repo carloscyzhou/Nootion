@@ -2256,9 +2256,11 @@ function Conversation({
     [],
   );
 
+  const centeredEmpty = !chat && !messages.length;
+
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
-      <section ref={root} className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
+      <section ref={root} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-card" data-conversation={chat?.id ?? NEW}>
         <div className={`${HEAD} ${mobileHeader.compact ? "max-md:hidden" : ""}`}>
           <div className="min-w-0 flex-1 @3xl:hidden" data-chat-switcher="">
             <Picker
@@ -2299,7 +2301,7 @@ function Conversation({
               data-chat-title
             />
           ) : (
-            <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold">{t("agents.chat.new")}</h2>
+            <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
           )}
           {place}
           {!chat && repositories.length > 1 && (
@@ -2461,6 +2463,7 @@ function Conversation({
           <div
             ref={scroller}
             data-chat-scroller=""
+            data-chat-empty-centered={centeredEmpty ? "true" : undefined}
             onScroll={(e) => {
               const el = e.currentTarget;
               // Hidden under a panel: not a place anyone scrolled to.
@@ -2481,13 +2484,13 @@ function Conversation({
             }}
             className="ag-scroll flex min-h-0 flex-1 flex-col overflow-y-auto overscroll-contain max-md:overscroll-y-none px-3 pt-2 @3xl:px-6 @3xl:pt-3"
           >
-          <div className="shrink-0 grow pb-3">
-            {!chat && !messages.length ? (
-              agent ? (
-                <Empty icon={MessageSquareText} title={t("agents.chat.new")} text={t("agents.chat.start")} />
-              ) : (
-                <Empty icon={MessageSquareText} title={t("agents.chat.noAgents")} />
-              )
+          <div className={centeredEmpty ? (canEdit ? "mt-auto shrink-0 pb-5" : "my-auto shrink-0 py-6") : "shrink-0 grow pb-3"}>
+            {centeredEmpty ? (
+              <div className="mx-auto flex max-w-3xl flex-col items-center px-4 text-center" data-empty>
+                <MessageSquareText className="size-7 text-dim" aria-hidden />
+                <p className="mt-3 text-base font-semibold text-ink">{agent ? t("agents.chat.new") : t("agents.chat.noAgents")}</p>
+                {agent && <p className="mt-1 line-clamp-2 max-w-md text-sm text-pretty text-dim">{t("agents.chat.start")}</p>}
+              </div>
             ) : read.error && !read.data && !messages.length ? (
               <Empty
                 icon={CircleAlert}
@@ -2625,7 +2628,10 @@ function Conversation({
           </div>
           {canEdit && (
             // Inside what scrolls, so that it is exactly as wide as the messages, with or without a scrollbar. Its top padding is the row of the button to the bottom, kept free so that it never covers text.
-            <div className="sticky bottom-0 z-10 shrink-0 bg-card pt-8 pb-2 @3xl:pb-3" data-chat-composer-dock="">
+            <div
+              className={centeredEmpty ? "mb-auto w-full shrink-0 pb-4" : "sticky bottom-0 z-10 shrink-0 bg-card pt-8 pb-2 @3xl:pb-3"}
+              data-chat-composer-dock=""
+            >
               <div className="relative mx-auto max-w-3xl">
                 {!nearBottom && chat && (
                   <button

@@ -8,7 +8,7 @@ import { buildTaskChain, executorPeople, initiatorPeople, reviewerPeople } from 
 import { stepsAfter } from "../src/agents/TaskCollabPane";
 import { stepsFromPlan, toolsForRound, toolsInWindow } from "../src/agents/ToolLog";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
-import { chatScrollPosition, nextMobileHeaderState } from "../src/agents/mobileHeader";
+import { chatScrollPosition, nextMobileHeaderState, readMobileViewport } from "../src/agents/mobileHeader";
 
 function makeTask(overrides: Partial<AgentTaskInfo>): AgentTaskInfo {
   return {
@@ -324,6 +324,33 @@ describe("Stage 2 UI helpers", () => {
         clientHeight: 700,
       }),
     ).toMatchObject({ collapsed: false, toggled: false });
+  });
+
+  it("locks mobile viewport to visualViewport height/offset on keyboard open or iOS Safari pan, and skips desktop/pinch-zoom", () => {
+    // Desktop stays unlocked
+    expect(
+      readMobileViewport({ innerWidth: 1440, innerHeight: 900, visualHeight: 900, visualOffsetTop: 0, scale: 1, baselineHeight: 900 }),
+    ).toMatchObject({ locked: false, keyboardOpen: false, top: 0 });
+
+    // Mobile idle stays unlocked
+    expect(
+      readMobileViewport({ innerWidth: 390, innerHeight: 844, visualHeight: 844, visualOffsetTop: 0, scale: 1, baselineHeight: 844 }),
+    ).toMatchObject({ locked: false, keyboardOpen: false, height: 844, top: 0 });
+
+    // iOS Safari keyboard shrinks visualViewport and pans offsetTop
+    expect(
+      readMobileViewport({ innerWidth: 390, innerHeight: 844, visualHeight: 440, visualOffsetTop: 260, scale: 1, baselineHeight: 844 }),
+    ).toMatchObject({ locked: true, keyboardOpen: true, height: 440, top: 260 });
+
+    // Android Chrome interactive-widget shrinks innerHeight alongside visualHeight; baseline keeps keyboard detection working
+    expect(
+      readMobileViewport({ innerWidth: 390, innerHeight: 460, visualHeight: 460, visualOffsetTop: 0, scale: 1, baselineHeight: 844 }),
+    ).toMatchObject({ locked: true, keyboardOpen: true, height: 460, top: 0 });
+
+    // Pinch-zoom does not hijack viewport
+    expect(
+      readMobileViewport({ innerWidth: 390, innerHeight: 844, visualHeight: 420, visualOffsetTop: 120, scale: 2, baselineHeight: 844 }),
+    ).toMatchObject({ locked: false });
   });
 
   it("includes allTasks and older-page tasks in chatTaskList even before older pages load", () => {

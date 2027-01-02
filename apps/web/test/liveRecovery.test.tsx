@@ -51,3 +51,52 @@ it("keeps the phone header away when the end of a list springs back", () => {
   expect(header.compact).toBe(false);
   act(() => root.unmount());
 });
+
+it("locks mobile viewport and collapses header on virtual keyboard open, then restores when keyboard closes", () => {
+  vi.stubGlobal("innerWidth", 390);
+  vi.stubGlobal("innerHeight", 844);
+  const listeners = new Map<string, Set<() => void>>();
+  const vv = {
+    height: 844,
+    offsetTop: 0,
+    scale: 1,
+    addEventListener: (type: string, fn: () => void) => {
+      if (!listeners.has(type)) listeners.set(type, new Set());
+      listeners.get(type)!.add(fn);
+    },
+    removeEventListener: (type: string, fn: () => void) => {
+      listeners.get(type)?.delete(fn);
+    },
+  };
+  vi.stubGlobal("visualViewport", vv);
+  const emit = (type: string) => act(() => listeners.get(type)?.forEach((fn) => fn()));
+
+  let header!: ReturnType<typeof useMobileHeader>;
+  const Probe = () => ((header = useMobileHeader()), null);
+  const root = createRoot(document.createElement("div"));
+  act(() => root.render(createElement(MobileHeaderProvider, { resetKey: "chat", children: createElement(Probe) })));
+
+  expect(header.compact).toBe(false);
+  expect(header.viewport.locked).toBe(false);
+
+  // iOS Safari opens soft keyboard and pans visualViewport
+  vv.height = 440;
+  vv.offsetTop = 240;
+  emit("resize");
+  emit("scroll");
+  expect(header.compact).toBe(true);
+  expect(header.keyboardOpen).toBe(true);
+  expect(header.viewport).toMatchObject({ locked: true, height: 440, top: 240 });
+  expect(document.documentElement.dataset.mobileHeaderCompact).toBe("true");
+
+  // Keyboard dismisses -> header and viewport lock restore cleanly
+  vv.height = 844;
+  vv.offsetTop = 0;
+  emit("resize");
+  expect(header.compact).toBe(false);
+  expect(header.keyboardOpen).toBe(false);
+  expect(header.viewport.locked).toBe(false);
+  expect(document.documentElement.dataset.mobileHeaderCompact).toBeUndefined();
+
+  act(() => root.unmount());
+});
