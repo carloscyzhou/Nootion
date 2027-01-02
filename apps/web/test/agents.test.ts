@@ -157,6 +157,14 @@ describe("the plans of the agents", () => {
     expect(quotaRingWindows(partialPlan, null, "claude-code").entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["7d:65"]);
   });
 
+  it.each([[10_080, "7d"], [43_200, "30d"]])("keeps a standalone Grok window of %i minutes in the long column", (minutes, period) => {
+    const plan = { at: new Date().toISOString(), windows: [{ name: "Grok", minutes, usedPercent: 1, resetsAt: null }] };
+    const html = renderToStaticMarkup(createElement(QuotaRing, { plan, kind: "grok-build", alignPeriods: true }));
+    expect(html).toContain(`data-quota-windows="${period}:99"`);
+    expect(html).toContain("col-start-2");
+    expect(html).not.toContain("col-start-1");
+  });
+
   it("shows 0% left on the exhausted window even when the plan still reports 1%", () => {
     const future = new Date(Date.now() + 3_600_000).toISOString();
     const plan = {

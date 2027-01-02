@@ -528,11 +528,13 @@ export function QuotaRing({
   quota,
   kind,
   model,
+  alignPeriods = false,
 }: {
   plan?: AgentPlan | null;
   quota?: Pick<AgentQuota, "state"> | null;
   kind?: AgentKind;
   model?: string;
+  alignPeriods?: boolean;
 }) {
   const { windows, entries, lowest, percent } = quotaRingWindows(plan, quota, kind, model);
   if (!entries.length) return null;
@@ -542,7 +544,7 @@ export function QuotaRing({
 
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium tabular-nums"
+      className={`shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium tabular-nums ${alignPeriods ? "inline-grid grid-cols-2" : "inline-flex"}`}
       title={details}
       aria-label={details}
       data-quota-ring={String(primaryPct)}
@@ -554,7 +556,7 @@ export function QuotaRing({
         return (
           <span
             key={entry.period || String(idx)}
-            className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap ${tone}`}
+            className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap ${tone} ${alignPeriods ? (entry.kind && entry.kind !== "short" ? "col-start-2 w-19" : "col-start-1 w-19") : ""}`}
             data-quota-item={entry.kind ?? "limit"}
           >
             <svg className="size-3.5 shrink-0 -rotate-90" viewBox="0 0 18 18" aria-hidden>
@@ -575,7 +577,7 @@ export function QuotaRing({
             {entry.period && (
               <span
                 className={`rounded px-1 text-xs leading-4 ${
-                  entry.kind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
+                  entry.kind === "weekly" || entry.kind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
                 }`}
               >
                 {entry.period}
