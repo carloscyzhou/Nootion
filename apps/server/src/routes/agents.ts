@@ -1015,9 +1015,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     const { chatId, spaceId } = req.params;
     const caller = inPerson(req, spaceId);
     let commit = req.query.commit;
-    if (commit) {
-      const fallbackCommits = chatId === "new" ? [] : chats.commitsOf(caller, spaceId, chatId);
-      const changes = await listWorkspaceChanges(root, { commit, fallbackCommits, linkedOnly: true, chatId: chatId === "new" ? undefined : chatId });
+    // "new" has no commits of its own: it browses the history of the project's repository.
+    if (commit && chatId !== "new") {
+      const changes = await listWorkspaceChanges(root, { commit, fallbackCommits: chats.commitsOf(caller, spaceId, chatId), linkedOnly: true, chatId });
       if (!changes.resolvedCommit) throw new HttpError(404, "commit_not_found", "This commit is not linked to the conversation.");
       commit = changes.resolvedCommit.id;
     }

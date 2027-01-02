@@ -1056,7 +1056,7 @@ it("folds the whole process once the reply is out", () => {
 
 it("says a waiting chat is queued when the agent is busy elsewhere", () => {
   const html = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [], active: true, claimed: false, queuedBehind: true, since: new Date().toISOString() }));
-  expect(html).toContain("Queued behind other work");
+  expect(html).toContain("Queued behind other conversations");
   expect(html).not.toContain("Awaiting confirmation");
 });
 

@@ -578,6 +578,8 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
       payload: {
         title: "Agent-assigned task while threshold reached",
         acceptanceCriteria: "- [ ] Rejected by threshold",
+        independentDelivery: "A change of its own",
+        splitBenefit: "Runs beside the other one",
         assigneeAgentIds: [a1Id],
       },
     });
@@ -677,6 +679,8 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
       payload: {
         title: "Agent-assigned task after recovery",
         acceptanceCriteria: "- [ ] Allowed after recovery",
+        independentDelivery: "A change of its own",
+        splitBenefit: "Runs beside the other one",
         assigneeAgentIds: [a1Id],
       },
     });
