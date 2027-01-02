@@ -36,6 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: a project's settings no longer list or add members, nor hold a review switch. People are managed in the space,
+  and saving a project leaves its review setting as it was.
 - AI agents: a conversation keeps itself up to date after a phone slept or changed network. A request left without an
   answer held back every later refresh until the page was reloaded.
 - AI agents, on a phone: the end of a task can be scrolled to. The spring at the bottom no longer brings the header back.

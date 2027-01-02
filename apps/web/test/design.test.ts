@@ -73,3 +73,9 @@ describe("DESIGN.md", () => {
     expect(parts).toContain('export const TASK_STATUS_COL = "w-24 shrink-0 truncate text-right"');
   });
 });
+
+// Carlos took both out more than once, and an old task card brought them back: people are managed in the space.
+it("keeps members and the review switch out of the project settings", () => {
+  const dialog = fs.readFileSync(path.join(src, "agents/ProjectDialog.tsx"), "utf8");
+  expect(dialog).not.toMatch(/members\/|[Mm]emberAgentIds|agents\.project\.\w*[Mm]ember|ProjectPeople|skipReview/);
+});
