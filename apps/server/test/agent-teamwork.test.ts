@@ -1362,6 +1362,41 @@ describe("conversations", () => {
     expect(context.json().context.projectRepository).toBe("acme/api");
   });
 
+  it("uses a newly added default repository for migrated tasks and conversations", async () => {
+    const { call } = await talks(admin);
+    const { id: agentId, token } = await globalAgent(admin, "Runner");
+    const { project } = (await call("project_create", { as_agent: "me", name: "Legacy" })).json();
+    const task = await newTask(admin, { projectId: project.id });
+    const { chat } = (await admin.post(url("/chats"), { agentId, projectId: project.id })).json();
+    const sqlite = app.db.$client;
+    const migration = (name: string) => fs.readFileSync(new URL(`../migrations/${name}.sql`, import.meta.url), "utf8");
+    const storedRepository = (table: "agent_tasks" | "agent_chats", id: string) =>
+      sqlite.prepare(`SELECT repository FROM ${table} WHERE id = ?`).get(id);
+    expect(storedRepository("agent_tasks", task.id)).toEqual({ repository: null });
+    expect(storedRepository("agent_chats", chat.id)).toEqual({ repository: null });
+
+    sqlite.exec(`
+      ALTER TABLE agent_tasks DROP COLUMN repository;
+      ALTER TABLE agent_chats DROP COLUMN repository;
+      ALTER TABLE agent_projects DROP COLUMN repositories;
+    `);
+    sqlite.exec(migration("0118_project_repositories"));
+    expect(storedRepository("agent_tasks", task.id)).toEqual({ repository: null });
+    expect(storedRepository("agent_chats", chat.id)).toEqual({ repository: null });
+
+    // Also exercise an installation that already ran the first version of 0118.
+    sqlite.prepare("UPDATE agent_tasks SET repository = '' WHERE id = ?").run(task.id);
+    sqlite.prepare("UPDATE agent_chats SET repository = '' WHERE id = ?").run(chat.id);
+    sqlite.exec(migration("0119_unselected_repositories"));
+    expect(storedRepository("agent_tasks", task.id)).toEqual({ repository: null });
+    expect(storedRepository("agent_chats", chat.id)).toEqual({ repository: null });
+
+    await call("project_update", { as_agent: "me", project_id: project.id, repositories: ["acme/default", "acme/other"] });
+    expect((await taskOf(task.id)).project?.repository).toBe("acme/default");
+    const context = await app.inject({ url: url(`/chats/${chat.id}/context`), headers: { authorization: `Bearer ${token}` } });
+    expect(context.json().context.projectRepository).toBe("acme/default");
+  });
+
   it("are changed by the person themself through MCP: their own, and any of them as an owner of the space", async () => {
     const [{ call }, hers] = [await talks(admin), await talks(lea)];
     // Made by the person, with its rules and repository, which used to be left out without a word.

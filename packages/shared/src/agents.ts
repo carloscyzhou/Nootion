@@ -932,6 +932,7 @@ export interface WorkspaceChangesResponse {
   rootLabel: string | null;
   branch: string | null;
   commits: TaskCommit[];
+  nextHistoryOffset?: number;
   files: WorkspaceChangedFile[];
   /** What `files` represent: working tree edits, branch diff vs base, or a specific/latest commit. */
   diffMode?: WorkspaceDiffMode;

@@ -970,11 +970,18 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return resolveLocalWorkspace(app, { viewerId: caller.userId, chat: true, spaceId: req.params.spaceId, projectId, repository });
   };
   app.get<InChat & { Querystring: { projectId?: string; repository?: string } }>("/spaces/:spaceId/agents/chats/:chatId/tree", async (req) => listWorkspaceTree(await chatRoot(req)));
-  app.get<InChat & { Querystring: { projectId?: string; repository?: string; commit?: string; summary?: string; history?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => {
+  app.get<InChat & { Querystring: { projectId?: string; repository?: string; commit?: string; summary?: string; history?: string; historyOffset?: string } }>("/spaces/:spaceId/agents/chats/:chatId/files", async (req) => {
     const { spaceId, chatId } = req.params;
     const { caller, projectId, repository, defaultRepository } = chatWorkspace(req);
     const root = await resolveLocalWorkspace(app, { viewerId: caller.userId, chat: true, spaceId, projectId, repository });
     if (chatId === "new" && req.query.history === "1" && projectId) {
+      const historyOffset = Number(req.query.historyOffset ?? 0);
+      if (!Number.isSafeInteger(historyOffset) || historyOffset < 0) {
+        throw new HttpError(400, "invalid_history_offset", "Choose a valid project history offset.");
+      }
+      if (historyOffset > 0 && root && !req.query.commit) {
+        return listWorkspaceChanges(root, { projectHistory: true, historyOffset });
+      }
       const tasks = app.agentCollab.listTasks(spaceId, {
         projectId,
         viewer: app.agentCollab.viewerOf(caller, false),
@@ -989,7 +996,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         ...(task.rounds ?? []).flatMap((round) => round.filesChanged),
       ]);
       return listWorkspaceChanges(root, {
-        commit: req.query.commit, projectHistory: true, fallbackCommits: [...commits.values()], fallbackFiles: [...new Set(files)],
+        commit: req.query.commit, projectHistory: true, historyOffset, fallbackCommits: [...commits.values()], fallbackFiles: [...new Set(files)],
       });
     }
     const fallbackCommits = chatId === "new" ? [] : chats.commitsOf(caller, spaceId, chatId);

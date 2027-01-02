@@ -175,6 +175,38 @@ describe("agent-workspace security and diff/file reading", () => {
     expect(changes.files).toEqual([expect.objectContaining({ path: "src/app.ts", status: "modified" })]);
   });
 
+  it("lists the 101st project commit and opens its diff through the workspace API", async () => {
+    const oldest = git("rev-parse", "--short", "HEAD").trim();
+    git("remote", "add", "origin", "https://github.com/owner/app.git");
+    for (let n = 0; n < 100; n++) git("commit", "--allow-empty", "-m", `Commit ${n + 1}`);
+
+    const cwd = process.cwd();
+    process.chdir(repoDir);
+    const app = await makeApp();
+    try {
+      const admin = await setupAdmin(app);
+      const { workspace } = (await admin.post("/api/workspaces", { name: "Team" })).json();
+      const base = `/api/spaces/${workspace.id}/agents`;
+      const { project } = (await admin.post(`${base}/projects`, { name: "App", repository: "owner/app" })).json();
+      const query = `projectId=${project.id}&repository=owner%2Fapp&history=1`;
+      const first = (await admin.get(`${base}/chats/new/files?${query}`)).json();
+      expect(first.commits).toHaveLength(100);
+      expect(first.commits.map((commit: { id: string }) => commit.id)).not.toContain(oldest);
+      expect(first.nextHistoryOffset).toBe(100);
+      const next = (await admin.get(`${base}/chats/new/files?${query}&historyOffset=${first.nextHistoryOffset}`)).json();
+      expect(next.commits).toEqual([{ id: oldest, title: "init" }]);
+      expect(next.nextHistoryOffset).toBeUndefined();
+      const selected = (await admin.get(`${base}/chats/new/files?${query}&commit=${oldest}`)).json();
+      expect(selected.resolvedCommit?.id).toBe(oldest);
+      expect(selected.files).toEqual([expect.objectContaining({ path: "src/app.ts", status: "added" })]);
+      const diff = (await admin.get(`${base}/chats/new/file?${query}&commit=${oldest}&path=src%2Fapp.ts`)).json();
+      expect(diff.file.diff).toContain("+export const a = 1;");
+    } finally {
+      process.chdir(cwd);
+      await app.close();
+    }
+  });
+
   it("shows combined branch diff when on a feature branch ahead of develop with clean working tree", async () => {
     git("checkout", "-b", "develop");
     git("checkout", "-b", "agent/test-branch");

@@ -1403,7 +1403,7 @@ export function createAgentChats(app: FastifyInstance) {
           .insert(agentChats)
           .values({
             ...input,
-            repository: input.repository ?? project?.repository ?? null,
+            repository: input.repository ?? (project?.repository || null),
             ...backup,
             ...compactCfg,
             contextLimit: initialLimit,

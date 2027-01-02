@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertCircle, ChevronRight, FileDiff, FileText, FolderTree, GitBranch, GitCommitHorizontal, Search, TextQuote, X } from "lucide-react";
 import { t, type WorkspaceChangedFile, type WorkspaceChangesResponse, type WorkspaceFileDetail, type WorkspaceTreeResponse } from "@nootion/shared";
 import { SkeletonLines } from "../components/Skeleton";
@@ -240,17 +240,38 @@ export function WorkspaceFilesDrawer({
     setListed(null);
   }, [currentScopeKey]);
 
-  const changesQuery = useQuery({
+  const projectHistory = scope.kind === "chat" && scope.projectHistory;
+  const history = useInfiniteQuery({
+    queryKey: ["agents", spaceId, "workspace-history", currentScopeKey],
+    queryFn: ({ pageParam }) => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { historyOffset: String(pageParam) })),
+    initialPageParam: 0,
+    getNextPageParam: (page) => page.nextHistoryOffset,
+    enabled: open && !!projectHistory,
+  });
+  const selectedChanges = useQuery({
     queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-files", currentScopeKey, commit],
     queryFn: () => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { commit })),
-    enabled: open,
+    enabled: open && (!projectHistory || !!commit),
   });
+  const changesQuery = projectHistory && !commit
+    ? { ...history, data: history.data?.pages[0], error: history.isFetchNextPageError ? null : history.error }
+    : selectedChanges;
+  const historyPicker = {
+    onReachEnd: history.hasNextPage && !history.isFetching && !history.isFetchNextPageError
+      ? () => void history.fetchNextPage({ cancelRefetch: false })
+      : undefined,
+    endStatus: history.isFetchNextPageError
+      ? <Button onClick={() => void history.fetchNextPage()}>{t("agents.chat.outputsRetry")}</Button>
+      : history.isFetchingNextPage ? <div role="status" className="flex h-8 items-center px-2.5 text-xs text-dim">{t("common.loading")}</div> : undefined,
+  };
   const treeQuery = useWorkspaceTree(spaceId, scope, open);
   const tree = treeQuery.data?.files ?? NO_FILES;
 
   const files = changesQuery.data?.files ?? [];
   const changed = useMemo(() => new Map((changesQuery.data?.files ?? []).map((f) => [f.path, f])), [changesQuery.data]);
-  const commits = changesQuery.data?.commits ?? [];
+  const commits = projectHistory
+    ? [...new Map(history.data?.pages.flatMap((page) => page.commits.map((item) => [item.id, item] as const))).values()]
+    : changesQuery.data?.commits ?? [];
   const diffMode = changesQuery.data?.diffMode;
   const resolvedCommit = changesQuery.data?.resolvedCommit ?? null;
   const hasUncommitted = changesQuery.data?.hasUncommitted;
@@ -339,6 +360,7 @@ export function WorkspaceFilesDrawer({
                 className="mx-0 h-8 max-w-full min-w-0"
                 label={defaultCommitLabel}
                 options={commitOptions}
+                {...historyPicker}
                 value={commit}
                 onChange={([v = ""]) => {
                   setCommit(v);
@@ -373,6 +395,7 @@ export function WorkspaceFilesDrawer({
               className="mx-0 h-8 w-full min-w-0"
               label={defaultCommitLabel}
               options={commitOptions}
+              {...historyPicker}
               value={commit}
               onChange={([v = ""]) => {
                 setCommit(v);

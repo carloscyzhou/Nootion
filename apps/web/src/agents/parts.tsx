@@ -619,6 +619,8 @@ export function Picker({
   arrow = !bare,
   onCustom,
   menuWidth,
+  onReachEnd,
+  endStatus,
   className = "",
 }: {
   options: PickerOption[];
@@ -643,6 +645,8 @@ export function Picker({
   onCustom?: (text: string) => void;
   /** Custom popover width in pixels; defaults to clamping the trigger button width between 240 and 480. */
   menuWidth?: number;
+  onReachEnd?: () => void;
+  endStatus?: ReactNode;
   className?: string;
 }) {
   const button = useRef<HTMLButtonElement>(null);
@@ -708,6 +712,8 @@ export function Picker({
             label={label}
             multiple={multiple}
             search={search}
+            onReachEnd={onReachEnd}
+            endStatus={endStatus}
             onCustom={
               onCustom &&
               ((text) => {
@@ -740,6 +746,8 @@ export function PickerList({
   search,
   onCustom,
   onPick,
+  onReachEnd,
+  endStatus,
 }: {
   options: PickerOption[];
   chosen: string[];
@@ -748,6 +756,8 @@ export function PickerList({
   search?: boolean;
   onCustom?: (text: string) => void;
   onPick: (value: string) => void;
+  onReachEnd?: () => void;
+  endStatus?: ReactNode;
 }) {
   const id = useId();
   const [query, setQuery] = useState("");
@@ -762,9 +772,20 @@ export function PickerList({
   );
   const [active, setActive] = useState(initialActive);
   const [visibleCount, setVisibleCount] = useState(() => Math.max(LAZY_PAGE_SIZE, initialActive + LAZY_PAGE_SIZE));
-  const visibleList = list.slice(0, visibleCount);
+  /** Server-paged lists already arrive in pages: show every loaded row so the next page is not trapped behind the client window. */
+  const visibleList = onReachEnd ? list : list.slice(0, visibleCount);
   const box = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const end = useRef<HTMLDivElement>(null);
+  const atEnd = !!onReachEnd || visibleCount >= list.length;
+  useEffect(() => {
+    if (!onReachEnd || !end.current) return;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry?.isIntersecting) onReachEnd();
+    }, { root: listRef.current });
+    observer.observe(end.current);
+    return () => observer.disconnect();
+  }, [onReachEnd, atEnd]);
   const searchable = search || options.length >= SEARCH_FROM || !!onCustom;
   const pick = (value: string) => (custom && value === custom ? onCustom!(custom) : onPick(value));
   const loadMoreIfNeeded = () => {
@@ -786,6 +807,10 @@ export function PickerList({
     if (e.nativeEvent.isComposing) return;
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
+      if (e.key === "ArrowDown" && active === list.length - 1 && onReachEnd) {
+        onReachEnd();
+        return;
+      }
       if (list.length) {
         setActive((i) => {
           const next = (i + (e.key === "ArrowDown" ? 1 : -1) + list.length) % list.length;
@@ -865,8 +890,10 @@ export function PickerList({
             </Fragment>
           );
         })}
+        {onReachEnd && atEnd && <div ref={end} role="presentation" className="h-px" />}
         {!list.length && <div className="px-2.5 py-2 text-dim">{t("agents.task.none")}</div>}
       </div>
+      {endStatus}
     </div>
   );
 }

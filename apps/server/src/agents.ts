@@ -2638,7 +2638,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(and(eq(agentTasks.id, parentTaskId), eq(agentTasks.projectId, project.id))).get() : undefined;
     const chat = sourceChatId ? db.select({ repository: agentChats.repository }).from(agentChats)
       .where(and(eq(agentChats.id, sourceChatId), eq(agentChats.projectId, project.id))).get() : undefined;
-    return repository ?? parent?.repository ?? chat?.repository ?? project.repository;
+    return repository ?? parent?.repository ?? chat?.repository ?? (project.repository || null);
   }
 
   const projectActor = (userId: string, agentId?: string) => (agentId ? { agentId, actorUserId: null } : { actorUserId: userId });
