@@ -3,8 +3,11 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentScheduleInfo, AgentScheduleRunInfo, AgentScheduleStatus } from "@nootion/shared";
 import {
+  copyScheduleRunAtLocal,
+  DEFAULT_SCHEDULE_FILTER,
   fetchSchedulesPage,
   formatDateTimeInputInTimeZone,
+  matchesScheduleFilter,
   mergeRunsPages,
   mergeSchedulesPages,
   nextRunsPageParam,
@@ -13,6 +16,7 @@ import {
   SCHEDULES_PAGE_SIZE,
   scheduleListPath,
   scheduleRunsPath,
+  scheduleWhenText,
   type RunsPage,
   type ScheduleFilter,
 } from "../src/agents/SchedulesDialog";
@@ -127,10 +131,13 @@ describe("SchedulesDialog pagination and filter preservation", () => {
     expect(mergedAll).toHaveLength(155);
     expect(mergedAll.some((s) => s.id === "s1-134")).toBe(true);
 
-    // Closed filter keeps completed/cancelled/failed across all loaded pages
+    // Closed filter keeps completed/cancelled across all loaded pages; failed stays in progress
     const mergedClosed = mergeSchedulesPages([page1, page2], "closed");
     expect(mergedClosed.length).toBe(45);
     expect(mergedClosed.every((s) => s.status === "cancelled")).toBe(true);
+    const mergedOpen = mergeSchedulesPages([page1, page2], "open");
+    expect(mergedOpen.every((s) => s.status === "active" || s.status === "paused" || s.status === "failed")).toBe(true);
+    expect(mergedOpen).toHaveLength(110);
 
     // Active/paused filters forward ?status= to the server
     const pausedCalls: string[] = [];
@@ -168,8 +175,34 @@ describe("SchedulesDialog pagination and filter preservation", () => {
   });
 
   it("preserves schedule filter selection across remounts via kept store", () => {
-    keep<ScheduleFilter>("schedules:filter", "all", () => "paused");
-    expect(takeKept<ScheduleFilter>("schedules:filter", "all")).toBe("paused");
+    keep<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER, () => "paused");
+    expect(takeKept<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER)).toBe("paused");
+  });
+
+  it("defaults to in-progress schedules and keeps failed out of the ended filter", () => {
+    expect(DEFAULT_SCHEDULE_FILTER).toBe("open");
+    expect(matchesScheduleFilter({ status: "active" }, "open")).toBe(true);
+    expect(matchesScheduleFilter({ status: "paused" }, "open")).toBe(true);
+    expect(matchesScheduleFilter({ status: "failed" }, "open")).toBe(true);
+    expect(matchesScheduleFilter({ status: "failed" }, "closed")).toBe(false);
+    expect(matchesScheduleFilter({ status: "completed" }, "closed")).toBe(true);
+    expect(matchesScheduleFilter({ status: "cancelled" }, "closed")).toBe(true);
+    expect(matchesScheduleFilter({ status: "completed" }, "open")).toBe(false);
+    const failed = makeSchedule("fail-1", "space-1", "failed", 0);
+    const done = makeSchedule("done-1", "space-1", "completed", 1);
+    const page = { schedules: [failed, done], nextOffsets: { "space-1": -1 }, hasMore: false };
+    expect(mergeSchedulesPages([page], "open").map((s) => s.id)).toEqual(["fail-1"]);
+    expect(mergeSchedulesPages([page], "closed").map((s) => s.id)).toEqual(["done-1"]);
+  });
+
+  it("shows last run or never-run on ended rows, and resets one-shot copy times", () => {
+    const ended = makeSchedule("ended-1", "space-1", "cancelled", 0);
+    expect(scheduleWhenText(ended)).toBeTruthy();
+    ended.lastRunAt = "2026-12-31T12:00:00.000Z";
+    expect(scheduleWhenText(ended)).not.toBe(scheduleWhenText({ ...ended, lastRunAt: null }));
+    const now = new Date("2027-01-10T00:00:00.000Z");
+    expect(copyScheduleRunAtLocal({ kind: "once", runAt: "2020-01-01T00:00:00.000Z", timeZone: "Asia/Shanghai" }, now)).toBe("2027-01-10T08:30");
+    expect(copyScheduleRunAtLocal({ kind: "recurring", runAt: null, timeZone: "Asia/Shanghai" }, now)).toBe("2027-01-10T08:30");
   });
 
   it("converts one-shot schedule datetimes bidirectionally in the selected IANA time zone regardless of host local zone", () => {
@@ -203,17 +236,30 @@ describe("SchedulesDialog pagination and filter preservation", () => {
     expect(parseDateTimeInputInTimeZone("not-a-date", "Asia/Shanghai")).toBeNull();
   });
 
-  it("keeps compact expandable rows with status, next run, and a detail grid", () => {
+  it("keeps compact two-line rows, inline copy, and embedded run history", () => {
     const src = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/SchedulesDialog.tsx"), "utf8");
     expect(src).toContain("data-schedule-toggle");
     expect(src).toContain("data-schedule-details");
-    expect(src).toContain("grid-cols-[auto_minmax(0,1fr)]");
+    expect(src).toContain("data-schedule-subrow");
+    expect(src).toContain("data-schedule-copy");
+    expect(src).toContain("data-schedule-runs-list");
+    expect(src).toContain('useKept<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER)');
+    expect(src).toContain('value: "open"');
+    expect(src).toContain("size-9 shrink-0");
+    expect(src).toContain("grid-cols-2");
+    expect(src).toContain("sm:grid-cols-3");
+    expect(src).toContain("sm:hidden");
     expect(src).toContain('t("agents.schedules.period")');
     expect(src).toContain('t("agents.schedules.nextRun")');
-    expect(src).toContain('t("agents.schedules.status")');
-    expect(src).toContain('t("agents.schedules.actions")');
-    expect(src).toContain("s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone)");
+    expect(src).toContain('t("agents.schedules.copy")');
+    expect(src).toContain('t("agents.schedules.neverRun")');
+    expect(src).toContain("copyScheduleRunAtLocal");
+    expect(src).toContain("cancelConfirm");
     expect(src).not.toContain("<details");
-    expect(src).not.toContain('s.kind !== "once" || s.nextRunAt !== s.runAt');
+    expect(src).not.toContain("History");
+    expect(src).not.toContain("setRunsFor");
+    expect(src).not.toContain('t("agents.schedules.actions")');
+    expect(src).not.toContain("grid-cols-[auto_minmax(0,1fr)]");
+    expect(src).not.toContain(" · ");
   });
 });

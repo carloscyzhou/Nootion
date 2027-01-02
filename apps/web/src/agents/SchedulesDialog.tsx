@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronLeft, CircleAlert, Clock, History, Pause, Pencil, Play, Plus, XCircle } from "lucide-react";
+import { ChevronDown, ChevronLeft, CircleAlert, Clock, Copy, Pause, Pencil, Play, Plus } from "lucide-react";
 import {
   isValidTimeZone,
   t,
@@ -29,8 +29,9 @@ import { Pane, PaneFoot } from "./Split";
 
 export const SCHEDULES_PAGE_SIZE = 100;
 export const RUNS_PAGE_SIZE = 50;
+export const DEFAULT_SCHEDULE_FILTER: ScheduleFilter = "open";
 
-export type ScheduleFilter = "all" | "active" | "paused" | "closed";
+export type ScheduleFilter = "all" | "open" | "active" | "paused" | "closed";
 export type ScheduleOffsets = Record<string, number>;
 
 export interface SchedulesPage {
@@ -44,10 +45,21 @@ export interface RunsPage {
   total: number;
 }
 
+/**
+ * Maps a list filter to the single status the schedules API accepts.
+ * @param filter Current list filter.
+ */
 export function scheduleStatusParam(filter: ScheduleFilter): "active" | "paused" | undefined {
   return filter === "active" || filter === "paused" ? filter : undefined;
 }
 
+/**
+ * Builds the paginated schedules list path for one space.
+ * @param spaceId Space to query.
+ * @param offset Page offset.
+ * @param limit Page size.
+ * @param filter Current list filter.
+ */
 export function scheduleListPath(spaceId: string, offset: number, limit: number, filter: ScheduleFilter): string {
   const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   const status = scheduleStatusParam(filter);
@@ -55,6 +67,14 @@ export function scheduleListPath(spaceId: string, offset: number, limit: number,
   return spacePath(spaceId, `/schedules?${qs.toString()}`);
 }
 
+/**
+ * Loads one page of schedules across spaces, skipping exhausted spaces.
+ * @param spaceIds Spaces on the board.
+ * @param offsets Per-space offsets; `-1` means that space is exhausted.
+ * @param filter Current list filter.
+ * @param fetcher Request helper, injectable for tests.
+ * @param limit Page size.
+ */
 export async function fetchSchedulesPage(
   spaceIds: string[],
   offsets: ScheduleOffsets,
@@ -81,13 +101,32 @@ export async function fetchSchedulesPage(
   return { schedules, nextOffsets, hasMore };
 }
 
+/**
+ * Whether a schedule belongs in the current list filter. Failed stays in progress.
+ * @param s Schedule status.
+ * @param filter Current list filter.
+ */
 export function matchesScheduleFilter(s: Pick<AgentScheduleInfo, "status">, filter: ScheduleFilter): boolean {
   if (filter === "all") return true;
   if (filter === "active") return s.status === "active";
   if (filter === "paused") return s.status === "paused";
-  return s.status === "completed" || s.status === "cancelled" || s.status === "failed";
+  if (filter === "open") return s.status === "active" || s.status === "paused" || s.status === "failed";
+  return s.status === "completed" || s.status === "cancelled";
 }
 
+/**
+ * Whether the schedule has ended and can no longer be paused, edited, or cancelled.
+ * @param status Schedule status.
+ */
+export function isEndedSchedule(status: AgentScheduleStatus): boolean {
+  return status === "completed" || status === "cancelled";
+}
+
+/**
+ * Merges paginated schedule pages, dropping duplicates and applying the client filter.
+ * @param pages Loaded pages.
+ * @param filter Current list filter.
+ */
 export function mergeSchedulesPages(pages: SchedulesPage[] | undefined, filter: ScheduleFilter): AgentScheduleInfo[] {
   if (!pages?.length) return [];
   const seen = new Set<string>();
@@ -102,17 +141,33 @@ export function mergeSchedulesPages(pages: SchedulesPage[] | undefined, filter: 
   return out.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
+/**
+ * Builds the paginated runs path for one schedule.
+ * @param spaceId Space that owns the schedule.
+ * @param scheduleId Schedule id.
+ * @param offset Page offset.
+ * @param limit Page size.
+ */
 export function scheduleRunsPath(spaceId: string, scheduleId: string, offset: number, limit = RUNS_PAGE_SIZE): string {
   const qs = new URLSearchParams({ limit: String(limit), offset: String(offset) });
   return spacePath(spaceId, `/schedules/${encodeURIComponent(scheduleId)}/runs?${qs.toString()}`);
 }
 
+/**
+ * Next runs offset, or undefined when the loaded pages already cover `total`.
+ * @param lastPage Latest page.
+ * @param allPages Pages loaded so far.
+ */
 export function nextRunsPageParam(lastPage: RunsPage, allPages: RunsPage[]): number | undefined {
   if (!lastPage.runs.length) return undefined;
   const loaded = allPages.reduce((sum, p) => sum + p.runs.length, 0);
   return loaded < lastPage.total ? loaded : undefined;
 }
 
+/**
+ * Merges run pages and drops duplicate run ids.
+ * @param pages Loaded run pages.
+ */
 export function mergeRunsPages(pages: RunsPage[] | undefined): AgentScheduleRunInfo[] {
   if (!pages?.length) return [];
   const seen = new Set<string>();
@@ -131,6 +186,7 @@ const COMMON_TIMEZONES = ["Asia/Shanghai", "UTC", "America/New_York", "America/L
 
 const WEEKDAY_KEYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 
+/** Resolves the browser time zone, falling back to UTC. */
 function defaultTimeZone(): string {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
@@ -177,6 +233,21 @@ export function parseDateTimeInputInTimeZone(localValue: string, timeZone: strin
   return Number.isNaN(instant.getTime()) ? null : instant.toISOString();
 }
 
+/**
+ * Datetime-local value for a copied plan. One-shot copies reset to now + 30 minutes.
+ * @param source Schedule being copied.
+ * @param now Clock used for the default future time.
+ */
+export function copyScheduleRunAtLocal(source: Pick<AgentScheduleInfo, "kind" | "runAt" | "timeZone">, now = new Date()): string {
+  if (source.kind === "once") return formatDateTimeInputInTimeZone(null, source.timeZone, now);
+  return formatDateTimeInputInTimeZone(source.runAt, source.timeZone, now);
+}
+
+/**
+ * Formats a UTC ISO timestamp in the schedule time zone.
+ * @param iso Timestamp, or null.
+ * @param timeZone Optional IANA zone.
+ */
 function formatDateTime(iso: string | null, timeZone?: string): string {
   if (!iso) return "–";
   const d = new Date(iso);
@@ -207,6 +278,10 @@ const RUN_TONE: Record<AgentScheduleRunInfo["status"], BadgeVariant> = {
   skipped: "neutral",
 };
 
+/**
+ * Human-readable period for a schedule.
+ * @param s Schedule timing fields.
+ */
 function timingSummary(s: AgentScheduleInfo): string {
   if (s.kind === "once") return `${t("agents.schedules.kind.once")} ${formatDateTime(s.runAt, s.timeZone)}`;
   const freq = s.frequency ?? "daily";
@@ -219,10 +294,28 @@ function timingSummary(s: AgentScheduleInfo): string {
   return `${t("agents.schedules.freq.monthly", { day: String(s.monthDay) })} ${s.time}`;
 }
 
+/**
+ * Human-readable wake target for a schedule.
+ * @param s Schedule target fields.
+ */
 function targetSummary(s: AgentScheduleInfo): string {
   if (s.targetType === "chat") return `${t("agents.schedules.target.chat")}: ${s.targetChatTitle || s.targetChatId || "–"}`;
   if (s.targetType === "task") return `${t("agents.schedules.target.task")}: ${s.targetTaskTitle || s.targetTaskId || "–"}`;
   return `${t("agents.schedules.target.self")}${s.targetAgentName ? `: ${s.targetAgentName}` : ""}`;
+}
+
+/**
+ * Sub-row time cell: next run while open, last run or never-run once ended.
+ * @param s Schedule status and timestamps.
+ */
+export function scheduleWhenText(s: Pick<AgentScheduleInfo, "status" | "nextRunAt" | "lastRunAt" | "timeZone">): string {
+  if (isEndedSchedule(s.status)) return s.lastRunAt ? formatDateTime(s.lastRunAt, s.timeZone) : t("agents.schedules.neverRun");
+  return s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone) : "–";
+}
+
+/** Empty action slot matching IconButton width so rows stay aligned. */
+function ActionSlot() {
+  return <span className="size-9 shrink-0" aria-hidden />;
 }
 
 export function SchedulesDialog({ onClose }: { onClose: () => void }) {
@@ -238,14 +331,14 @@ export function SchedulesDialog({ onClose }: { onClose: () => void }) {
 
 function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
   const qc = useQueryClient();
-  const [filter, keepFilter] = useKept<ScheduleFilter>("schedules:filter", "all");
+  const [filter, keepFilter] = useKept<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER);
   const [savedTop, keepScrollTop] = useKept<number>(`schedules:scroll:${filter}`, 0);
-  const [mode, setMode] = useState<"list" | "create" | { edit: AgentScheduleInfo }>("list");
-  const [runsFor, setRunsFor] = useState<AgentScheduleInfo | null>(null);
+  const [mode, setMode] = useState<"list" | "create" | { edit: AgentScheduleInfo } | { copy: AgentScheduleInfo }>("list");
   const [openId, setOpenId] = useState<string | null>(null);
   const listBox = useRef<HTMLDivElement>(null);
   const listEnd = useRef<HTMLDivElement>(null);
   const scrollAt = useRef(savedTop);
+  const openRow = useRef<HTMLLIElement>(null);
 
   const spaceIds = useMemo(() => spaces.map((s) => s.spaceId), [spaces]);
   const statusParam = scheduleStatusParam(filter);
@@ -272,7 +365,12 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
     return () => keepScrollTop(() => scrollAt.current);
   }, [filter, mode, savedTop, keepScrollTop]);
 
-  // If client-side filtering ("closed") left zero items on the current page while more server pages exist, keep advancing.
+  useLayoutEffect(() => {
+    if (!openId) return;
+    openRow.current?.scrollIntoView({ block: "nearest" });
+  }, [openId]);
+
+  // If client-side filtering ("open" / "closed") left zero items on the current page while more server pages exist, keep advancing.
   useEffect(() => {
     if (visible.length === 0 && hasMore && !isFetchingNextPage && !schedulesQuery.isError) {
       void fetchNextPage();
@@ -298,10 +396,13 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
   });
 
   if (mode === "create" || typeof mode === "object") {
+    const seed = typeof mode === "object" ? ("edit" in mode ? mode.edit : mode.copy) : null;
+    const copy = typeof mode === "object" && "copy" in mode;
     return (
       <ScheduleForm
         spaces={spaces}
-        initial={typeof mode === "object" ? mode.edit : null}
+        initial={seed}
+        copy={copy}
         onBack={() => setMode("list")}
         onSaved={() => {
           void qc.invalidateQueries({ queryKey: ["agents"] });
@@ -319,7 +420,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
           <h2 className="min-w-0 truncate text-xl leading-tight font-semibold tracking-tight">{t("agents.schedules.title")}</h2>
         </div>
         <Button type="button" small className="order-none ml-auto sm:order-last" onClick={() => setMode("create")} data-schedule-new>
-          <Plus size={15} className="shrink-0" />
+          <Plus size={16} className="shrink-0" />
           {t("agents.schedules.new")}
         </Button>
         <div className="order-last flex w-full min-w-0 overflow-x-auto sm:order-none sm:w-auto">
@@ -328,10 +429,11 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
             value={filter}
             onChange={(v) => keepFilter(() => v as ScheduleFilter)}
             options={[
-              { value: "all", label: t("agents.schedules.filterAll") },
+              { value: "open", label: t("agents.schedules.filterOpen") },
               { value: "active", label: t("agents.schedules.status.active") },
               { value: "paused", label: t("agents.schedules.status.paused") },
-              { value: "closed", label: t("agents.group.closed") },
+              { value: "closed", label: t("agents.schedules.filterClosed") },
+              { value: "all", label: t("agents.schedules.filterAll") },
             ]}
           />
         </div>
@@ -364,7 +466,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
               title={t("agents.schedules.empty")}
               action={
                 <Button type="button" onClick={() => setMode("create")}>
-                  <Plus size={15} className="shrink-0" />
+                  <Plus size={16} className="shrink-0" />
                   {t("agents.schedules.new")}
                 </Button>
               }
@@ -374,122 +476,128 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
           <Crossfade surface="card" state="ready">
             <ul className="min-w-0 divide-y divide-line">
               {visible.map((s) => {
-                const terminal = s.status === "cancelled" || s.status === "completed";
-                const runsOpen = runsFor?.id === s.id;
+                const ended = isEndedSchedule(s.status);
                 const expanded = openId === s.id;
                 const waiting = s.status === "active" && (s.lastRunStatus === "deferred_quota" || s.lastRunStatus === "deferred_offline");
                 const statusText = waiting
                   ? t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])
                   : t(`agents.schedules.status.${s.status}` as Parameters<typeof t>[0]);
+                const whenText = scheduleWhenText(s);
+                const whenTitle = ended ? t("agents.schedules.lastRunAt") : t("agents.schedules.nextRun");
                 return (
-                  <li key={s.id} className="flex min-w-0 flex-col py-2 text-sm" data-schedule-row={s.id}>
-                    <button
-                      type="button"
-                      className="flex h-9 min-w-0 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
-                      aria-expanded={expanded}
-                      onClick={() => setOpenId(expanded ? null : s.id)}
-                      data-schedule-toggle={s.id}
+                  <li
+                    key={s.id}
+                    ref={expanded ? openRow : undefined}
+                    className="flex min-w-0 flex-col py-2 text-sm"
+                    data-schedule-row={s.id}
+                  >
+                    <div className="flex h-9 min-w-0 items-center gap-1">
+                      <button
+                        type="button"
+                        className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-lg text-left outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                        aria-expanded={expanded}
+                        onClick={() => setOpenId(expanded ? null : s.id)}
+                        data-schedule-toggle={s.id}
+                      >
+                        <ChevronDown size={16} className={`shrink-0 text-dim ${expanded ? "" : "-rotate-90"}`} />
+                        <span className="min-w-0 flex-1 truncate font-semibold text-ink" title={s.title}>
+                          {s.title}
+                        </span>
+                        <Badge variant={waiting ? "warn" : STATUS_TONE[s.status]}>{statusText}</Badge>
+                      </button>
+                      <div className="flex shrink-0 items-center" data-schedule-actions={s.id}>
+                        {s.status === "active" ? (
+                          <IconButton
+                            label={t("agents.schedules.pause")}
+                            disabled={act.isPending}
+                            onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "pause" })}
+                            data-schedule-pause={s.id}
+                          >
+                            <Pause size={16} />
+                          </IconButton>
+                        ) : s.status === "paused" || s.status === "failed" ? (
+                          <IconButton
+                            label={t("agents.schedules.resume")}
+                            disabled={act.isPending}
+                            onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "resume" })}
+                            data-schedule-resume={s.id}
+                          >
+                            <Play size={16} />
+                          </IconButton>
+                        ) : (
+                          <ActionSlot />
+                        )}
+                        {!ended ? (
+                          <IconButton label={t("agents.schedules.edit")} onClick={() => setMode({ edit: s })} data-schedule-edit={s.id}>
+                            <Pencil size={16} />
+                          </IconButton>
+                        ) : (
+                          <ActionSlot />
+                        )}
+                        <IconButton label={t("agents.schedules.copy")} onClick={() => setMode({ copy: s })} data-schedule-copy={s.id}>
+                          <Copy size={16} />
+                        </IconButton>
+                      </div>
+                    </div>
+                    <div
+                      className="grid h-8 min-w-0 grid-cols-2 items-center gap-x-3 pl-6 text-xs sm:grid-cols-3"
+                      data-schedule-subrow={s.id}
                     >
-                      <ChevronDown size={16} className={`shrink-0 text-dim ${expanded ? "" : "-rotate-90"}`} />
-                      <span className="min-w-0 flex-1 truncate font-semibold text-ink" title={s.title}>
-                        {s.title}
+                      <span className="min-w-0 truncate tabular-nums text-dim" title={`${t("agents.schedules.period")} ${timingSummary(s)}`}>
+                        {timingSummary(s)}
                       </span>
-                      <span className="hidden min-w-0 max-w-40 truncate text-xs text-dim tabular-nums sm:inline" title={s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone) : "–"}>
-                        {s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone) : "–"}
+                      <span className="min-w-0 truncate tabular-nums text-ink" title={`${whenTitle} ${whenText}`}>
+                        {whenText}
                       </span>
-                      <Badge variant={waiting ? "warn" : STATUS_TONE[s.status]}>{statusText}</Badge>
-                    </button>
-                    <div className="flex h-8 min-w-0 items-center gap-2 pl-6 text-xs text-dim sm:hidden">
-                      <span className="shrink-0">{t("agents.schedules.nextRun")}</span>
-                      <span className="min-w-0 truncate tabular-nums">{s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone) : "–"}</span>
+                      <span className="hidden min-w-0 truncate text-dim sm:block" title={`${t("agents.schedules.targetLabel")} ${targetSummary(s)}`}>
+                        {targetSummary(s)}
+                      </span>
                     </div>
 
                     {expanded && (
-                      <div className="mt-1 grid min-w-0 grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1 pl-6 text-xs" data-schedule-details={s.id}>
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.period")}</span>
-                        <span className="h-8 min-w-0 truncate leading-8 tabular-nums text-ink" title={`${timingSummary(s)} (${s.timeZone})`}>
-                          {timingSummary(s)}
-                        </span>
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.nextRun")}</span>
-                        <span className="h-8 min-w-0 truncate leading-8 tabular-nums text-ink">
-                          {s.nextRunAt ? formatDateTime(s.nextRunAt, s.timeZone) : "–"}
-                        </span>
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.status")}</span>
-                        <span className="flex h-8 min-w-0 items-center">
-                          <Badge variant={waiting ? "warn" : STATUS_TONE[s.status]}>{statusText}</Badge>
-                        </span>
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.targetLabel")}</span>
-                        <span className="h-8 min-w-0 truncate leading-8 text-ink" title={targetSummary(s)}>
-                          {targetSummary(s)}
-                        </span>
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.timeZone")}</span>
-                        <span className="h-8 min-w-0 truncate leading-8 text-ink" title={s.timeZone}>
-                          {s.timeZone}
-                        </span>
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.lastRun")}</span>
-                        <span className="h-8 min-w-0 truncate leading-8 tabular-nums text-ink">
-                          {s.lastRunAt && s.lastRunStatus
-                            ? `${t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])} ${formatDateTime(s.lastRunAt, s.timeZone)}`
-                            : "–"}
-                        </span>
-                        {s.prompt && (
-                          <>
-                            <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.prompt")}</span>
-                            <span className="max-h-40 min-h-8 min-w-0 overflow-y-auto py-1 leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{s.prompt}</span>
-                          </>
-                        )}
+                      <div className="mt-2 flex min-w-0 flex-col gap-3 pl-6" data-schedule-details={s.id}>
+                        <div className="grid min-w-0 grid-cols-2 gap-x-4 gap-y-2 text-xs">
+                          <div className="min-w-0">
+                            <div className="h-4 truncate leading-4 text-dim">{t("agents.schedules.timeZone")}</div>
+                            <div className="h-8 min-w-0 truncate leading-8 text-ink" title={s.timeZone}>
+                              {s.timeZone}
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <div className="h-4 truncate leading-4 text-dim">{t("agents.schedules.lastRun")}</div>
+                            <div className="h-8 min-w-0 truncate leading-8 tabular-nums text-ink">
+                              {s.lastRunAt && s.lastRunStatus
+                                ? `${t(`agents.schedules.runStatus.${s.lastRunStatus}` as Parameters<typeof t>[0])} ${formatDateTime(s.lastRunAt, s.timeZone)}`
+                                : "–"}
+                            </div>
+                          </div>
+                          <div className="min-w-0 sm:hidden">
+                            <div className="h-4 truncate leading-4 text-dim">{t("agents.schedules.targetLabel")}</div>
+                            <div className="h-8 min-w-0 truncate leading-8 text-ink" title={targetSummary(s)}>
+                              {targetSummary(s)}
+                            </div>
+                          </div>
+                        </div>
                         {s.lastError && (
-                          <>
-                            <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.lastError")}</span>
-                            <span className={`min-h-8 min-w-0 py-1 leading-5 [overflow-wrap:anywhere] ${waiting ? "text-warn" : "text-bad"}`}>{s.lastError}</span>
-                          </>
+                          <div className="min-w-0 text-xs">
+                            <div className="h-4 truncate leading-4 text-dim">{t("agents.schedules.lastError")}</div>
+                            <div className={`min-h-8 min-w-0 py-1 leading-5 [overflow-wrap:anywhere] ${waiting ? "text-warn" : "text-bad"}`}>{s.lastError}</div>
+                          </div>
                         )}
-                        <span className="h-8 w-24 shrink-0 truncate leading-8 text-dim">{t("agents.schedules.actions")}</span>
-                        <div className="flex h-8 min-w-0 flex-wrap items-center gap-1">
-                          <IconButton
-                            label={t("agents.schedules.runs")}
-                            className="size-8 rounded-lg"
-                            onClick={() => setRunsFor(runsOpen ? null : s)}
-                            data-schedule-runs={s.id}
-                          >
-                            <History size={15} />
-                          </IconButton>
-                          {!terminal && (
-                            <IconButton
-                              label={t("agents.schedules.edit")}
-                              className="size-8 rounded-lg"
-                              onClick={() => setMode({ edit: s })}
-                              data-schedule-edit={s.id}
-                            >
-                              <Pencil size={15} />
-                            </IconButton>
-                          )}
-                          {s.status === "active" && (
-                            <IconButton
-                              label={t("agents.schedules.pause")}
-                              className="size-8 rounded-lg"
-                              disabled={act.isPending}
-                              onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "pause" })}
-                              data-schedule-pause={s.id}
-                            >
-                              <Pause size={15} />
-                            </IconButton>
-                          )}
-                          {(s.status === "paused" || s.status === "failed") && (
-                            <IconButton
-                              label={t("agents.schedules.resume")}
-                              className="size-8 rounded-lg"
-                              disabled={act.isPending}
-                              onClick={() => act.mutate({ spaceId: s.spaceId, id: s.id, action: "resume" })}
-                              data-schedule-resume={s.id}
-                            >
-                              <Play size={15} />
-                            </IconButton>
-                          )}
-                          {!terminal && (
-                            <IconButton
-                              label={t("agents.schedules.cancel")}
-                              className="size-8 rounded-lg"
+                        {s.prompt && (
+                          <div className="min-w-0 border-t border-line pt-3">
+                            <div className="h-4 truncate text-xs leading-4 text-dim">{t("agents.schedules.prompt")}</div>
+                            <div className="ag-scroll mt-1 max-h-24 min-w-0 overflow-y-auto overscroll-contain text-sm leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                              {s.prompt}
+                            </div>
+                          </div>
+                        )}
+                        {!ended && (
+                          <div className="flex h-9 items-center">
+                            <Button
+                              type="button"
+                              variant="danger"
+                              small
                               disabled={act.isPending}
                               onClick={async () => {
                                 if (!(await ask(t("agents.schedules.cancelConfirm", { title: s.title })))) return;
@@ -497,14 +605,13 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
                               }}
                               data-schedule-cancel={s.id}
                             >
-                              <XCircle size={15} />
-                            </IconButton>
-                          )}
-                        </div>
+                              {t("agents.schedules.cancel")}
+                            </Button>
+                          </div>
+                        )}
+                        <ScheduleRunsPanel schedule={s} />
                       </div>
                     )}
-
-                    {runsOpen && <ScheduleRunsPanel schedule={s} />}
                   </li>
                 );
               })}
@@ -518,6 +625,10 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
   );
 }
 
+/**
+ * Embedded run history for an expanded schedule, with lazy loading and the three async states.
+ * @param schedule Schedule whose runs to show.
+ */
 function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
   const runsBox = useRef<HTMLDivElement>(null);
   const runsEnd = useRef<HTMLDivElement>(null);
@@ -546,29 +657,48 @@ function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
     return () => io.disconnect();
   }, [hasMore, isFetchingNextPage, fetchNextPage, items.length]);
 
-  if (runs.isPending) return <SkeletonLines count={2} className="py-2" />;
-  if (runs.isError && !items.length) return <ErrorText error={runs.error} />;
-  if (!items.length) return <p className="py-1 text-xs text-dim">{t("agents.schedules.runsEmpty")}</p>;
-
   return (
-    <div ref={runsBox} className="ag-scroll mt-1 max-h-48 overflow-y-auto overscroll-contain border-t border-line p-2" data-schedule-runs-list={schedule.id}>
-      <ul className="divide-y divide-line">
-        {items.map((r) => (
-          <li key={r.id} className="flex flex-col gap-1 py-2 text-xs first:pt-0 last:pb-0">
-            <div className="flex min-w-0 items-center gap-2">
-              <Badge variant={RUN_TONE[r.status]}>{t(`agents.schedules.runStatus.${r.status}` as Parameters<typeof t>[0])}</Badge>
-              <span className="shrink-0 text-dim tabular-nums">{formatDateTime(r.scheduledFor, schedule.timeZone)}</span>
-              {r.attempts > 1 && <span className="shrink-0 text-dim tabular-nums">×{r.attempts}</span>}
-              <span className="min-w-0 flex-1 truncate text-dim" title={r.error || r.summary || ""}>
-                {r.error || r.summary || "–"}
-              </span>
-            </div>
-          </li>
-        ))}
-      </ul>
-      {runs.isError && <ErrorText error={runs.error} />}
-      {isFetchingNextPage && <SkeletonLines count={1} className="py-1" />}
-      {hasMore && <div ref={runsEnd} className="h-px shrink-0" aria-hidden data-schedule-runs-sentinel />}
+    <div className="min-w-0 border-t border-line pt-3" data-schedule-runs={schedule.id}>
+      <div className="mb-2 h-4 truncate text-xs leading-4 font-medium text-dim">{t("agents.schedules.runs")}</div>
+      <div ref={runsBox} className="ag-scroll h-60 overflow-y-auto overscroll-contain" data-schedule-runs-list={schedule.id}>
+        {runs.isPending ? (
+          <SkeletonLines count={3} className="py-2" />
+        ) : runs.isError && !items.length ? (
+          <div className="flex h-full flex-col items-start justify-center gap-2">
+            <ErrorText error={runs.error} />
+            <Button type="button" small onClick={() => void runs.refetch()}>
+              {t("connectors.retry")}
+            </Button>
+          </div>
+        ) : !items.length ? (
+          <Empty icon={Clock} title={t("agents.schedules.runsEmpty")} />
+        ) : (
+          <>
+            <ul className="divide-y divide-line">
+              {items.map((r) => (
+                <li key={r.id} className="flex h-10 min-w-0 items-center gap-2 text-xs">
+                  <Badge variant={RUN_TONE[r.status]}>{t(`agents.schedules.runStatus.${r.status}` as Parameters<typeof t>[0])}</Badge>
+                  <span className="shrink-0 text-dim tabular-nums">{formatDateTime(r.scheduledFor, schedule.timeZone)}</span>
+                  {r.attempts > 1 && <span className="shrink-0 text-dim tabular-nums">×{r.attempts}</span>}
+                  <span className="min-w-0 flex-1 truncate text-dim" title={r.error || r.summary || ""}>
+                    {r.error || r.summary || "–"}
+                  </span>
+                </li>
+              ))}
+            </ul>
+            {runs.isError && (
+              <div className="flex h-9 items-center gap-2">
+                <ErrorText error={runs.error} />
+                <Button type="button" small onClick={() => void runs.refetch()}>
+                  {t("connectors.retry")}
+                </Button>
+              </div>
+            )}
+            {isFetchingNextPage && <SkeletonLines count={1} className="py-1" />}
+            {hasMore && <div ref={runsEnd} className="h-px shrink-0" aria-hidden data-schedule-runs-sentinel />}
+          </>
+        )}
+      </div>
     </div>
   );
 }
@@ -576,21 +706,26 @@ function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
 function ScheduleForm({
   spaces,
   initial,
+  copy = false,
   onBack,
   onSaved,
 }: {
   spaces: AgentSpace[];
   initial: AgentScheduleInfo | null;
+  copy?: boolean;
   onBack: () => void;
   onSaved: () => void;
 }) {
+  const editing = Boolean(initial) && !copy;
   const initialTimeZone = initial?.timeZone ?? defaultTimeZone();
   const [spaceId, setSpaceId] = useState(initial?.spaceId ?? spaces[0]?.spaceId ?? "");
   const space = spaces.find((s) => s.spaceId === spaceId) ?? spaces[0];
   const [title, setTitle] = useState(initial?.title ?? "");
   const [prompt, setPrompt] = useState(initial?.prompt ?? "");
   const [kind, setKind] = useState<AgentScheduleKind>(initial?.kind ?? "once");
-  const [runAtLocal, setRunAtLocal] = useState(() => formatDateTimeInputInTimeZone(initial?.runAt ?? null, initialTimeZone));
+  const [runAtLocal, setRunAtLocal] = useState(() =>
+    copy && initial ? copyScheduleRunAtLocal(initial) : formatDateTimeInputInTimeZone(initial?.runAt ?? null, initialTimeZone),
+  );
   const [frequency, setFrequency] = useState<AgentScheduleFrequency>(initial?.frequency ?? "daily");
   const [intervalValue, setIntervalValue] = useState(String(initial?.intervalValue ?? (initial?.frequency === "interval" ? 30 : 1)));
   const [weekdays, setWeekdays] = useState<number[]>(initial?.weekdays.length ? initial.weekdays : [1, 2, 3, 4, 5]);
@@ -632,9 +767,9 @@ function ScheduleForm({
         targetAgentId: targetType === "self" ? targetAgentId || null : null,
         targetChatId: targetType === "chat" ? targetChatId || null : null,
         targetTaskId: targetType === "task" ? targetTaskId || null : null,
-        ...(initial ? { expectedVersion: initial.version } : {}),
+        ...(editing && initial ? { expectedVersion: initial.version } : {}),
       };
-      if (initial) {
+      if (editing && initial) {
         return api<{ schedule: AgentScheduleInfo }>(spacePath(spaceId, `/schedules/${encodeURIComponent(initial.id)}`), {
           method: "PATCH",
           body,
@@ -660,17 +795,17 @@ function ScheduleForm({
       data-schedule-form
     >
       <div className="flex shrink-0 items-center gap-2 border-b border-line px-4 py-4 pr-14 md:pr-16">
-        <IconButton label={t("common.back")} className="size-8 rounded-lg" onClick={onBack}>
+        <IconButton label={t("common.back")} onClick={onBack}>
           <ChevronLeft size={16} />
         </IconButton>
         <h2 className="min-w-0 truncate text-xl leading-tight font-semibold tracking-tight">
-          {initial ? t("agents.schedules.edit") : t("agents.schedules.new")}
+          {editing ? t("agents.schedules.edit") : t("agents.schedules.new")}
         </h2>
       </div>
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto overscroll-contain p-4 md:px-6">
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          {!initial && spaces.length > 1 && (
+          {!editing && spaces.length > 1 && (
             <div className="flex min-w-0 flex-col gap-1">
               <label className="h-4 text-xs font-medium text-dim">{t("agents.space")}</label>
               <Picker
@@ -686,7 +821,7 @@ function ScheduleForm({
               />
             </div>
           )}
-          <div className={`flex min-w-0 flex-col gap-1 ${!initial && spaces.length > 1 ? "" : "sm:col-span-2"}`}>
+          <div className={`flex min-w-0 flex-col gap-1 ${!editing && spaces.length > 1 ? "" : "sm:col-span-2"}`}>
             <label htmlFor="schedule-title" className="h-4 text-xs font-medium text-dim">
               {t("agents.schedules.fieldTitle")}
             </label>
