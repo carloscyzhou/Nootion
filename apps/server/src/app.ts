@@ -14,6 +14,8 @@ import { attachmentRoutes } from "./routes/attachments.js";
 import { pdfRoutes } from "./routes/pdf.js";
 import { coverRoutes } from "./routes/covers.js";
 import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./covers.js";
+import { createAsr, type AsrService } from "./asr.js";
+import { asrRoutes } from "./routes/asr.js";
 import { databaseRoutes } from "./routes/databases.js";
 import { cleanOrphanFiles } from "./attachments.js";
 import { configureFileStore, fileStore } from "./files.js";
@@ -128,6 +130,7 @@ declare module "fastify" {
     updates: Updates;
     liveEvents: LiveEvents;
     coverSearch: CoverSearch;
+    asr: AsrService;
     agentCollab: AgentCollaboration;
     agentChats: AgentChats;
     agentRules: AgentRules;
@@ -196,6 +199,8 @@ export async function buildApp(opts: {
   mailSender?: MailSender;
   /** Stand-ins of the photo libraries, in tests. */
   coverEndpoints?: Partial<CoverEndpoints>;
+  /** Stand-in upstream WebSocket for ASR, in tests. */
+  asrEndpoint?: string;
 }): Promise<FastifyInstance> {
   const app = Fastify({
     logger: opts.logger ?? false,
@@ -236,6 +241,7 @@ export async function buildApp(opts: {
   const mailer = createMailer({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl, log: app.log, sender: opts.mailSender });
   app.decorate("mailer", mailer);
   app.decorate("coverSearch", createCoverSearch({ db: opts.db, appSecret: opts.config.appSecret, endpoints: opts.coverEndpoints, log: app.log }));
+  app.decorate("asr", createAsr({ db: opts.db, appSecret: opts.config.appSecret, endpoint: opts.asrEndpoint, log: app.log }));
   // Single sign-on, once administrators set a provider.
   app.decorate("sso", createSso({ db: opts.db, appSecret: opts.config.appSecret, appUrl: opts.config.appUrl }));
   // Tells administrators when a newer Nootion is out.
@@ -521,6 +527,7 @@ export async function buildApp(opts: {
   await app.register(attachmentRoutes, { prefix: "/api" });
   await app.register(pdfRoutes, { prefix: "/api" });
   await app.register(coverRoutes, { prefix: "/api" });
+  await app.register(asrRoutes, { prefix: "/api" });
   await app.register(databaseRoutes, { prefix: "/api/databases" });
   await app.register(exportRoutes, { prefix: "/api" });
   await app.register(searchRoutes, { prefix: "/api/search" });

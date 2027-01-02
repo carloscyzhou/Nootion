@@ -91,6 +91,8 @@ import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { useInstalledSkills } from "./skillsQuery";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
+import { useAsrStatus, useVoiceInput } from "../lib/useVoiceInput";
+import { VoiceInputButton } from "../components/VoiceInputButton";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText, TASK_STATUS_COL } from "./parts";
@@ -1318,6 +1320,53 @@ function Conversation({
   const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
   const { body, setBody, files } = useDraft(spaceId, draftName);
+  const asr = useAsrStatus();
+  const voiceAnchorRef = useRef<{ start: number; len: number } | null>(null);
+  const applyVoiceText = useCallback(
+    (text: string, isFinal: boolean) => {
+      setBody((prev) => {
+        const el = box.current;
+        let anchor = voiceAnchorRef.current;
+        if (!anchor) {
+          const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
+          const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
+          const start = Math.max(0, Math.min(selStart, prev.length));
+          const len = Math.max(0, Math.min(selEnd, prev.length) - start);
+          anchor = { start, len };
+        }
+        const before = prev.slice(0, anchor.start);
+        const after = prev.slice(anchor.start + anchor.len);
+        const next = `${before}${text}${after}`;
+        const caret = anchor.start + text.length;
+        voiceAnchorRef.current = isFinal ? { start: caret, len: 0 } : { start: anchor.start, len: text.length };
+        requestAnimationFrame(() => {
+          if (box.current && document.activeElement === box.current) {
+            box.current.setSelectionRange(caret, caret);
+          }
+        });
+        return next;
+      });
+    },
+    [setBody],
+  );
+  const voice = useVoiceInput({
+    onStart: () => {
+      const el = box.current;
+      if (el) {
+        el.focus();
+        const start = el.selectionStart ?? el.value.length;
+        const end = el.selectionEnd ?? start;
+        voiceAnchorRef.current = { start, len: Math.max(0, end - start) };
+      } else {
+        voiceAnchorRef.current = null;
+      }
+    },
+    onPartial: (text) => applyVoiceText(text, false),
+    onFinal: (text) => applyVoiceText(text, true),
+    onEnd: () => {
+      voiceAnchorRef.current = null;
+    },
+  });
   // Mention-only datasets (pages, archived chats, skills, workspace tree) wait until the user opens `@` or the drawer.
   const mentionActive = canEdit && body.includes("@");
   const project = projects.find((p) => p.id === projectId);
@@ -2666,9 +2715,10 @@ function Conversation({
                   </div>
                 )}
                 <ComposerErrorBar
-                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error ?? branchAct.error}
+                  error={voice.error ?? approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error ?? branchAct.error}
                   className={compactWarn ? "mb-12" : ""}
                   onDismiss={() => {
+                    voice.clearError();
                     approval.reset();
                     say.reset();
                     act.reset();
@@ -2828,7 +2878,12 @@ function Conversation({
                       {hasActiveTurn && <SendMode mode={mode} onChange={(next) => setMode(() => next)} />}
                     </>
                   }
-                  actions={<SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />}
+                  actions={
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {asr.enabled && <VoiceInputButton state={voice.state} onClick={voice.toggle} data-chat-voice="" />}
+                      <SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />
+                    </div>
+                  }
                   data-chat-composer=""
                 />
                 </div>

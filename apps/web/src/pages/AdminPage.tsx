@@ -9,6 +9,7 @@ import {
   LayoutTemplate,
   LayoutPanelLeft,
   Mail,
+  Mic,
   Palette,
   Puzzle,
   ScrollText,
@@ -31,6 +32,7 @@ import { SsoAdmin } from "./SsoAdmin";
 import { SecurityAdmin } from "./SecurityAdmin";
 import { BrandingAdmin } from "./BrandingAdmin";
 import { CoverSearchAdmin } from "./CoverSearchAdmin";
+import { AsrAdmin } from "./AsrAdmin";
 import { GithubAdmin } from "./GithubAdmin";
 import { FontsAdmin } from "./FontsAdmin";
 import { GalleryAdmin } from "./GalleryAdmin";
@@ -56,6 +58,7 @@ const SECTIONS: NavSection[] = [
   { id: "sso", icon: KeyRound, label: () => t("admin.nav.sso") },
   { id: "branding", icon: Palette, label: () => t("admin.nav.branding") },
   { id: "covers", icon: ImageIcon, label: () => t("admin.nav.covers") },
+  { id: "asr", icon: Mic, label: () => t("admin.nav.asr") },
   { id: "github", icon: FolderGit2, label: () => t("admin.nav.github") },
   { id: "fonts", icon: Type, label: () => t("admin.nav.fonts") },
   { id: "templates", icon: LayoutTemplate, label: () => t("admin.nav.templates") },
@@ -77,6 +80,7 @@ const PANELS: Record<string, () => ReactNode> = {
   sso: () => <SsoAdmin />,
   branding: () => <BrandingAdmin />,
   covers: () => <CoverSearchAdmin />,
+  asr: () => <AsrAdmin />,
   github: () => <GithubAdmin />,
   fonts: () => <FontsAdmin />,
   templates: () => <GalleryAdmin />,

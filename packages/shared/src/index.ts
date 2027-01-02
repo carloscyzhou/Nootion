@@ -38,6 +38,7 @@ export * from "./themes.js";
 export * from "./sites.js";
 export * from "./gallery.js";
 export * from "./settings.js";
+export * from "./asr.js";
 export * from "./audit.js";
 export * from "./updates.js";
 export * from "./onboarding.js";
