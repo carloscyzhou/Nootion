@@ -244,6 +244,7 @@ export const MCP_TOOL_GROUPS = {
     "project_update",
     "agent_heartbeat",
     "runner_account_list",
+    "agent_insights",
     "task_get",
     "task_tree",
     "task_propose",
@@ -440,6 +441,42 @@ export interface AgentPlan {
   windows: AgentPlanWindow[];
   /** Non-secret CLI account metadata (fingerprint + masked label) persisted alongside plan data. */
   account?: AgentCliAccount | null;
+}
+
+/** Time ranges of a CLI insights chart. */
+export const AGENT_INSIGHT_RANGES = ["24h", "7d", "30d"] as const;
+export type AgentInsightRange = (typeof AGENT_INSIGHT_RANGES)[number];
+
+/** Token use of one bucket of a CLI insights chart. */
+export interface AgentInsightTokenPoint {
+  at: string;
+  inputTokens: number;
+  outputTokens: number;
+  tokensUsed: number;
+}
+
+/** Remaining quota of one plan window at a recorded moment. */
+export interface AgentInsightQuotaPoint {
+  at: string;
+  window: string;
+  minutes: number | null;
+  leftPercent: number;
+}
+
+/** One day of a CLI activity heatmap. */
+export interface AgentInsightActivityDay {
+  date: string;
+  tokens: number;
+  calls: number;
+}
+
+/** Token series, quota remaining series and activity heatmap of one CLI. */
+export interface AgentInsights {
+  range: AgentInsightRange;
+  tokens: AgentInsightTokenPoint[];
+  quota: AgentInsightQuotaPoint[];
+  windows: { name: string; minutes: number | null }[];
+  activity: AgentInsightActivityDay[];
 }
 /**
  * Canonical display order of plan usage windows across all CLIs:

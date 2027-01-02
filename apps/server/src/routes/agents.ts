@@ -76,6 +76,8 @@ import {
   type AgentTaskStatus,
 } from "@nootion/shared";
 import { createAgentPlans } from "../agent-plans.js";
+import { readAgentInsights } from "../agent-insights.js";
+import { AGENT_INSIGHT_RANGES, type AgentInsightRange } from "@nootion/shared";
 import { listWorkspaceChanges, listWorkspaceTree, resolveLocalWorkspace } from "../agent-workspace.js";
 import { chatAgentId, openWorkspaceOrRemoteFile } from "../workspace-open.js";
 import { agentCallerIn, briefTask, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOthersTask, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
@@ -413,6 +415,13 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId/profile", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     return { agent: app.agentCollab.updateMember(caller, req.params.spaceId, req.params.agentId, parseBody(agentProfileInput, req.body)) };
+  });
+
+  app.get<{ Params: { spaceId: string; agentId: string }; Querystring: { range?: string } }>("/spaces/:spaceId/agents/:agentId/insights", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    const range = (req.query.range ?? "7d") as AgentInsightRange;
+    if (!AGENT_INSIGHT_RANGES.includes(range)) throw new HttpError(400, "invalid_input", "range must be 24h, 7d or 30d.");
+    return readAgentInsights(app.db, caller, req.params.spaceId, req.params.agentId, range);
   });
 
   app.patch<{ Params: { spaceId: string; agentId: string } }>("/spaces/:spaceId/agents/:agentId", async (req) => {

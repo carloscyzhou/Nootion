@@ -19,6 +19,7 @@ import { useDraft } from "./RulesDialog";
 import { Pane, PaneFoot } from "./Split";
 import { UsageTable, usageToday, withRest } from "./Usage";
 import { Timeline } from "./Timeline";
+import { AgentInsightsPane } from "./AgentInsights";
 
 /** Paused somewhere is worth telling before anything else, then working. */
 export const mostTelling = ({ agent, members }: AgentInSpaces) => members.find((m) => m.paused) ?? members.find((m) => m.status === "busy") ?? agent;
@@ -47,6 +48,7 @@ export function AgentView({
   // An owner of the space may stop someone else's agent there, and nothing more.
   const editable = members.filter((m) => (own ? spaceOf(m)?.canEdit : spaceOf(m)?.isOwner));
   const chats = own && agent.scope !== "conversation" && !agent.parentAgentId;
+  const cli = agent.scope !== "conversation";
   const canEdit = own && editable.length > 0;
   const update = (body: Record<string, unknown>) => act.mutate(editable.map((m) => ({ spaceId: m.spaceId, path: `/${m.id}`, method: "PATCH", body })));
   const rename = (name: string) => {
@@ -202,7 +204,7 @@ export function AgentView({
             </p>
             {doing !== agentState(shown) && doing !== work.running[0]?.title && <p className="mt-0.5 text-xs text-dim [overflow-wrap:anywhere]">{doing}</p>}
           </div>
-          {project && (
+          {project && !cli && (
             <Segments
               label={project.name}
               options={[
@@ -213,18 +215,20 @@ export function AgentView({
               onChange={(next) => setScope(() => next)}
             />
           )}
-          <div className="hidden @4xl:block">
-            <Segments
-              label={agent.name}
-              options={[
-                { value: "tasks", label: t("agents.view.tasks") },
-                ...(chats ? [{ value: "chats" as const, label: t("agents.chat") }] : []),
-                { value: "activity", label: t("agents.activity") },
-              ]}
-              value={leftTab}
-              onChange={setLeftTab}
-            />
-          </div>
+          {!cli && (
+            <div className="hidden @4xl:block">
+              <Segments
+                label={agent.name}
+                options={[
+                  { value: "tasks", label: t("agents.view.tasks") },
+                  ...(chats ? [{ value: "chats" as const, label: t("agents.chat") }] : []),
+                  { value: "activity", label: t("agents.activity") },
+                ]}
+                value={leftTab}
+                onChange={setLeftTab}
+              />
+            </div>
+          )}
           {editable.length > 0 && (
             <div className="flex shrink-0 flex-wrap gap-2">
               {project && projectMember && canEdit && isMemberOfProject && (
@@ -291,25 +295,31 @@ export function AgentView({
         </div>
         <ErrorText error={act.error} />
         {/* Mobile tab switcher (< @4xl) */}
-        <div className="mt-3 @4xl:hidden">
-          <Segments
-            className="w-full"
-            label={agent.name}
-            options={[
-              { value: "tasks", label: t("agents.view.tasks") },
-              ...(chats ? [{ value: "chats" as const, label: t("agents.chat") }] : []),
-              { value: "activity", label: t("agents.activity") },
-              { value: "settings", label: t("agents.view.settings") },
-            ]}
-            value={mobileTab}
-            onChange={setMobileTab}
-          />
-        </div>
+        {!cli && (
+          <div className="mt-3 @4xl:hidden">
+            <Segments
+              className="w-full"
+              label={agent.name}
+              options={[
+                { value: "tasks", label: t("agents.view.tasks") },
+                ...(chats ? [{ value: "chats" as const, label: t("agents.chat") }] : []),
+                { value: "activity", label: t("agents.activity") },
+                { value: "settings", label: t("agents.view.settings") },
+              ]}
+              value={mobileTab}
+              onChange={setMobileTab}
+            />
+          </div>
+        )}
       </div>
 
       {/* Desktop two-column bounded panes (@4xl+) */}
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_24rem] @6xl:grid-cols-[minmax(0,1fr)_27rem]">
-        {leftTab === "tasks" ? (
+        {cli ? (
+          <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">
+            <AgentInsightsPane spaceId={agent.spaceId} agentId={agent.id} />
+          </div>
+        ) : leftTab === "tasks" ? (
           <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain p-5 @6xl:p-6">{tasksPane}</div>
         ) : leftTab === "chats" ? (
           chatsPane
@@ -320,7 +330,12 @@ export function AgentView({
       </div>
 
       {/* Mobile single active pane (< @4xl) */}
-      {mobileTab === "activity" ? (
+      {cli ? (
+        <div className="ag-scroll min-h-0 flex-1 overflow-y-auto overflow-x-hidden overscroll-contain p-3.5 @4xl:hidden">
+          <AgentInsightsPane spaceId={agent.spaceId} agentId={agent.id} />
+          <div className="mt-5">{settingsPane}</div>
+        </div>
+      ) : mobileTab === "activity" ? (
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden pt-2 @4xl:hidden">{activityPane}</div>
       ) : mobileTab === "chats" ? (
         <div className="flex min-h-0 flex-1 flex-col @4xl:hidden">{chatsPane}</div>

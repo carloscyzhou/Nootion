@@ -1403,6 +1403,25 @@ export const runnerAccounts = sqliteTable(
   ],
 );
 
+/** Remaining plan quota of a CLI, written when a plan is reported and kept for the insights charts. */
+export const runnerQuotaSnapshots = sqliteTable(
+  "runner_quota_snapshots",
+  {
+    id: text("id").primaryKey(),
+    /** Identity of the CLI this snapshot belongs to. */
+    agentId: text("agent_id").notNull(),
+    accountId: text("account_id"),
+    windowName: text("window_name").notNull().default(""),
+    windowMinutes: integer("window_minutes"),
+    leftPercent: integer("left_percent").notNull(),
+    recordedAt: integer("recorded_at", { mode: "timestamp_ms" }).notNull(),
+  },
+  (t) => [
+    index("runner_quota_snapshots_agent_time_idx").on(t.agentId, t.recordedAt),
+    index("runner_quota_snapshots_agent_window_idx").on(t.agentId, t.windowName, t.windowMinutes, t.recordedAt),
+  ],
+);
+
 /** Personal local runner daemon bound strictly to one Nootion user (never shared with space/project members). */
 export const personalRunners = sqliteTable(
   "personal_runners",
