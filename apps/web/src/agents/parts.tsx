@@ -364,7 +364,8 @@ export function quotaWindowScopeLabel(minutes: number | null): string {
   return "";
 }
 
-function matchingWindows(windows: readonly AgentPlanWindow[], model?: string): AgentPlanWindow[] {
+function matchingWindows(windows: readonly AgentPlanWindow[], model?: string, pool?: string): AgentPlanWindow[] {
+  if (pool !== undefined) return windows.filter((w) => quotaModelLayer(w.name) === pool);
   if (!model) return [...windows];
   const m = model.toLowerCase();
   if (/gemini/.test(m)) {
@@ -382,8 +383,9 @@ export function limitingWindow(
   plan?: AgentPlan | null,
   kind?: AgentKind,
   model?: string,
+  pool?: string,
 ): { windows: AgentPlanWindow[]; lowest: AgentPlanWindow | null; percent: number | null } {
-  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model), kind) : [];
+  const windows = plan?.windows?.length ? sortPlanWindows(matchingWindows(plan.windows, model, pool), kind) : [];
   let lowest: AgentPlanWindow | null = null;
   let percent: number | null = null;
   for (const w of windows) {
@@ -432,9 +434,12 @@ export function quotaRingWindows(
   quota?: Pick<AgentQuota, "state"> | null,
   kind?: AgentKind,
   model?: string,
-): { windows: AgentPlanWindow[]; entries: QuotaRingEntry[]; lowest: AgentPlanWindow | null; percent: number | null } {
-  const exhausted = quotaOut(quota ?? null);
-  const { windows, lowest, percent } = limitingWindow(plan, kind, model);
+  pool?: string,
+): { windows: AgentPlanWindow[]; entries: QuotaRingEntry[]; lowest: AgentPlanWindow | null; percent: number | null; exhausted: boolean } {
+  const { windows, lowest, percent } = limitingWindow(plan, kind, model, pool);
+  const least = limitingWindow(plan, kind).percent;
+  // The account is out because of its lowest window: a pool with more left still works.
+  const exhausted = quotaOut(quota ?? null) && (percent === null || least === null || percent <= least);
   const pickLowest = (list: AgentPlanWindow[]): QuotaRingEntry | null => {
     let best: QuotaRingEntry | null = null;
     for (const w of list) {
@@ -470,7 +475,7 @@ export function quotaRingWindows(
       entries = entries.map((e, i) => (i === idx ? { ...e, percent: 0 } : e));
     }
   }
-  return { windows, entries, lowest, percent: exhausted ? 0 : percent };
+  return { windows, entries, lowest, percent: exhausted ? 0 : percent, exhausted };
 }
 
 /** Multi-line localized breakdown of every plan window, clearly distinguishing short-term vs weekly quota. */
@@ -523,24 +528,44 @@ export function aggregateCliPlan(plans: readonly (AgentPlan | null | undefined)[
   return windows.length ? { at: new Date().toISOString(), windows } : null;
 }
 
-/** Compact circular remaining-quota indicator (short 5h + long 7d when available), color-coded by urgency with full details on hover. */
-export function QuotaRing({
-  plan,
-  quota,
-  kind,
-  model,
-  alignPeriods = false,
-}: {
+interface QuotaRingProps {
   plan?: AgentPlan | null;
   quota?: Pick<AgentQuota, "state"> | null;
   kind?: AgentKind;
   model?: string;
+  /** Say so when nothing is known, in place of leaving it blank. */
+  showEmpty?: boolean;
+  /** Keeps a place for each period, so that rings of several agents line up. */
   alignPeriods?: boolean;
-}) {
-  const { windows, entries, lowest, percent } = quotaRingWindows(plan, quota, kind, model);
+}
+
+/** Remaining quota at a glance. Without a model, a plan with several model pools gets a row for each of them. */
+export function QuotaRing({ showEmpty, ...props }: QuotaRingProps) {
+  const pools = props.model ? [] : [...new Set(sortPlanWindows(props.plan?.windows ?? [], props.kind).map((w) => quotaModelLayer(w.name)))];
+  if (showEmpty && !quotaRingWindows(props.plan, props.quota, props.kind, props.model).entries.length)
+    return <span className="shrink-0 text-xs whitespace-nowrap text-dim" data-quota-empty>{t("agents.quota.noData")}</span>;
+  if (pools.length < 2) return <PoolRing {...props} />;
+  return (
+    <span className="flex shrink-0 flex-col gap-0.5" data-quota-pools={pools.length}>
+      {pools.map((pool) => {
+        const label = pool || t("agents.quota.allModels");
+        return (
+          <span key={pool} className="flex h-5 items-center justify-between gap-2 text-xs whitespace-nowrap text-dim" data-quota-pool={pool}>
+            <span className="max-w-28 truncate" title={label}>{label}</span>
+            {quotaRingWindows(props.plan, props.quota, props.kind, undefined, pool).entries.length ? <PoolRing {...props} pool={pool} /> : "–"}
+          </span>
+        );
+      })}
+    </span>
+  );
+}
+
+/** Compact circular remaining-quota indicator (short 5h + long 7d when available), color-coded by urgency with full details on hover. */
+function PoolRing({ plan, quota, kind, model, pool, alignPeriods = false }: Omit<QuotaRingProps, "showEmpty"> & { pool?: string }) {
+  const { windows, entries, lowest, percent, exhausted } = quotaRingWindows(plan, quota, kind, model, pool);
   if (!entries.length) return null;
   const primaryPct = percent !== null ? Math.max(0, Math.min(100, Math.round(percent))) : entries[0]!.percent;
-  const details = quotaWindowDetails(windows, quota, primaryPct);
+  const details = quotaWindowDetails(windows, exhausted ? quota : null, primaryPct);
   const primaryKind = lowest ? quotaWindowKind(lowest.minutes) : entries[0]!.kind;
 
   return (

@@ -366,9 +366,9 @@ export function AgentCascadeMenu({
                   <span className="block truncate font-medium text-ink" title={a.name}>
                     {a.name}
                   </span>
-                  <span className="mt-0.5 flex min-w-0 items-center justify-between gap-2">
+                  <span className="mt-0.5 flex min-h-5 min-w-0 flex-wrap items-center justify-between gap-x-2">
                     <span className="min-w-0 truncate text-xs text-dim">{agentState(a)}</span>
-                    <QuotaRing alignPeriods plan={a.plan} quota={a.quota} kind={a.kind} />
+                    <QuotaRing alignPeriods plan={a.plan} quota={a.quota} kind={a.kind} showEmpty />
                   </span>
                 </span>
                 {hasSub ? (

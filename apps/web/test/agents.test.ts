@@ -137,6 +137,13 @@ describe("the plans of the agents", () => {
     const gemini = quotaRingWindows(agyPlan, null, "antigravity", "gemini-4-neon");
     expect(gemini.entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["5h:80", "7d:90"]);
 
+    // No model chosen: a row per pool, and the pool that ran out is the only one at zero.
+    const spent = { ...agyPlan, windows: agyPlan.windows.map((w) => (w.name === "Gemini" ? w : { ...w, usedPercent: w.minutes === 300 ? 0 : 99 })) };
+    const rows = renderToStaticMarkup(createElement(QuotaRing, { plan: spent, kind: "antigravity", quota: { state: "exhausted" } }));
+    expect(rows).toContain('data-quota-pools="2"');
+    expect([...rows.matchAll(/data-quota-windows="([^"]*)"/g)].map((m) => m[1]).sort()).toEqual(["5h:100,7d:0", "5h:80,7d:90"]);
+    expect(quotaRingWindows(spent, { state: "exhausted" }, "antigravity", "gemini-4-neon").percent).toBe(80);
+    expect(renderToStaticMarkup(createElement(QuotaRing, { plan: null, kind: "antigravity", showEmpty: true }))).toContain("No quota data");
     const html = renderToStaticMarkup(createElement(QuotaRing, { plan: agyPlan, kind: "antigravity", model: "gemini-4-neon" }));
     expect(html).toContain('data-quota-windows="5h:80,7d:90"');
     expect(html).toContain("whitespace-nowrap");

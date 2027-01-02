@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { eq } from "drizzle-orm";
-import { agentEvents } from "../src/db/schema.js";
+import { agentEvents, agentTasks } from "../src/db/schema.js";
 import { Client, makeApp, setupAdmin } from "./helpers.js";
 
 let app: FastifyInstance;
@@ -438,5 +438,35 @@ describe("Runner multi-account server sync, sanitization, consistency & audit", 
 
     const kept = (await admin.get(`/api/spaces/${spaceId}/agents?includeRevoked=1`)).json().agents as { id: string; name: string }[];
     expect(kept.find((agent) => agent.id === created.agent.id)?.name).toBe("purge-cli");
+  });
+
+  it("lists a disconnected agent without an account label only when it worked", async () => {
+    const worked = await createAgent("agy-worked", "antigravity");
+    const idle = await createAgent("agy-idle", "antigravity");
+    const task = await admin.post(`/api/spaces/${spaceId}/agents/tasks`, { title: "Job", acceptanceCriteria: "- ok" });
+    expect(task.statusCode).toBeLessThan(300);
+    app.db.update(agentTasks).set({ assigneeAgentId: worked.agent.id }).where(eq(agentTasks.id, task.json().task.id)).run();
+    for (const one of [worked, idle]) expect((await admin.delete(`/api/spaces/${spaceId}/agents/${one.agent.id}/token`)).statusCode).toBe(200);
+
+    const gone = ((await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { agentName: string; deletedAt: string | null; desiredAction: string | null }[]).filter((row) => row.deletedAt);
+    expect(gone.map((row) => row.agentName)).toEqual(["agy-worked"]);
+    expect(gone[0]!.desiredAction).toBeNull();
+  });
+
+  it("shows a disconnected agent's synced account as disconnected, not as live, and lets it be purged", async () => {
+    const created = await createAgent("agy-synced", "antigravity");
+    await app.inject({
+      method: "POST",
+      url: "/api/agents/runner-accounts/sync",
+      headers: { authorization: `Bearer ${created.token}` },
+      payload: { accountId: "agy", label: "Agy", kind: "antigravity", machine: "mac-mini", agentId: created.agent.id, enabled: true, state: "online", maskedHandle: "antigravity · a***b@example.com", fingerprint: "agyfingerprint0001" },
+    });
+    await admin.delete(`/api/spaces/${spaceId}/agents/${created.agent.id}/token`);
+    const list = async () => (await admin.get(`/api/spaces/${spaceId}/agents/runner-accounts`)).json().accounts as { id: string; state: string; deletedAt: string | null }[];
+    const rows = await list();
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ state: "stopped", deletedAt: expect.any(String) });
+    expect((await admin.post(`/api/spaces/${spaceId}/agents/runner-accounts/${rows[0]!.id}/action`, { action: "purge" })).statusCode).toBe(200);
+    expect(await list()).toHaveLength(0);
   });
 });

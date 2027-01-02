@@ -2859,7 +2859,7 @@ const option = (a: AgentInfo) => ({
   label: a.name,
   icon: <AgentMark kind={a.kind} size={16} agent={a} />,
   hint: agentState(a),
-  extra: <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} />,
+  extra: <QuotaRing plan={a.plan} quota={a.quota} kind={a.kind} showEmpty />,
 });
 
 const BACKUP_PICKER = "h-8 w-[calc(100%+1rem)]";

@@ -1115,6 +1115,7 @@ export class PersonalRunnerControl {
       ...(finalAccount.fingerprint ? { fingerprint: finalAccount.fingerprint } : {}),
       ...(finalAccount.maskedHandle ? { maskedHandle: finalAccount.maskedHandle } : {}),
       previousTokens,
+      loginCommandId: cmd.id,
       ...(Array.isArray(payload.spaceIds) ? { spaceIds: payload.spaceIds } : {}),
       ...(typeof payload.newSpaces === "boolean" ? { newSpaces: payload.newSpaces } : {}),
     });

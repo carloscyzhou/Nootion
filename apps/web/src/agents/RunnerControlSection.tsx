@@ -4,6 +4,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   ArrowUpCircle,
+  Bot,
   CheckCircle2,
   ChevronRight,
   Copy,
@@ -271,7 +272,7 @@ export function visibleRunnerCommand(commands: readonly RunnerCommandInfo[], las
 
 const RUNNER_HEADER = "flex h-20 min-w-0 items-center gap-3 px-4 @2xl:px-5";
 const RUNNER_TOOLBAR = "flex h-12 min-w-0 items-center gap-2 px-4 @2xl:px-5";
-const CLI_ROW = "flex h-20 min-w-0 flex-wrap items-center gap-x-1 px-3 py-2 @2xl:h-16 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
+const CLI_ROW = "flex min-h-20 min-w-0 flex-wrap items-center gap-x-1 px-3 py-2 @2xl:min-h-16 @2xl:flex-nowrap @2xl:gap-x-3 @2xl:px-4";
 const MENU_ITEM = "flex h-10 w-full min-w-0 items-center gap-3 rounded-lg px-3 text-sm whitespace-nowrap hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50";
 const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-2 @3xl:grid-cols-4 @3xl:gap-x-6";
 
@@ -844,7 +845,7 @@ export function RunnerControlSection({
                           <p className={`truncate text-xs tabular-nums ${tool.updateAvailable ? "text-warn" : "text-dim"}`} title={versionText}>{versionText}</p>
                         )}
                       </div>
-                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:min-h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
                           alignPeriods
                           plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
@@ -943,7 +944,7 @@ export function RunnerControlSection({
                       <div className="min-w-0 flex-1">
                         <span className="truncate text-sm font-semibold text-ink">{kindName(kind)}</span>
                       </div>
-                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
+                      <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:min-h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
                           alignPeriods
                           plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
@@ -1257,6 +1258,11 @@ export function RunnerAccountBlock({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {r.entry && (
+            <IconButton label={t("agents.quota.manageAgent")} onClick={() => onOpenAgent(r.key)} className="size-8" data-agent-manage={r.key}>
+              <Bot size={16} />
+            </IconButton>
+          )}
           {onEditCli && shown && (
             <IconButton
               label={t("agents.quota.cliEdit")}
@@ -2065,12 +2071,15 @@ export function RemoteLoginModal({
   kind,
   initialCommandId,
   spaceId,
+  restore,
   onClose,
 }: {
   runner: PersonalRunnerInfo;
   kind: AgentCliKind;
   initialCommandId?: string;
   spaceId: string | null;
+  /** The disconnected agent this login brings back. */
+  restore?: { identityId: string; name: string };
   onClose: () => void;
 }) {
   const qc = useQueryClient();
@@ -2095,6 +2104,7 @@ export function RemoteLoginModal({
           kind,
           ...(label.trim() ? { label: label.trim() } : {}),
           ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
+          ...(restore ? { restoreIdentityId: restore.identityId } : {}),
         },
       }),
     onSuccess: (res) => {
@@ -2113,6 +2123,7 @@ export function RemoteLoginModal({
           apiKey: apiKey.trim(),
           ...(label.trim() ? { label: label.trim() } : {}),
           ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
+          ...(restore ? { restoreIdentityId: restore.identityId } : {}),
         },
       }),
     onSuccess: (res) => {
@@ -2223,7 +2234,7 @@ export function RemoteLoginModal({
               <div className="flex items-center gap-3 rounded-2xl bg-fill px-4 py-3">
                 <AgentMark kind={kind} size={28} />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-semibold text-ink">{kindName(kind)}</p>
+                  <p className="truncate text-sm font-semibold text-ink">{restore ? t("agents.quota.restoreOf", { name: restore.name }) : kindName(kind)}</p>
                   <p className="truncate text-xs text-dim">{runner.name}</p>
                 </div>
               </div>

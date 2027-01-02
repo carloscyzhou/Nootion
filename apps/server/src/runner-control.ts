@@ -594,6 +594,35 @@ export function createRunnerControl(app: FastifyInstance) {
     return { command: toCommandInfo(updated) };
   }
 
+  /** The owner's disconnected or removed CLI agent, when it can be brought back by a login of this kind. */
+  function revokedIdentity(userId: string, kind: string, identityId: unknown) {
+    if (typeof identityId !== "string") return undefined;
+    const row = db.select().from(agentIdentities).where(and(eq(agentIdentities.id, identityId), eq(agentIdentities.ownerUserId, userId))).get();
+    return row?.revokedAt && !row.purgedAt && row.scope === "global" && row.kind === kind ? row : undefined;
+  }
+
+  /** The agent a login was started for. None when another account signed in, or that account already has a live agent. */
+  function identityToRestore(runner: typeof personalRunners.$inferSelect, input: RunnerAccountConnectInput) {
+    if (!input.loginCommandId) return undefined;
+    const command = db
+      .select({ payload: runnerCommands.payload })
+      .from(runnerCommands)
+      .where(and(eq(runnerCommands.id, input.loginCommandId), eq(runnerCommands.runnerId, runner.id), eq(runnerCommands.ownerUserId, runner.ownerUserId)))
+      .get();
+    const identity = revokedIdentity(runner.ownerUserId, input.kind, command?.payload.restoreIdentityId);
+    if (!identity) return undefined;
+    const fingerprintOf = (row: typeof identity) => row.accountFingerprint ?? row.plan?.account?.fingerprint ?? null;
+    const signedIn = input.fingerprint?.trim() || null;
+    const before = fingerprintOf(identity);
+    if (before && before !== signedIn) return undefined;
+    const live = db
+      .select()
+      .from(agentIdentities)
+      .where(and(eq(agentIdentities.ownerUserId, runner.ownerUserId), eq(agentIdentities.kind, identity.kind), isNull(agentIdentities.revokedAt)))
+      .all();
+    return signedIn && live.some((row) => fingerprintOf(row) === signedIn) ? undefined : identity;
+  }
+
   /** Connects a newly logged-in isolated CLI account on behalf of the runner's owner without requiring another pairing code. */
   function connectRunnerAccount(runner: typeof personalRunners.$inferSelect, input: RunnerAccountConnectInput) {
     const ownerSpaces = memberWorkspaceIds(db, runner.ownerUserId);
@@ -601,6 +630,19 @@ export function createRunnerControl(app: FastifyInstance) {
       ? [...new Set(input.spaceIds)].filter((id) => Boolean(getWorkspaceRole(db, runner.ownerUserId, id)))
       : ownerSpaces;
     if (!chosenSpaces.length) throw new HttpError(403, "forbidden", "Owner has no accessible spaces.");
+
+    const restored = identityToRestore(runner, input);
+    // Back to the spaces it was in when it was disconnected, and running: the pause came with the removal.
+    const restoredRows = restored
+      ? db
+          .select()
+          .from(agents)
+          .where(eq(agents.identityId, restored.id))
+          .all()
+          .filter((row) => row.revokedAt && row.revokedAt >= restored.revokedAt! && ownerSpaces.includes(row.spaceId))
+      : [];
+    if (restoredRows.length)
+      db.update(agents).set({ paused: false, pausedReason: null }).where(inArray(agents.id, restoredRows.map((row) => row.id))).run();
 
     const nameOf = new Map(
       db
@@ -610,12 +652,13 @@ export function createRunnerControl(app: FastifyInstance) {
         .map((w) => [w.id, w.name]),
     );
 
-    const { token, memberships } = app.agentCollab.connectAgent(chosenSpaces, runner.ownerUserId, {
+    const { token, memberships } = app.agentCollab.connectAgent(restoredRows.length ? restoredRows.map((row) => row.spaceId) : chosenSpaces, runner.ownerUserId, {
       kind: input.kind,
       name: input.label,
-      chosenName: true,
+      chosenName: !restored,
+      restoreIdentityId: restored?.id,
       previousTokens: input.previousTokens,
-      newSpaces: input.newSpaces ?? true,
+      newSpaces: restored?.newSpaces ?? input.newSpaces ?? true,
       accountFingerprint: input.fingerprint?.trim() || undefined,
     });
     const primaryAgent = memberships[0]!;
@@ -802,6 +845,9 @@ export function createRunnerControl(app: FastifyInstance) {
         }
       }
     }
+
+    if ("restoreIdentityId" in input && input.restoreIdentityId && !revokedIdentity(userId, input.kind, input.restoreIdentityId))
+      throw new HttpError(404, "agent_not_restorable", "This agent is not among your disconnected agents of this CLI.");
 
     const { type, ...rest } = input;
     const nowDate = new Date(now);
