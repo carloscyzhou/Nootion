@@ -2197,7 +2197,7 @@ function Conversation({
       if (raf2) cancelAnimationFrame(raf2);
       programmaticScrollRef.current = false;
     };
-  }, [chat?.id, last?.id, last?.body.length, messages.length, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
+  }, [chat?.id, last?.id, last?.body.length, messages.length, waiting, shown, paneShown, read.data?.liveActivity, optimistic.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
@@ -2531,7 +2531,9 @@ function Conversation({
               if (!el.clientHeight) return;
               const top = chatScrollPosition(el);
               lastTopRef.current = top;
-              updateBottomDistance(el.scrollHeight - top - el.clientHeight);
+              if (!programmaticScrollRef.current) {
+                updateBottomDistance(el.scrollHeight - top - el.clientHeight);
+              }
               if (selection) setSelection(null);
               reportScroll(top, {
                 programmatic: programmaticScrollRef.current,
