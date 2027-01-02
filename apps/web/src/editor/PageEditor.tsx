@@ -56,7 +56,7 @@ import { DRAG_TYPE, FAVORITE_TYPE } from "../components/PageTree";
 import { readDraggedSpace } from "../components/SpaceMove";
 import { askText } from "../lib/confirm";
 import { markNewPage } from "../lib/newPage";
-import { useAsrStatus, useVoiceInput } from "../lib/useVoiceInput";
+import { useAsrStatus, useVoiceInput, useVoicePushToTalk } from "../lib/useVoiceInput";
 import { VoiceInputButton } from "../components/VoiceInputButton";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
@@ -243,6 +243,14 @@ function CollabEditor({
     onError: (message) => {
       void tell(message);
     },
+  });
+  useVoicePushToTalk({
+    id: `page:${page.id}`,
+    priority: 10,
+    enabled: shown && canEdit && asr.enabled,
+    isFocused: () => Boolean(voiceEditorRef.current?.isFocused),
+    start: () => void voice.start(),
+    stop: voice.stop,
   });
   const voiceToggleRef = useRef(voice.toggle);
   voiceToggleRef.current = voice.toggle;

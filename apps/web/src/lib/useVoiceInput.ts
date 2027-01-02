@@ -421,3 +421,348 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
     toggle,
   };
 }
+
+export interface VoiceShortcutTarget {
+  priority: number;
+  isAvailable: () => boolean;
+  isFocused: () => boolean;
+  start: () => void;
+  stop: () => void;
+}
+
+const shortcutTargets = new Map<string, VoiceShortcutTarget>();
+let activeShortcutId: string | null = null;
+let shortcutInstalled = false;
+
+function pickShortcutTarget(): [string, VoiceShortcutTarget] | null {
+  let focusedMatch: [string, VoiceShortcutTarget] | null = null;
+  let fallbackMatch: [string, VoiceShortcutTarget] | null = null;
+  for (const entry of shortcutTargets.entries()) {
+    const [, target] = entry;
+    if (!target.isAvailable()) continue;
+    if (target.isFocused()) {
+      if (!focusedMatch || target.priority > focusedMatch[1].priority) focusedMatch = entry;
+    } else if (!fallbackMatch || target.priority > fallbackMatch[1].priority) {
+      fallbackMatch = entry;
+    }
+  }
+  return focusedMatch ?? fallbackMatch;
+}
+
+function ensureShortcutListener() {
+  if (shortcutInstalled || typeof window === "undefined") return;
+  shortcutInstalled = true;
+
+  const stopActive = () => {
+    if (!activeShortcutId) return;
+    const target = shortcutTargets.get(activeShortcutId);
+    activeShortcutId = null;
+    target?.stop();
+  };
+
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (!e.altKey || e.code !== "Space" || e.ctrlKey || e.metaKey) return;
+      if (activeShortcutId) {
+        e.preventDefault();
+        return;
+      }
+      if (e.repeat) return;
+      const picked = pickShortcutTarget();
+      if (!picked) return;
+      e.preventDefault();
+      e.stopPropagation();
+      activeShortcutId = picked[0];
+      picked[1].start();
+    },
+    true,
+  );
+
+  window.addEventListener(
+    "keyup",
+    (e) => {
+      if (!activeShortcutId) return;
+      if (e.code === "Space" || e.key === "Alt") stopActive();
+    },
+    true,
+  );
+
+  window.addEventListener("blur", stopActive);
+}
+
+export function registerVoiceShortcutTarget(id: string, target: VoiceShortcutTarget): () => void {
+  ensureShortcutListener();
+  shortcutTargets.set(id, target);
+  return () => {
+    if (activeShortcutId === id) {
+      activeShortcutId = null;
+      target.stop();
+    }
+    shortcutTargets.delete(id);
+  };
+}
+
+/** Registers a push-to-talk (hold Alt+Space / Option+Space) target for the current component. */
+export function useVoicePushToTalk(opts: {
+  id: string;
+  priority: number;
+  enabled: boolean;
+  isFocused: () => boolean;
+  start: () => void;
+  stop: () => void;
+}) {
+  const ref = useRef(opts);
+  ref.current = opts;
+  useEffect(() => {
+    if (!opts.enabled) return;
+    return registerVoiceShortcutTarget(opts.id, {
+      priority: opts.priority,
+      isAvailable: () => ref.current.enabled,
+      isFocused: () => ref.current.isFocused(),
+      start: () => ref.current.start(),
+      stop: () => ref.current.stop(),
+    });
+  }, [opts.id, opts.priority, opts.enabled]);
+}
+
+/** Lightweight standalone streaming voice session for host-bridged plugins (e.g. AI Assistant). */
+export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: VoiceInputState) => void }) {
+  let state: VoiceInputState = "idle";
+  let ws: WebSocket | null = null;
+  let stream: MediaStream | null = null;
+  let audioCtx: AudioContext | null = null;
+  let processor: AudioNode | null = null;
+  let stopTimer: number | null = null;
+  let stopTailTimer: number | null = null;
+  let pcmQueue: Int16Array[] = [];
+  let pcmQueuedSamples = 0;
+
+  const setState = (next: VoiceInputState) => {
+    state = next;
+    opts.onState?.(next);
+  };
+
+  const stopAudio = () => {
+    try {
+      processor?.disconnect();
+    } catch {
+      // Ignore.
+    }
+    processor = null;
+    if (stream) {
+      for (const track of stream.getTracks()) track.stop();
+      stream = null;
+    }
+    if (audioCtx) {
+      void audioCtx.close().catch(() => {});
+      audioCtx = null;
+    }
+  };
+
+  const flushPcm = (force = false) => {
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      pcmQueue = [];
+      pcmQueuedSamples = 0;
+      return;
+    }
+    const minSamples = force ? 1 : PCM_CHUNK_SAMPLES;
+    if (pcmQueuedSamples < minSamples) return;
+    const merged = new Int16Array(pcmQueuedSamples);
+    let offset = 0;
+    for (const part of pcmQueue) {
+      merged.set(part, offset);
+      offset += part.length;
+    }
+    pcmQueue = [];
+    pcmQueuedSamples = 0;
+    let pos = 0;
+    while (pos + PCM_CHUNK_SAMPLES <= merged.length) {
+      ws.send(new Int16Array(merged.subarray(pos, pos + PCM_CHUNK_SAMPLES)).buffer);
+      pos += PCM_CHUNK_SAMPLES;
+    }
+    if (pos < merged.length) {
+      const tail = merged.slice(pos);
+      if (force) ws.send(new Int16Array(tail).buffer);
+      else {
+        pcmQueue.push(tail);
+        pcmQueuedSamples = tail.length;
+      }
+    }
+  };
+
+  const cleanup = (notifyEnd = true) => {
+    if (stopTailTimer !== null) {
+      window.clearTimeout(stopTailTimer);
+      stopTailTimer = null;
+    }
+    if (stopTimer !== null) {
+      window.clearTimeout(stopTimer);
+      stopTimer = null;
+    }
+    stopAudio();
+    const cur = ws;
+    ws = null;
+    if (cur && (cur.readyState === WebSocket.OPEN || cur.readyState === WebSocket.CONNECTING)) {
+      try {
+        cur.close(1000);
+      } catch {
+        // Ignore.
+      }
+    }
+    const wasActive = state !== "idle";
+    setState("idle");
+    if (notifyEnd && wasActive) opts.onEnd?.();
+  };
+
+  const reportError = (msg: string) => {
+    opts.onError?.(msg);
+    cleanup(true);
+  };
+
+  const start = async () => {
+    if (state !== "idle") return;
+    if (!navigator.mediaDevices?.getUserMedia) {
+      reportError(t("asr.error.micUnsupported"));
+      return;
+    }
+    setState("connecting");
+    opts.onStart?.();
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      });
+    } catch {
+      reportError(t("asr.error.micDenied"));
+      return;
+    }
+    ws = new WebSocket(asrWsUrl());
+    ws.binaryType = "arraybuffer";
+    pcmQueue = [];
+    pcmQueuedSamples = 0;
+
+    const sendFloat = (samples: Float32Array, rate: number) => {
+      if (ws?.readyState !== WebSocket.OPEN) return;
+      const buf = downsampleToPcm16(samples, rate, TARGET_SAMPLE_RATE);
+      if (buf.byteLength === 0) return;
+      const pcm = new Int16Array(buf);
+      pcmQueue.push(pcm);
+      pcmQueuedSamples += pcm.length;
+      if (pcmQueuedSamples >= PCM_CHUNK_SAMPLES) flushPcm(false);
+    };
+
+    const setupAudio = async () => {
+      const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+      audioCtx = ctx;
+      if (ctx.state === "suspended") await ctx.resume();
+      const source = ctx.createMediaStreamSource(stream!);
+      const silentGain = ctx.createGain();
+      silentGain.gain.value = 0;
+      silentGain.connect(ctx.destination);
+      let workletNode: AudioWorkletNode | null = null;
+      if (typeof AudioWorkletNode !== "undefined" && ctx.audioWorklet) {
+        const blobUrl = URL.createObjectURL(new Blob([WORKLET_CODE], { type: "application/javascript" }));
+        try {
+          await ctx.audioWorklet.addModule(blobUrl);
+          workletNode = new AudioWorkletNode(ctx, "nootion-pcm-capture");
+          workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
+            if (ev.data instanceof Float32Array) sendFloat(ev.data, ctx.sampleRate);
+          };
+          source.connect(workletNode);
+          workletNode.connect(silentGain);
+          processor = workletNode;
+        } catch {
+          workletNode = null;
+        } finally {
+          URL.revokeObjectURL(blobUrl);
+        }
+      }
+      if (!workletNode) {
+        const scriptNode = ctx.createScriptProcessor(2048, 1, 1);
+        scriptNode.onaudioprocess = (ev) => sendFloat(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
+        source.connect(scriptNode);
+        scriptNode.connect(silentGain);
+        processor = scriptNode;
+      }
+    };
+
+    ws.onopen = () => {
+      void setupAudio().catch(() => reportError(t("asr.error.audioInitFailed")));
+    };
+    ws.onmessage = (ev) => {
+      if (typeof ev.data !== "string") return;
+      let msg: AsrServerMessage;
+      try {
+        msg = JSON.parse(ev.data) as AsrServerMessage;
+      } catch {
+        return;
+      }
+      if (msg.type === "ready") {
+        if (state === "connecting") setState("recording");
+      } else if (msg.type === "partial") {
+        opts.onPartial(msg.text);
+      } else if (msg.type === "final") {
+        opts.onFinal(msg.text);
+      } else if (msg.type === "finished") {
+        cleanup(true);
+      } else if (msg.type === "error") {
+        reportError(msg.message || t("asr.error.upstreamFailed"));
+      }
+    };
+    ws.onerror = () => {
+      if (state !== "idle") reportError(t("asr.error.connectionFailed"));
+    };
+    ws.onclose = (ev) => {
+      if (state === "idle") return;
+      if (state === "stopping" || ev.code === 1000) cleanup(true);
+      else reportError(ev.reason || t("asr.error.connectionFailed"));
+    };
+  };
+
+  const stop = () => {
+    if (state === "idle" || state === "stopping") return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      stopAudio();
+      cleanup(true);
+      return;
+    }
+    setState("stopping");
+    stopTailTimer = window.setTimeout(() => {
+      stopTailTimer = null;
+      flushPcm(true);
+      stopAudio();
+      if (!ws || ws.readyState !== WebSocket.OPEN) {
+        cleanup(true);
+        return;
+      }
+      try {
+        ws.send(JSON.stringify({ type: "stop" }));
+      } catch {
+        cleanup(true);
+        return;
+      }
+      stopTimer = window.setTimeout(() => cleanup(true), STOP_TIMEOUT_MS);
+    }, STOP_TAIL_MS);
+  };
+
+  return {
+    getState: () => state,
+    start,
+    stop,
+    toggle: () => {
+      if (state === "idle") void start();
+      else stop();
+    },
+    destroy: () => cleanup(false),
+  };
+}
+
+if (typeof window !== "undefined") {
+  (window as unknown as Record<string, unknown>).__nootionVoice = {
+    createSession: createVoiceSession,
+    mergeVoiceText,
+    registerShortcutTarget: registerVoiceShortcutTarget,
+    fetchStatus: async () => (await api<{ status: AsrStatus }>("/asr/status")).status,
+  };
+}

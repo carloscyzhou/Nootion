@@ -91,7 +91,7 @@ import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { useInstalledSkills } from "./skillsQuery";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
-import { mergeVoiceText, useAsrStatus, useVoiceInput, type VoiceMergeAnchor } from "../lib/useVoiceInput";
+import { mergeVoiceText, useAsrStatus, useVoiceInput, useVoicePushToTalk, type VoiceMergeAnchor } from "../lib/useVoiceInput";
 import { VoiceInputButton } from "../components/VoiceInputButton";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
@@ -1361,6 +1361,14 @@ function Conversation({
     onEnd: () => {
       voiceAnchorRef.current = null;
     },
+  });
+  useVoicePushToTalk({
+    id: `chat:${chat?.id ?? "new"}`,
+    priority: 20,
+    enabled: canEdit && asr.enabled,
+    isFocused: () => document.activeElement === box.current,
+    start: () => void voice.start(),
+    stop: voice.stop,
   });
   // Mention-only datasets (pages, archived chats, skills, workspace tree) wait until the user opens `@` or the drawer.
   const mentionActive = canEdit && body.includes("@");

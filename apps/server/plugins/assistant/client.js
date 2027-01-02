@@ -2270,6 +2270,86 @@ export async function activate(nootion) {
     const { chat, running } = useLive();
     const messages = chat.messages;
     const [draft, setDraft] = React.useState(() => draftOf(ctx.pageId));
+    const asrDraftRef = React.useRef(draft);
+    asrDraftRef.current = draft;
+    const [asrEnabled, setAsrEnabled] = React.useState(false);
+    const [asrState, setAsrState] = React.useState("idle");
+    const asrAnchorRef = React.useRef(null);
+    const asrSessionRef = React.useRef(null);
+
+    React.useEffect(() => {
+      const bridge = typeof window !== "undefined" ? window.__nootionVoice : null;
+      if (!bridge?.fetchStatus) return;
+      let cancelled = false;
+      bridge
+        .fetchStatus()
+        .then((s) => {
+          if (!cancelled) setAsrEnabled(Boolean(s?.enabled));
+        })
+        .catch(() => {});
+      return () => {
+        cancelled = true;
+      };
+    }, []);
+
+    React.useEffect(() => {
+      const bridge = typeof window !== "undefined" ? window.__nootionVoice : null;
+      if (!asrEnabled || !bridge?.createSession) return;
+      const applyAsr = (text, isFinal) => {
+        const prev = asrDraftRef.current;
+        const el = box.current;
+        const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
+        const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
+        const merged = bridge.mergeVoiceText(prev, asrAnchorRef.current, text, isFinal, { start: selStart, end: selEnd });
+        asrDraftRef.current = merged.next;
+        asrAnchorRef.current = merged.anchor;
+        if (merged.next !== prev) {
+          setDraft(merged.next);
+          requestAnimationFrame(() => {
+            if (box.current) {
+              box.current.style.height = "auto";
+              box.current.style.height = `${box.current.scrollHeight}px`;
+              if (document.activeElement === box.current) {
+                box.current.setSelectionRange(merged.caret, merged.caret);
+              }
+            }
+          });
+        }
+      };
+      const session = bridge.createSession({
+        onState: (s) => setAsrState(s),
+        onStart: () => {
+          const el = box.current;
+          if (el) {
+            el.focus();
+            const start = el.selectionStart ?? el.value.length;
+            const end = el.selectionEnd ?? start;
+            asrAnchorRef.current = { start, len: Math.max(0, end - start), lastRaw: "", detached: false };
+          } else {
+            asrAnchorRef.current = null;
+          }
+        },
+        onPartial: (text) => applyAsr(text, false),
+        onFinal: (text) => applyAsr(text, true),
+        onEnd: () => {
+          asrAnchorRef.current = null;
+        },
+        onError: (msg) => setVoiceNote({ error: msg }),
+      });
+      asrSessionRef.current = session;
+      const unregister = bridge.registerShortcutTarget("assistant-panel", {
+        priority: 30,
+        isAvailable: () => asrEnabled && Boolean(box.current),
+        isFocused: () => document.activeElement === box.current,
+        start: () => void session.start(),
+        stop: () => session.stop(),
+      });
+      return () => {
+        unregister();
+        session.destroy();
+        asrSessionRef.current = null;
+      };
+    }, [asrEnabled]);
     const [copied, setCopied] = React.useState(-1);
     // A message already sent, being edited and asked again; or a failed answer, retried with another model.
     const [editing, setEditing] = React.useState(null); // { index, text }
@@ -3258,6 +3338,24 @@ export async function activate(nootion) {
             h(ReplyLanguage),
             h("span", { style: { flex: 1 } }),
             h(ModelSelect),
+            asrEnabled &&
+              h(
+                "button",
+                {
+                  type: "button",
+                  className: "ai-icon-btn",
+                  "data-assistant-voice": "",
+                  "aria-pressed": asrState !== "idle",
+                  title: asrState === "recording" ? T.stop : "Voice input (Alt+Space)",
+                  "aria-label": asrState === "recording" ? T.stop : "Voice input",
+                  disabled: asrState === "stopping",
+                  style: asrState !== "idle" ? { background: "var(--accent, #2563eb)", color: "#fff", borderRadius: "9999px" } : undefined,
+                  onClick: () => asrSessionRef.current?.toggle(),
+                },
+                asrState === "recording"
+                  ? h("span", { style: { width: 9, height: 9, borderRadius: 2, background: "currentColor", display: "inline-block" } })
+                  : icon("mic", 16),
+              ),
             running
               ? h("button", { type: "button", className: "ai-send", title: T.stop, "aria-label": T.stop, onClick: () => live.controller?.abort() }, h("span", { className: "ai-stop" }))
               : h(
