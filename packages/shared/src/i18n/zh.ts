@@ -4638,4 +4638,8 @@ export const zh: Catalogue = {
   "latex.recompile": "重新编译",
   "latex.staleBanner": "当前 PDF 已过期，请重新编译",
   "latex.staleBannerFrom": "当前 PDF 已过期（来自 {file}），请重新编译",
+  "latex.compileNotTex": "当前文件「{file}」不是可编译的 .tex 文件，请切换到主 .tex 文件后再编译",
+  "latex.compileMissingDocClass": "当前文件「{file}」缺少 \\documentclass，无法直接编译，请切换到主 .tex 文件后再编译",
+  "latex.compileNoFile": "请先打开包含 \\documentclass 的主 .tex 文件后再编译",
+  "latex.publicReadOnly": "公开只读",
 };

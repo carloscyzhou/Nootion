@@ -4701,4 +4701,8 @@ export const en = {
   "latex.recompile": "Recompile",
   "latex.staleBanner": "PDF is outdated. Please recompile.",
   "latex.staleBannerFrom": "PDF is outdated (from {file}). Please recompile.",
+  "latex.compileNotTex": "Current file \"{file}\" is not a compilable .tex file. Switch to a main .tex file to compile.",
+  "latex.compileMissingDocClass": "Current file \"{file}\" has no \\documentclass and cannot be compiled directly. Switch to a main .tex file to compile.",
+  "latex.compileNoFile": "Open a main .tex file containing \\documentclass before compiling.",
+  "latex.publicReadOnly": "Read-only",
 } as const;

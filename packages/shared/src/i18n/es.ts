@@ -4726,4 +4726,8 @@ export const es: Catalogue = {
   "latex.recompile": "Recompilar",
   "latex.staleBanner": "El PDF está desactualizado. Vuelve a compilar.",
   "latex.staleBannerFrom": "El PDF está desactualizado (de {file}). Vuelve a compilar.",
+  "latex.compileNotTex": "El archivo actual «{file}» no es un archivo .tex compilable. Cambia a un archivo .tex principal para compilar.",
+  "latex.compileMissingDocClass": "El archivo actual «{file}» no tiene \\documentclass y no se puede compilar directamente. Cambia a un archivo .tex principal para compilar.",
+  "latex.compileNoFile": "Abre un archivo .tex principal con \\documentclass antes de compilar.",
+  "latex.publicReadOnly": "Solo lectura",
 };

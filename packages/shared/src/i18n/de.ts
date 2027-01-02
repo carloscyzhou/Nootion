@@ -4730,4 +4730,8 @@ export const de: Catalogue = {
   "latex.recompile": "Neu kompilieren",
   "latex.staleBanner": "PDF ist veraltet. Bitte neu kompilieren.",
   "latex.staleBannerFrom": "PDF ist veraltet (aus {file}). Bitte neu kompilieren.",
+  "latex.compileNotTex": "Die aktuelle Datei „{file}“ ist keine kompilierbare .tex-Datei. Wechsle zum Kompilieren zu einer Haupt-.tex-Datei.",
+  "latex.compileMissingDocClass": "Die aktuelle Datei „{file}“ enthält kein \\documentclass und kann nicht direkt kompiliert werden. Wechsle zu einer Haupt-.tex-Datei.",
+  "latex.compileNoFile": "Öffne vor dem Kompilieren eine Haupt-.tex-Datei mit \\documentclass.",
+  "latex.publicReadOnly": "Schreibgeschützt",
 };

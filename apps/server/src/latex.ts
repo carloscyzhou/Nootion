@@ -17,6 +17,8 @@ import { fileStore, keepFiles } from "./files.js";
 import { SNAPSHOT_INTERVAL, thinOut } from "./history.js";
 import { HttpError, notFound } from "./http.js";
 import type { LatexRun, LatexSource } from "./latex-engine.js";
+import { parseSynctex, type Synctex } from "./latex-parse.js";
+import { safeName } from "./export.js";
 
 /**
  * LaTeX projects in the database: pages of kind "latex" with their files, versions and compilations. Text is kept in
@@ -56,6 +58,12 @@ export function createLatexProject(db: DbLike, pageId: string, userId: string) {
     .run();
 }
 
+/** Active compilations by pageId, shared across authenticated and public read-only routes. */
+export const compilingLatexPages = new Set<string>();
+
+export const isLatexTexPath = (filePath: string) => /\.(tex|ltx|latex)$/i.test(filePath);
+export const hasLatexDocumentClass = (content: string | null | undefined) => !!content && /^[^%\n]*\\documentclass\b/m.test(content);
+
 /** Picks the best main .tex file in the project: shallowest document with \documentclass, else first .tex file. */
 export function pickMainLatexFile(db: DbLike, pageId: string): string | null {
   const rows = db
@@ -63,10 +71,10 @@ export function pickMainLatexFile(db: DbLike, pageId: string): string | null {
     .from(latexFiles)
     .where(and(eq(latexFiles.pageId, pageId), eq(latexFiles.kind, "text")))
     .all()
-    .filter((f) => /\.(tex|ltx|latex)$/i.test(f.path));
+    .filter((f) => isLatexTexPath(f.path));
   if (!rows.length) return null;
   const byDepth = (a: { path: string }, b: { path: string }) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path);
-  const docs = rows.filter((f) => f.content && /^[^%\n]*\\documentclass/m.test(f.content)).sort(byDepth);
+  const docs = rows.filter((f) => hasLatexDocumentClass(f.content)).sort(byDepth);
   return docs[0]?.path ?? rows.sort(byDepth)[0]!.path;
 }
 
@@ -407,7 +415,10 @@ export function restoreLatexVersion(db: Db, pageId: string, id: string, by: Omit
 
 // --- Compilations ---
 
-export const toLatexCompile = (c: Omit<typeof latexCompiles.$inferSelect, "log">): LatexCompile => ({
+export const toLatexCompile = (
+  c: Omit<typeof latexCompiles.$inferSelect, "log">,
+  pdfUrl: (c: { pageId: string; id: string }) => string = latexPdfUrl,
+): LatexCompile => ({
   id: c.id,
   status: c.status,
   compiler: c.compiler,
@@ -415,15 +426,27 @@ export const toLatexCompile = (c: Omit<typeof latexCompiles.$inferSelect, "log">
   durationMs: c.durationMs,
   errors: c.errors,
   warnings: c.warnings,
-  pdf: c.pdfFileId ? { url: latexPdfUrl(c), size: c.pdfSize ?? 0 } : null,
+  pdf: c.pdfFileId ? { url: pdfUrl(c), size: c.pdfSize ?? 0 } : null,
   createdAt: c.createdAt.toISOString(),
 });
 /** With the compilation in it, so that no browser shows an older one. */
 export const latexPdfUrl = (c: { pageId: string; id: string }) => `/api/latex/${c.pageId}/pdf?compile=${c.id}`;
+export const publicLatexPdfUrl = (token: string) => (c: { pageId: string; id: string }) =>
+  `/api/public/${encodeURIComponent(token)}/latex/${c.pageId}/pdf?compile=${c.id}`;
 
-export function listLatexCompiles(db: Db, pageId: string): LatexCompile[] {
+export function listLatexCompiles(
+  db: Db,
+  pageId: string,
+  pdfUrl: (c: { pageId: string; id: string }) => string = latexPdfUrl,
+): LatexCompile[] {
   const { log: _log, ...columns } = getTableColumns(latexCompiles);
-  return db.select(columns).from(latexCompiles).where(eq(latexCompiles.pageId, pageId)).orderBy(desc(latexCompiles.createdAt)).all().map(toLatexCompile);
+  return db
+    .select(columns)
+    .from(latexCompiles)
+    .where(eq(latexCompiles.pageId, pageId))
+    .orderBy(desc(latexCompiles.createdAt))
+    .all()
+    .map((row) => toLatexCompile(row, pdfUrl));
 }
 
 /** The compilation the latest PDF is from. */
@@ -436,8 +459,35 @@ export const latestLatexPdf = (db: Db, pageId: string) =>
     .limit(1)
     .get();
 
+export function latestLatexPdfFile(db: Db, page: { id: string; title: string }) {
+  const latest = latestLatexPdf(db, page.id);
+  if (!latest) throw new HttpError(404, "no_pdf", t("latex.error.noPdf"));
+  return { id: latest.pdfFileId!, filename: `${safeName(page.title)}.pdf`, mimeType: "application/pdf" };
+}
+
+let lastSynctex: { id: string; synctex: Synctex } | null = null;
+export async function readLatexSynctex(db: Db, dataDir: string, pageId: string): Promise<Synctex> {
+  const latest = latestLatexPdf(db, pageId);
+  if (!latest) throw new HttpError(404, "no_pdf", t("latex.error.noPdf"));
+  const { synctexFileId } = latest;
+  if (synctexFileId && lastSynctex?.id === synctexFileId) return lastSynctex.synctex;
+  const data = synctexFileId && (await fileStore(dataDir).read(synctexFileId));
+  if (!data) throw new HttpError(404, "no_synctex", t("latex.error.noSynctex"));
+  const synctex = parseSynctex(gunzipSync(data).toString("utf8"));
+  lastSynctex = { id: synctexFileId, synctex };
+  return synctex;
+}
+
 /** Keeps a compilation, and its PDF in the place of the one before. Without a PDF, the one before stays. */
-export async function saveLatexCompile(db: Db, dataDir: string, pageId: string, userId: string, mainFile: string, compiler: LatexCompile["compiler"], run: LatexRun) {
+export async function saveLatexCompile(
+  db: Db,
+  dataDir: string,
+  pageId: string,
+  userId: string | null,
+  mainFile: string,
+  compiler: LatexCompile["compiler"],
+  run: LatexRun,
+) {
   const store = fileStore(dataDir);
   const pdfFileId = run.pdf ? randomUUID() : null;
   const synctexFileId = run.pdf && run.synctex ? randomUUID() : null;

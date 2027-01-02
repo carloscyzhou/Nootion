@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
-import { gunzipSync } from "node:zlib";
 import yazl from "yazl";
 import type { FastifyPluginAsync, FastifyRequest } from "fastify";
 import { and, eq } from "drizzle-orm";
@@ -30,9 +29,11 @@ import { HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { ImportLimitError, MIME, unzip } from "../import-files.js";
 import {
   changeLatexFiles,
+  compilingLatexPages,
   createManualLatexSnapshot,
   diffLatexVersion,
   latestLatexPdf,
+  latestLatexPdfFile,
   pickMainLatexFile,
   latexFile,
   latexPdfUrl,
@@ -42,6 +43,7 @@ import {
   listLatexCompiles,
   listLatexFiles,
   listLatexVersions,
+  readLatexSynctex,
   restoreLatexVersion,
   saveLatexCompile,
   toLatexCompile,
@@ -56,7 +58,7 @@ import {
   syncLatexProjectToCollab,
 } from "../collab.js";
 import { compileLatex } from "../latex-engine.js";
-import { parseSynctex, synctexForward, synctexReverse, type Synctex } from "../latex-parse.js";
+import { synctexForward, synctexReverse } from "../latex-parse.js";
 import { assertUnlocked } from "../locks.js";
 import { requirePageRole } from "../permissions.js";
 import { attachmentHeader } from "./databases.js";
@@ -68,7 +70,7 @@ type Version = { Params: { id: string; versionId: string } };
 export const latexRoutes: FastifyPluginAsync = async (app) => {
   const { db } = app;
   const { dataDir, maxUploadMb } = app.config;
-  const compiling = new Set<string>();
+  const compiling = compilingLatexPages;
 
   function access(req: FastifyRequest<Project>, min: PageRole = "viewer") {
     const user = requireUser(req);
@@ -323,12 +325,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     return { compile: toLatexCompile(row), log: row.log };
   });
 
-  const latestPdf = (pageId: string) => {
-    const latest = latestLatexPdf(db, pageId);
-    if (!latest) throw new HttpError(404, "no_pdf", t("latex.error.noPdf"));
-    return latest;
-  };
-  const pdfFile = (page: { id: string; title: string }) => ({ id: latestPdf(page.id).pdfFileId!, filename: `${safeName(page.title)}.pdf`, mimeType: "application/pdf" });
+  const pdfFile = (page: { id: string; title: string }) => latestLatexPdfFile(db, page);
 
   app.get<Project & { Querystring: { download?: string } }>("/:id/pdf", async (req, reply) => {
     const { page } = access(req);
@@ -343,28 +340,16 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
 
   // --- SyncTeX ---
 
-  // The last one read: clicks come in series, on one project.
-  let lastSynctex: { id: string; synctex: Synctex } | null = null;
-  async function synctexOf(pageId: string) {
-    const { synctexFileId } = latestPdf(pageId);
-    if (synctexFileId && lastSynctex?.id === synctexFileId) return lastSynctex.synctex;
-    const data = synctexFileId && (await fileStore(dataDir).read(synctexFileId));
-    if (!data) throw new HttpError(404, "no_synctex", t("latex.error.noSynctex"));
-    const synctex = parseSynctex(gunzipSync(data).toString("utf8"));
-    lastSynctex = { id: synctexFileId, synctex };
-    return synctex;
-  }
-
   app.get<Project>("/:id/synctex/forward", async (req) => {
     const { page } = access(req);
     const { file, line } = parseBody(latexForwardQuery, req.query);
-    return { places: synctexForward(await synctexOf(page.id), file, line) };
+    return { places: synctexForward(await readLatexSynctex(db, dataDir, page.id), file, line) };
   });
 
   app.get<Project>("/:id/synctex/reverse", async (req) => {
     const { page } = access(req);
     const q = parseBody(latexReverseQuery, req.query);
-    return { source: synctexReverse(await synctexOf(page.id), q.page, q.x, q.y) };
+    return { source: synctexReverse(await readLatexSynctex(db, dataDir, page.id), q.page, q.x, q.y) };
   });
 
   // --- Versions ---

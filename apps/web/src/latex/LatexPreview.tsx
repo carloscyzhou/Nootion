@@ -41,11 +41,13 @@ export interface LatexPreviewHandle {
 interface LatexPreviewProps {
   ref?: Ref<LatexPreviewHandle>;
   pageId: string;
+  publicToken?: string;
   pdf: { url: string; size: number; compileId: string } | null;
   lastCompile: LatexCompile | null;
   compiling: boolean;
   stale?: LatexStaleState;
   canEdit: boolean;
+  canCompile?: boolean;
   syncTarget?: PdfSyncTarget | null;
   onCompile: () => void;
   onJumpToProblem: (problem: LatexProblem) => void;
@@ -55,11 +57,13 @@ interface LatexPreviewProps {
 export function LatexPreview({
   ref,
   pageId,
+  publicToken,
   pdf,
   lastCompile,
   compiling,
   stale = null,
   canEdit,
+  canCompile = canEdit,
   syncTarget,
   onCompile,
   onJumpToProblem,
@@ -95,8 +99,8 @@ export function LatexPreview({
 
   const compileId = pdf?.compileId ?? null;
   const pdfSrc = useMemo(
-    () => (pdf ? `${latexPdfUrl(pageId, compileId)}${reloadNonce ? `&r=${reloadNonce}` : ""}` : null),
-    [pageId, pdf, compileId, reloadNonce],
+    () => (pdf ? `${latexPdfUrl(pageId, compileId, publicToken)}${reloadNonce ? `&r=${reloadNonce}` : ""}` : null),
+    [pageId, publicToken, pdf, compileId, reloadNonce],
   );
 
   // Auto-open logs panel when a compilation finishes with errors.
@@ -252,7 +256,7 @@ export function LatexPreview({
     if (bestPage !== currentPage) setCurrentPage(bestPage);
   };
 
-  const compileLog = useLatexCompileLog(pageId, lastCompile?.id ?? null, logsOpen && logTab === "log");
+  const compileLog = useLatexCompileLog(pageId, lastCompile?.id ?? null, logsOpen && logTab === "log", publicToken);
 
   const errors = lastCompile?.errors ?? [];
   const warnings = lastCompile?.warnings ?? [];
@@ -345,7 +349,7 @@ export function LatexPreview({
           </button>
           {pdf && (
             <a
-              href={latexPdfDownloadUrl(pageId)}
+              href={latexPdfDownloadUrl(pageId, publicToken)}
               download
               className={toolBtn}
               title={t("latex.downloadPdf")}
@@ -369,7 +373,7 @@ export function LatexPreview({
               {staleMessage}
             </span>
           </div>
-          {canEdit && (
+          {canCompile && (
             <button
               type="button"
               onClick={onCompile}
@@ -411,7 +415,7 @@ export function LatexPreview({
             title={t("latex.noPdfTitle")}
             text={t("latex.noPdfHelp")}
             action={
-              canEdit ? (
+              canCompile ? (
                 <Button size="sm" variant="primary" disabled={compiling} onClick={onCompile}>
                   <Play className="size-4" />
                   {t("latex.compile")}

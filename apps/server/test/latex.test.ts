@@ -581,4 +581,87 @@ echo '%PDF-1.5 v3' > $stem.pdf`,
       fs.rmSync(path.join(latexCacheRoot(app.config.dataDir), pageId), { recursive: true, force: true });
     }
   });
+
+  it("exposes read-only public link access and rate-limited compilation for LaTeX projects without allowing writes", async () => {
+    const id = await make("Public Paper");
+    const mainTex = [
+      "\\documentclass{article}",
+      "\\begin{document}",
+      "Hello public paper.",
+      "\\end{document}",
+      "echo 'PUBLIC_COMPILE_OK' > $stem.log",
+      "echo '%PDF-1.5 public' > $stem.pdf",
+    ].join("\n");
+    await write(id, "main.tex", mainTex);
+    await write(id, "chapters/intro.tex", "\\section{Intro}\nChild chapter without documentclass.");
+    await write(id, "acl.sty", "% style file");
+
+    const linkRes = await admin.put(`/api/pages/${id}/public-link`, { includeSubpages: false });
+    expect(linkRes.statusCode).toBe(200);
+    const token = linkRes.json().link.token as string;
+
+    // Unauthenticated visitor can read public page metadata, project tree, and file contents.
+    const rootRes = await app.inject({ method: "GET", url: `/api/public/${token}` });
+    expect(rootRes.statusCode).toBe(200);
+    expect(rootRes.json().root.kind).toBe("latex");
+
+    const projectRes = await app.inject({ method: "GET", url: `/api/public/${token}/latex/${id}` });
+    expect(projectRes.statusCode).toBe(200);
+    expect(projectRes.json().files.map((f: { path: string }) => f.path)).toContain("main.tex");
+
+    const fileRes = await app.inject({ method: "GET", url: `/api/public/${token}/latex/${id}/file?path=main.tex` });
+    expect(fileRes.statusCode).toBe(200);
+    expect(fileRes.json().file.content).toContain("Hello public paper.");
+
+    // Compiling non-.tex or missing-\documentclass files is rejected explicitly.
+    const styCompile = await app.inject({
+      method: "POST",
+      url: `/api/public/${token}/latex/${id}/compile`,
+      payload: { mainFile: "acl.sty" },
+    });
+    expect(styCompile.statusCode).toBe(400);
+    expect(["invalid_input", "not_tex"]).toContain(styCompile.json().error);
+
+    const childCompile = await app.inject({
+      method: "POST",
+      url: `/api/public/${token}/latex/${id}/compile`,
+      payload: { mainFile: "chapters/intro.tex" },
+    });
+    expect(childCompile.statusCode).toBe(400);
+    expect(childCompile.json().error).toBe("missing_documentclass");
+
+    // Compiling a valid main .tex works, uses the project's configured compiler, and never mutates settings.
+    const okCompile = await app.inject({
+      method: "POST",
+      url: `/api/public/${token}/latex/${id}/compile`,
+      payload: { mainFile: "main.tex", compiler: "xelatex" },
+    });
+    expect(okCompile.statusCode).toBe(200);
+    const compile = okCompile.json().compile;
+    expect(compile.status).toBe("success");
+    expect(compile.compiler).toBe("pdflatex");
+    expect(compile.pdf.url).toContain(`/api/public/${token}/latex/${id}/pdf`);
+
+    const pdfRes = await app.inject({ method: "GET", url: `/api/public/${token}/latex/${id}/pdf` });
+    expect(pdfRes.statusCode).toBe(200);
+    expect(pdfRes.body).toContain("%PDF-1.5 public");
+
+    const logRes = await app.inject({ method: "GET", url: `/api/public/${token}/latex/${id}/compiles/${compile.id}` });
+    expect(logRes.statusCode).toBe(200);
+    expect(logRes.json().log).toContain("PUBLIC_COMPILE_OK");
+
+    // Project settings were not modified by visitor's compiler parameter.
+    const afterProject = (await admin.get(`/api/latex/${id}`)).json().project;
+    expect(afterProject.compiler).toBe("pdflatex");
+
+    // Visitors cannot mutate, delete, upload, or patch via public or private routes.
+    expect((await app.inject({ method: "PUT", url: `/api/public/${token}/latex/${id}/file`, payload: { path: "main.tex", content: "hacked" } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "DELETE", url: `/api/public/${token}/latex/${id}/file?path=main.tex` })).statusCode).toBe(404);
+    expect((await app.inject({ method: "PATCH", url: `/api/public/${token}/latex/${id}`, payload: { compiler: "xelatex" } })).statusCode).toBe(404);
+    expect((await app.inject({ method: "PUT", url: `/api/latex/${id}/file`, payload: { path: "main.tex", content: "hacked" } })).statusCode).toBe(401);
+
+    // Revoking public link immediately blocks further access.
+    await admin.delete(`/api/pages/${id}/public-link`);
+    expect((await app.inject({ method: "GET", url: `/api/public/${token}/latex/${id}` })).statusCode).toBe(404);
+  });
 });

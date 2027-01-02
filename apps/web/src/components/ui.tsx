@@ -162,7 +162,7 @@ export function Modal({
       >
         {!flush && <h2 className="mb-4 shrink-0 text-lg font-semibold">{title}</h2>}
         <ModalCloseContext.Provider value={close}>
-          {contained && !flush ? <div className="-mx-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 sm:-mx-5 sm:px-5">{children}</div> : children}
+          {contained && !flush ? <div className="-mx-4 min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-0.5 sm:-mx-5 sm:px-5">{children}</div> : children}
         </ModalCloseContext.Provider>
       </div>
     </div>
@@ -170,7 +170,12 @@ export function Modal({
 }
 
 export function Select({ className = "", ...props }: React.SelectHTMLAttributes<HTMLSelectElement>) {
-  return <select className={`rounded-md border border-neutral-300 bg-transparent px-2 py-1.5 text-sm dark:border-neutral-700 dark:bg-neutral-900 ${className}`} {...props} />;
+  return (
+    <select
+      className={`rounded-md border border-neutral-300 bg-transparent px-2 py-1.5 text-sm outline-none focus:border-accent dark:border-neutral-700 dark:bg-neutral-900 ${className}`}
+      {...props}
+    />
+  );
 }
 
 /** Choice of the interface language, each one written in its own language, with its progress when unfinished. */

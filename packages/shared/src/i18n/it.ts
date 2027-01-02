@@ -4725,4 +4725,8 @@ export const it: Catalogue = {
   "latex.recompile": "Ricompila",
   "latex.staleBanner": "Il PDF non è aggiornato. Ricompila.",
   "latex.staleBannerFrom": "Il PDF non è aggiornato (da {file}). Ricompila.",
+  "latex.compileNotTex": "Il file corrente «{file}» non è un file .tex compilabile. Passa a un file .tex principale per compilare.",
+  "latex.compileMissingDocClass": "Il file corrente «{file}» non contiene \\documentclass e non può essere compilato direttamente. Passa a un file .tex principale per compilare.",
+  "latex.compileNoFile": "Apri un file .tex principale contenente \\documentclass prima di compilare.",
+  "latex.publicReadOnly": "Sola lettura",
 };

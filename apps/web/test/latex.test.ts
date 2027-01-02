@@ -109,11 +109,16 @@ describe("latex tree helpers", () => {
     expect(resolveProblemFile("missing.tex", files, "main.tex")).toBeNull();
   });
 
-  it("builds API resource URLs with proper encoding", () => {
+  it("builds API resource URLs with proper encoding for auth and public links", () => {
     expect(latexRawUrl("p1", "figures/a b.png")).toBe("/api/latex/p1/raw?path=figures%2Fa%20b.png");
     expect(latexExportUrl("p1")).toBe("/api/latex/p1/export");
     expect(latexPdfUrl("p1", "c1")).toBe("/api/latex/p1/pdf?v=c1");
     expect(latexPdfDownloadUrl("p1")).toBe("/api/latex/p1/pdf?download=1");
+
+    expect(latexRawUrl("p1", "figures/a b.png", "tok 1")).toBe("/api/public/tok%201/latex/p1/raw?path=figures%2Fa%20b.png");
+    expect(latexExportUrl("p1", "tok1")).toBe("/api/public/tok1/latex/p1/export");
+    expect(latexPdfUrl("p1", "c1", "tok1")).toBe("/api/public/tok1/latex/p1/pdf?v=c1");
+    expect(latexPdfDownloadUrl("p1", "tok1")).toBe("/api/public/tok1/latex/p1/pdf?download=1");
   });
 });
 
@@ -322,61 +327,114 @@ describe("latex stage 3: collab, comments, history & protocol helpers", () => {
 });
 
 describe("latex overleaf experience upgrades", () => {
-  it("resolves compile target directly from active \\documentclass file and falls back for non-main files", () => {
-    const files: LatexFile[] = [
-      makeFile({ path: "main_v1.tex" }),
-      makeFile({ path: "main_v2.tex" }),
-      makeFile({ path: "chapters/intro.tex" }),
-      makeFile({ path: "refs.bib" }),
-    ];
-
+  it("rejects non-main files instead of silently falling back to another file", () => {
     expect(hasDocumentClass("\\documentclass{article}\n\\begin{document}")).toBe(true);
     expect(hasDocumentClass("% \\documentclass{article}\n\\section{Intro}")).toBe(false);
     expect(hasDocumentClass(null)).toBe(false);
 
-    // Active file has \documentclass -> compile it directly
+    // Active file is a .tex document with \documentclass -> compile it directly
     expect(
       resolveCompileTarget({
-        activeFilePath: "main_v2.tex",
+        activeFile: makeFile({ path: "main_v2.tex" }),
         activeContent: "\\documentclass[11pt]{article}\n\\begin{document}\nHi\n\\end{document}",
-        lastCompileMainFile: "main_v1.tex",
-        projectMainFile: "main_v1.tex",
-        files,
       }),
-    ).toBe("main_v2.tex");
+    ).toEqual({ ok: true, mainFile: "main_v2.tex" });
 
-    // Active file is a child .tex without \documentclass -> fall back to lastCompileMainFile
+    // Active file is a child .tex without \documentclass -> explicit error, never fallback
     expect(
       resolveCompileTarget({
-        activeFilePath: "chapters/intro.tex",
+        activeFile: makeFile({ path: "chapters/intro.tex" }),
         activeContent: "\\section{Intro}\nHello world.",
-        lastCompileMainFile: "main_v2.tex",
-        projectMainFile: "main_v1.tex",
-        files,
       }),
-    ).toBe("main_v2.tex");
+    ).toEqual({ ok: false, reason: "missingDocumentClass", filePath: "chapters/intro.tex" });
 
-    // Active file is .bib and no lastCompile -> fall back to projectMainFile
+    // Active file is .bib or .sty -> explicit notTex error
     expect(
       resolveCompileTarget({
-        activeFilePath: "refs.bib",
+        activeFile: makeFile({ path: "references.bib" }),
         activeContent: "@article{a, title={A}}",
-        lastCompileMainFile: null,
-        projectMainFile: "main_v1.tex",
-        files,
       }),
-    ).toBe("main_v1.tex");
+    ).toEqual({ ok: false, reason: "notTex", filePath: "references.bib" });
 
-    // Missing stored mainFile -> return undefined for server fallback
     expect(
       resolveCompileTarget({
-        activeFilePath: "refs.bib",
-        activeContent: "@article{a}",
-        lastCompileMainFile: "deleted.tex",
-        projectMainFile: "also-deleted.tex",
-        files,
+        activeFile: makeFile({ path: "acl.sty" }),
+        activeContent: "% style file",
       }),
-    ).toBeUndefined();
+    ).toEqual({ ok: false, reason: "notTex", filePath: "acl.sty" });
+
+    // Active file is a binary image -> explicit notTex error
+    expect(
+      resolveCompileTarget({
+        activeFile: makeFile({ path: "figures/arch.png", kind: "binary", mimeType: "image/png" }),
+        activeContent: null,
+      }),
+    ).toEqual({ ok: false, reason: "notTex", filePath: "figures/arch.png" });
+
+    // No active file -> explicit noFile error
+    expect(
+      resolveCompileTarget({
+        activeFile: null,
+        activeContent: null,
+      }),
+    ).toEqual({ ok: false, reason: "noFile", filePath: null });
+  });
+
+  it("renders read-only file tree and preview for public links while allowing compilation", () => {
+    const files: LatexFile[] = [makeFile({ path: "main.tex" }), makeFile({ path: "refs.bib" })];
+    const treeHtml = renderToStaticMarkup(
+      createElement(LatexFileTree, {
+        pageId: "p1",
+        publicToken: "pub-tok",
+        files,
+        selectedPath: "main.tex",
+        dirtyPaths: new Set<string>(),
+        canEdit: false,
+        onSelect: vi.fn(),
+        onCreateFile: vi.fn().mockResolvedValue(undefined),
+        onCreateFolder: vi.fn().mockResolvedValue(undefined),
+        onRenameOrMove: vi.fn().mockResolvedValue(undefined),
+        onDelete: vi.fn().mockResolvedValue(undefined),
+        onUploadFiles: vi.fn().mockResolvedValue(undefined),
+        onImportZip: vi.fn().mockResolvedValue(undefined),
+      }),
+    );
+    expect(treeHtml).not.toContain("data-latex-new-file");
+    expect(treeHtml).not.toContain("data-latex-upload");
+    expect(treeHtml).not.toContain("data-latex-import-zip");
+    expect(treeHtml).toContain("/api/public/pub-tok/latex/p1/export");
+
+    const qc = new QueryClient();
+    const previewHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(LatexPreview, {
+          pageId: "p1",
+          publicToken: "pub-tok",
+          pdf: { url: "/api/public/pub-tok/latex/p1/pdf?compile=c1", size: 1024, compileId: "c1" },
+          lastCompile: {
+            id: "c1",
+            status: "success",
+            compiler: "pdflatex",
+            mainFile: "main.tex",
+            durationMs: 1200,
+            errors: [],
+            warnings: [],
+            pdf: { url: "/api/public/pub-tok/latex/p1/pdf?compile=c1", size: 1024 },
+            createdAt: "2027-01-03T01:00:00.000Z",
+          },
+          compiling: false,
+          stale: { reason: "mainFile", compiledFrom: "other.tex" },
+          canEdit: false,
+          canCompile: true,
+          onCompile: vi.fn(),
+          onJumpToProblem: vi.fn(),
+        }),
+      ),
+    );
+    expect(previewHtml).toContain("/api/public/pub-tok/latex/p1/pdf?download=1");
+    expect(previewHtml).toContain("data-latex-stale-recompile");
   });
 
   it("renders custom compiler menu trigger without native select", () => {
