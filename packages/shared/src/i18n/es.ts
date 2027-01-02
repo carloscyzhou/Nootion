@@ -4545,4 +4545,5 @@ export const es: Catalogue = {
   "asr.error.micDenied": "Se denegó el permiso del micrófono.",
   "asr.error.audioInitFailed": "No se pudo inicializar la captura de audio.",
   "asr.error.connectionFailed": "No se pudo conectar al servicio de reconocimiento de voz.",
+  "agents.chat.undoRewind": "Deshacer retroceso",
 };

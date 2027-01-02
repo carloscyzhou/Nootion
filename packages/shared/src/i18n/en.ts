@@ -4520,4 +4520,5 @@ export const en = {
   "errorBoundary.chunkHint": "This page could not load its latest resources. Reload to get the updated version.",
   "errorBoundary.retry": "Try again",
   "errorBoundary.reload": "Reload page",
+  "agents.chat.undoRewind": "Undo rewind",
 } as const;

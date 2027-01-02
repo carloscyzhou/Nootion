@@ -4549,4 +4549,5 @@ export const de: Catalogue = {
   "asr.error.micDenied": "Mikrofonberechtigung wurde verweigert.",
   "asr.error.audioInitFailed": "Audioaufnahme konnte nicht initialisiert werden.",
   "asr.error.connectionFailed": "Verbindung zum Spracherkennungsdienst fehlgeschlagen.",
+  "agents.chat.undoRewind": "Zurückspulen rückgängig",
 };

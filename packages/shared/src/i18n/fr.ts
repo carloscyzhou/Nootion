@@ -4548,4 +4548,5 @@ export const fr: Messages = {
   "asr.error.micDenied": "L'accès au microphone a été refusé.",
   "asr.error.audioInitFailed": "Impossible d'initialiser la capture audio.",
   "asr.error.connectionFailed": "Impossible de se connecter au service de reconnaissance vocale.",
+  "agents.chat.undoRewind": "Annuler le retour",
 };

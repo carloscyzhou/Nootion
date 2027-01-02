@@ -4457,4 +4457,5 @@ export const zh: Catalogue = {
   "errorBoundary.chunkHint": "当前页面无法加载最新资源，请刷新页面以获取最新版本。",
   "errorBoundary.retry": "重试",
   "errorBoundary.reload": "刷新页面",
+  "agents.chat.undoRewind": "撤销回退",
 };

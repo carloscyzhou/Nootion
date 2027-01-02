@@ -1423,8 +1423,10 @@ function Conversation({
   }, []);
   /** The message said over again, with its words while they are changed. */
   const [rewindTarget, setRewindTarget] = useState<AgentMessageInfo | null>(null);
+  const rewindPrevDraft = useRef<{ text: string; quotes: ChatQuote[] } | null>(null);
   useEffect(() => {
     setRewindTarget(null);
+    rewindPrevDraft.current = null;
   }, [chat?.id]);
   const act = useAgentAction<{ chat: AgentChatInfo }>(spaceId);
   const say = useAgentAction<{ message: AgentMessageInfo }>(spaceId);
@@ -2089,6 +2091,9 @@ function Conversation({
   };
   const rewindMessage = (m: AgentMessageInfo) => {
     if (!chat || m.id.startsWith("opt-")) return;
+    if (!rewindTarget) {
+      rewindPrevDraft.current = { text: box.current?.value ?? "", quotes };
+    }
     setRewindTarget(m);
     const restored = parseComposedQuotes(m.body);
     setQuotes(() => restored.quotes);
@@ -2101,6 +2106,16 @@ function Conversation({
       el.focus();
       el.setSelectionRange(el.value.length, el.value.length);
     });
+  };
+  const cancelRewind = () => {
+    setRewindTarget(null);
+    const prev = rewindPrevDraft.current;
+    rewindPrevDraft.current = null;
+    if (prev) {
+      setQuotes(() => prev.quotes);
+      files.clear();
+      updateDraftText(draftName, () => prev.text);
+    }
   };
   const switchBranch = (branchId: string) => {
     if (!chat || branchAct.isPending) return;
@@ -2766,11 +2781,11 @@ function Conversation({
                             </span>
                             <button
                               type="button"
-                              onClick={() => setRewindTarget(null)}
+                              onClick={cancelRewind}
                               className="inline-flex h-5 shrink-0 items-center rounded-md px-1.5 text-xs text-dim transition-colors outline-none hover:bg-fill-hover hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
                               data-chat-rewind-cancel=""
                             >
-                              {t("common.cancel")}
+                              {t("agents.chat.undoRewind")}
                             </button>
                           </div>
                         )}
@@ -2886,6 +2901,18 @@ function Conversation({
                   }
                   actions={
                     <div className="flex shrink-0 items-center gap-1.5">
+                      {rewindTarget && (
+                        <button
+                          type="button"
+                          onClick={cancelRewind}
+                          title={t("agents.chat.undoRewind")}
+                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line bg-card px-2.5 text-xs font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                          data-chat-rewind-undo=""
+                        >
+                          <Undo2 size={14} className="shrink-0 text-dim" aria-hidden />
+                          <span>{t("agents.chat.undoRewind")}</span>
+                        </button>
+                      )}
                       {asr.enabled && <VoiceInputButton state={voice.state} onClick={voice.toggle} data-chat-voice="" />}
                       <SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />
                     </div>

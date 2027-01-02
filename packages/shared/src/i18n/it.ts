@@ -4544,4 +4544,5 @@ export const it: Catalogue = {
   "asr.error.micDenied": "Permesso microfono negato.",
   "asr.error.audioInitFailed": "Impossibile inizializzare l'acquisizione audio.",
   "asr.error.connectionFailed": "Impossibile connettersi al servizio di riconoscimento vocale.",
+  "agents.chat.undoRewind": "Annulla riavvolgimento",
 };
