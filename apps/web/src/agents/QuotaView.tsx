@@ -72,7 +72,7 @@ const HEALTH: Record<QuotaHealth, BadgeStyle> = {
 
 const BODY = "ag-scroll h-full min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-6 @3xl:p-6";
 const COLUMN = "mx-auto max-w-5xl space-y-10";
-const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl bg-line ring-1 ring-line @3xl:grid-cols-4";
+const METRICS = "grid grid-cols-2 gap-px overflow-hidden rounded-2xl border border-line bg-line @3xl:grid-cols-4";
 const METRIC = "flex h-24 min-w-0 flex-col justify-center gap-1 bg-card px-4 @3xl:px-5";
 const AGENT_ROW = "flex h-16 w-full items-center gap-2.5 px-3 @3xl:gap-4 @3xl:px-5";
 const LIMITS = "grid grid-cols-2 gap-x-4 gap-y-4 @3xl:grid-cols-4 @3xl:gap-x-6";

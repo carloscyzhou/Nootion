@@ -51,7 +51,7 @@ export const areaClass = `${inputClass} resize-none leading-relaxed`;
 const RING = "outline-none focus-visible:ring-2 focus-visible:ring-accent";
 
 /** A flat surface with a hairline around it. */
-export const cardClass = "rounded-2xl bg-card ring-1 ring-line";
+export const cardClass = "rounded-2xl border border-line bg-card";
 /** The title of a part of a page. */
 export const headingClass = "text-sm font-semibold tracking-tight text-dim";
 
@@ -1056,7 +1056,7 @@ export function Segments<T extends string>({
           onClick={() => onChange(o.value)}
           data-list-item={o.data}
           className={`flex-1 rounded-[10px] px-3 py-1.5 whitespace-nowrap transition-all ${RING} ${
-            o.value === value ? "bg-card font-medium text-ink ring-1 ring-line" : "text-dim enabled:hover:text-ink"
+            o.value === value ? "border border-line bg-card font-medium text-ink" : "border border-transparent text-dim enabled:hover:text-ink"
           }`}
         >
           {o.label}

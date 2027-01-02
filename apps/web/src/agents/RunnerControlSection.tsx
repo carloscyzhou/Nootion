@@ -526,7 +526,7 @@ export function RunnerControlSection({
   return (
     <div className="relative flex min-w-0 flex-col gap-6" data-personal-runners>
       {runnersQuery.isError && (
-        <div role="alert" className="absolute inset-x-0 top-0 z-10 flex h-12 min-w-0 items-center gap-2 rounded-xl bg-card px-4 ring-1 ring-line">
+        <div role="alert" className="absolute inset-x-0 top-0 z-10 flex h-12 min-w-0 items-center gap-2 rounded-xl border border-line bg-card px-4">
           <span className="min-w-0 flex-1 truncate text-sm text-bad" title={runnersQuery.error.message}>{runnersQuery.error.message}</span>
           <Button variant="plain" size="sm" onClick={() => void runnersQuery.refetch()}>{t("connectors.retry")}</Button>
         </div>
@@ -1892,7 +1892,7 @@ export function HostAccountsModal({
               {t("agents.runner.detectHostEmpty")}
             </div>
           ) : (
-            <ul className="divide-y divide-line overflow-hidden rounded-xl ring-1 ring-line">
+            <ul className="divide-y divide-line overflow-hidden rounded-xl border border-line">
               {detected.map((acct) => (
                 <li key={`${acct.kind}-${acct.fingerprint}`} className="flex h-14 min-w-0 items-center gap-3 bg-card px-4">
                   <AgentMark kind={acct.kind} size={24} />

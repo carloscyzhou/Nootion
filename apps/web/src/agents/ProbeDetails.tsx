@@ -84,7 +84,7 @@ export function ProbeDetails({
         <span>{t("agents.quota.probe.show")}</span>
         <ChevronRight size={16} className={`shrink-0 text-dim transition-transform ${open ? "rotate-90" : ""}`} />
       </button>
-      {open && <div className="mt-2 rounded-xl bg-canvas p-4 ring-1 ring-line">{body}</div>}
+      {open && <div className="mt-2 rounded-xl border border-line bg-canvas p-4">{body}</div>}
     </div>
   );
 }

@@ -261,7 +261,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
 
           {/* Handoff history / pending handoff */}
           {(task.handoff || handoffAgent || task.pendingHandoffToName) && (
-            <div className="min-w-0 rounded-xl bg-canvas px-3 py-2 ring-1 ring-line @xl:col-span-2" data-participant-role="handoff">
+            <div className="min-w-0 rounded-xl border border-line bg-canvas px-3 py-2 @xl:col-span-2" data-participant-role="handoff">
               <dt className="h-4 text-xs text-dim">{t("agents.collab.role.handoff")}</dt>
               <dd className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-sm text-ink">
                 {task.handoff && (
@@ -326,7 +326,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
                 link.taskId === task.id ? (
                   <div
                     key={link.taskId}
-                    className="flex h-10 items-center gap-2 rounded-xl bg-fill px-3 ring-1 ring-accent"
+                    className="flex h-10 items-center gap-2 rounded-xl border border-accent bg-fill px-3"
                     data-chain-current="true"
                     data-chain-node={link.taskId}
                   >
@@ -448,7 +448,7 @@ function ChainRow({ link, index, onOpen }: { link: TaskChainLink; index: number;
       type="button"
       onClick={() => onOpen(link.taskId)}
       data-chain-node={link.taskId}
-      className="flex h-10 w-full min-w-0 items-center gap-2 rounded-xl bg-canvas px-3 text-left ring-1 ring-line outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+      className="flex h-10 w-full min-w-0 items-center gap-2 rounded-xl border border-line bg-canvas px-3 text-left outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
     >
       <span className="w-5 shrink-0 text-xs text-dim tabular-nums">{index + 1}</span>
       <span className="min-w-0 flex-1 truncate text-sm text-ink" title={link.title}>

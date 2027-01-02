@@ -397,7 +397,7 @@ function Advanced({ aside, children }: { aside: ReactNode; children: ReactNode }
 }
 
 const ITEM = "min-h-32 p-4";
-const ITEMS = "divide-y divide-line overflow-hidden rounded-2xl ring-1 ring-line";
+const ITEMS = "divide-y divide-line overflow-hidden rounded-2xl border border-line";
 
 function Splitting({ plan }: { plan: TaskPlan | undefined }) {
   const { agents } = useAgentSpace();

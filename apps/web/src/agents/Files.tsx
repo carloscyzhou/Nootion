@@ -364,7 +364,7 @@ export function RemovedFileBar({ files }: { files: Pick<Files, "lastRemoved" | "
   return (
     <div
       role="status"
-      className="absolute right-0 bottom-full left-0 z-10 mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl bg-card px-3 text-xs text-dim ring-1 ring-line"
+      className="absolute right-0 bottom-full left-0 z-10 mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl border border-line bg-card px-3 text-xs text-dim"
       data-files-undo-bar=""
     >
       <span className="min-w-0 truncate" title={files.lastRemoved.name}>
@@ -416,7 +416,7 @@ export function ChosenFiles({ files, preview, fixedStrip, className = "" }: { fi
             return (
               <li
                 key={x.key}
-                className={`relative size-14 shrink-0 overflow-hidden rounded-xl border bg-fill ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+                className={`relative size-14 shrink-0 overflow-hidden rounded-xl border bg-fill ${x.error ? "border-bad" : "border-line"}`}
                 title={says}
                 data-chosen-kind="picture"
               >
@@ -433,7 +433,7 @@ export function ChosenFiles({ files, preview, fixedStrip, className = "" }: { fi
                   type="button"
                   onClick={() => files.remove(x.key)}
                   aria-label={`${t("common.remove")} ${x.name}`}
-                  className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full bg-card/90 text-ink ring-1 ring-line outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-accent"
+                  className="absolute top-1 right-1 flex size-5 items-center justify-center rounded-full border border-line bg-card/90 text-ink outline-none hover:bg-card focus-visible:ring-2 focus-visible:ring-accent"
                 >
                   <X size={12} />
                 </button>
@@ -474,7 +474,7 @@ export function ChosenFiles({ files, preview, fixedStrip, className = "" }: { fi
           return (
             <li
               key={x.key}
-              className={`flex h-10 max-w-60 min-w-0 shrink-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+              className={`flex h-10 max-w-60 min-w-0 shrink-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad" : "border-line"}`}
               title={says}
               data-chosen-kind="file"
             >

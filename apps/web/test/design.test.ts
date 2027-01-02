@@ -80,3 +80,15 @@ it("keeps members and the review switch out of the project settings", () => {
   const dialog = fs.readFileSync(path.join(src, "agents/ProjectDialog.tsx"), "utf8");
   expect(dialog).not.toMatch(/members\/|[Mm]emberAgentIds|agents\.project\.\w*[Mm]ember|ProjectPeople|skipReview/);
 });
+
+// Outer ring-1 box-shadows get clipped to corner arcs whenever an ancestor has overflow-hidden/auto; use inner border instead.
+it("avoids outer ring-1 borders on cards and boxes in agents views", () => {
+  const agentFiles = fs.readdirSync(path.join(src, "agents")).filter((f) => f.endsWith(".tsx"));
+  for (const file of agentFiles) {
+    const content = fs.readFileSync(path.join(src, "agents", file), "utf8");
+    const badLines = content
+      .split("\n")
+      .filter((line) => /\bring-1\b/.test(line) && !/ring-inset|ring-canvas|hover:ring-1|focus[^:]*:ring-1/.test(line));
+    expect(badLines, `Use border instead of outer ring-1 in agents/${file}`).toEqual([]);
+  }
+});

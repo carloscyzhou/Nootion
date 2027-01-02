@@ -262,7 +262,7 @@ export function ArchivedChatsPage({
         )}
       </div>
       {error && (
-        <p role="alert" className="pointer-events-none absolute inset-x-0 top-24 z-10 mx-auto w-fit max-w-sm truncate rounded-lg bg-card px-3 py-1.5 text-xs text-bad ring-1 ring-line">
+        <p role="alert" className="pointer-events-none absolute inset-x-0 top-24 z-10 mx-auto w-fit max-w-sm truncate rounded-lg border border-line bg-card px-3 py-1.5 text-xs text-bad">
           {error}
         </p>
       )}

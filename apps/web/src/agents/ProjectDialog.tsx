@@ -344,7 +344,7 @@ function ProjectForm({
                             e.preventDefault();
                             void checkRepositoryAccess(repo);
                           }}
-                          className="inline-flex h-7 w-24 shrink-0 items-center justify-center gap-1 rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+                          className="inline-flex h-7 w-24 shrink-0 items-center justify-center gap-1 rounded-lg border border-line bg-card px-2.5 text-xs font-medium text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
                           data-repo-check
                         >
                           {checkingRepo === repo && <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />}
@@ -424,7 +424,7 @@ function ProjectForm({
                       <button
                         type="button"
                         onClick={addOtherRepository}
-                        className="inline-flex h-7 shrink-0 items-center justify-center rounded-lg bg-card px-2.5 text-xs font-medium text-ink ring-1 ring-line transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
+                        className="inline-flex h-7 shrink-0 items-center justify-center rounded-lg border border-line bg-card px-2.5 text-xs font-medium text-ink transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent"
                         data-project-add-repository-btn
                       >
                         {t("common.add")}

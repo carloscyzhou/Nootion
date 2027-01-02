@@ -427,7 +427,7 @@ export function useMentions({
     insertChatWithScope(pickingChat, { mode: "messages", messageIds: ordered.length ? ordered : selectedMsgIds });
   };
 
-  const popoverClass = `absolute left-0 z-20 flex h-72 w-96 max-w-full flex-col rounded-xl bg-card ring-1 ring-line ${above ? "bottom-full mb-2" : "top-full mt-2"}`;
+  const popoverClass = `absolute left-0 z-20 flex h-72 w-96 max-w-full flex-col rounded-xl border border-line bg-card ${above ? "bottom-full mb-2" : "top-full mt-2"}`;
   const pickingTitle = pickingChat ? pickingChat.title || t("agents.chat.new") : "";
   const newestFirstMsgs = useMemo(() => [...msgLoad.items].reverse(), [msgLoad.items]);
 

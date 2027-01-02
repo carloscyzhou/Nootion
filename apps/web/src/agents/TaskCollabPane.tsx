@@ -164,7 +164,7 @@ export function TaskCollabPane({
                   )}
                   <Ago at={message.createdAt} className="ml-auto shrink-0 text-dim tabular-nums" />
                 </div>
-                <div className={`rounded-xl px-3 py-2 [overflow-wrap:anywhere] ${message.fromType === "human" ? "bg-card ring-1 ring-line" : "bg-fill"}`}>
+                <div className={`rounded-xl px-3 py-2 [overflow-wrap:anywhere] ${message.fromType === "human" ? "border border-line bg-card" : "bg-fill"}`}>
                   <div className={long && !bodyOpen ? "line-clamp-4 overflow-hidden" : ""}>
                     <RichText text={visibleChoiceBody(message.body)} files={message.files} className="text-sm text-ink" />
                   </div>

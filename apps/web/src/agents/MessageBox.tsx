@@ -90,7 +90,7 @@ export function MessageBox({
     <div {...data}>
       <div
         {...files.target}
-        className={`@container relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-1 ring-accent" : "border-line focus-within:border-dim/50"}`}
+        className={`@container relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-1 ring-inset ring-accent" : "border-line focus-within:border-dim/50"}`}
       >
         <RemovedFileBar files={files} />
         {mentions.list}
