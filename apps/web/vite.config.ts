@@ -65,11 +65,6 @@ export default defineConfig({
               priority: 20,
               test: /node_modules\/(?:lucide-react|radix-ui|@radix-ui|motion|motion-dom|motion-utils|framer-motion|@floating-ui)\//,
             },
-            {
-              name: "vendor-editor",
-              priority: 10,
-              test: /node_modules\/(?:@tiptap|prosemirror|yjs|y-prosemirror|y-indexeddb|@hocuspocus|lib0)\//,
-            },
           ],
         },
       },
