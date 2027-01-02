@@ -1994,7 +1994,13 @@ function Conversation({
       }
       if (!height || !previous || previous === height || window.innerWidth >= 768) return;
       const top = chatScrollPosition(el, previous, atBottomRef.current);
-      if (Math.abs(top - el.scrollTop) > 1) el.scrollTop = top;
+      if (Math.abs(top - el.scrollTop) > 1) {
+        programmaticScrollRef.current = true;
+        el.scrollTop = top;
+        requestAnimationFrame(() => {
+          programmaticScrollRef.current = false;
+        });
+      }
       reportScroll(top, { programmatic: true, clientHeight: height, scrollHeight: el.scrollHeight });
       updateBottomDistance(el.scrollHeight - height - top);
     });
@@ -2185,11 +2191,11 @@ function Conversation({
                 const title = e.target.value.trim();
                 if (title && title !== chat.title) act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { title } });
               }}
-              className="h-8 min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 text-sm font-semibold outline-none hover:bg-fill focus:bg-fill focus:ring-2 focus:ring-accent @max-3xl:hidden"
+              className="h-8 min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 text-sm font-semibold outline-none hover:bg-fill focus:bg-fill focus:ring-2 focus:ring-accent"
               data-chat-title
             />
           ) : (
-            <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
+            <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold">{t("agents.chat.new")}</h2>
           )}
           {place}
           {!chat && repositories.length > 1 && (
@@ -2200,9 +2206,6 @@ function Conversation({
               value={repository ?? ""}
               onChange={([value]) => setDraftRepository(() => value ?? "")}
             />
-          )}
-          {chat && repository && !chat.readOnly && (
-            <span className="min-w-0 max-w-40 truncate text-xs text-dim" title={repository}>{repository}</span>
           )}
           {chat?.readOnly && (
             <Button small variant="plain" title={t("agents.chat.sharedHistory")} disabled={!read.data} onClick={() => {
@@ -2358,7 +2361,7 @@ function Conversation({
                 programmatic: programmaticScrollRef.current,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
-                upThreshold: 96,
+                upThreshold: 140,
               });
               if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
                 void loadOlder();
@@ -3726,9 +3729,14 @@ export const Said = memo(function Said({
             <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
           )}
           {onAgain && (
-            <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
-              <RotateCcw size={16} />
-            </IconButton>
+            <>
+              <IconButton label={t("agents.chat.edit")} disabled={busy} onClick={() => onEdit(true)} className="size-8 rounded-lg" data-chat-edit="">
+                <Pencil size={15} />
+              </IconButton>
+              <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
+                <RotateCcw size={16} />
+              </IconButton>
+            </>
           )}
         </div>
       )}
