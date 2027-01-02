@@ -46,4 +46,5 @@ export const workspaceMoreEntries = ({
     { key: "export", label: t("workspace.export"), href: `/api/workspaces/${id}/export` },
     canEdit && { key: "import", label: t("fileImport.menu") },
     canEdit && { key: "folder", label: t("tree.newFolder") },
+    canEdit && { key: "latex", label: t("latex.newProject") },
   ].filter((x): x is { key: string; label: string; href?: string } => !!x);

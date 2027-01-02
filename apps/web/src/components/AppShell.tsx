@@ -33,6 +33,7 @@ import {
   ListChecks,
   Waypoints,
   RefreshCw,
+  FileCode2,
   FileUp,
   FolderPlus,
   ArrowLeftRight,
@@ -575,6 +576,17 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
     offerUndo(t("undo.created", { title: res.page.title }), trashAgain(res.page.id));
   }
 
+  async function addLatexProject() {
+    const res = await api<{ page: PageSummary }>("/pages", {
+      method: "POST",
+      body: { workspaceId: workspace.id, parentId: null, title: "", kind: "latex" },
+    });
+    await refresh();
+    markNewPage(res.page.id);
+    navigate(`/page/${res.page.id}`);
+    offerUndo(t("undo.created", { title: pageTitle("") }), trashAgain(res.page.id), { leave: res.page.id });
+  }
+
   const iconBtn =
     "rounded p-0.5 text-neutral-400 hover:bg-neutral-200 hover:text-neutral-700 touch:p-1.5 dark:hover:bg-neutral-800";
   return (
@@ -618,12 +630,14 @@ function WorkspaceSection({ workspace }: { workspace: WorkspaceSummary }) {
               entry.key === "archive" ? <Archive size={13} /> :
               entry.key === "export" ? <Download size={13} /> :
               entry.key === "import" ? <FileUp size={13} /> :
+              entry.key === "latex" ? <FileCode2 size={13} /> :
               <FolderPlus size={13} />,
             onClick:
               entry.key === "settings" ? () => navigate(`/workspace/${workspace.id}`) :
               entry.key === "archive" ? () => void archiveSpace() :
               entry.key === "import" ? () => setImporting(true) :
               entry.key === "folder" ? () => void addFolder() :
+              entry.key === "latex" ? () => void addLatexProject() :
               undefined,
           }))}
         />
