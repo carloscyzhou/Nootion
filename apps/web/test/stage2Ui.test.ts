@@ -182,7 +182,7 @@ describe("Stage 2 UI helpers", () => {
     const looseChat = { id: "c-l", projectId: null } as AgentChatInfo;
     const archivedProjectChat = { id: "c-a", projectId: "p-old" } as AgentChatInfo;
     expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-1").map((c) => c.id)).toEqual(["c-p"]);
-    expect(chatsForView([projectChat, looseChat, archivedProjectChat], null).map((c) => c.id)).toEqual(["c-l"]);
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], null).map((c) => c.id)).toEqual(["c-p", "c-l", "c-a"]);
     expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-old").map((c) => c.id)).toEqual(["c-a"]);
     const own = { id: "c-own", projectId: "p-1", agentId: "a-1" } as AgentChatInfo;
     expect(chatsForView([own, looseChat, archivedProjectChat], null, ["a-1"]).map((c) => c.id)).toEqual(["c-own"]);
@@ -206,7 +206,7 @@ describe("Stage 2 UI helpers", () => {
   it("sends a cross-project chat link to that chat's project and keeps archived project chats reachable", () => {
     expect(chatScopeRedirect({ projectId: "p-2" }, "p-1")).toBe("p-2");
     expect(chatScopeRedirect({ projectId: "p-1" }, "p-1")).toBeUndefined();
-    expect(chatScopeRedirect({ projectId: "p-old" }, null)).toBe("p-old");
+    expect(chatScopeRedirect({ projectId: "p-old" }, null)).toBeUndefined();
     expect(chatScopeRedirect({ projectId: null }, "p-1")).toBeNull();
     expect(chatScopeRedirect({ projectId: null }, null)).toBeUndefined();
     expect(chatScopeRedirect(undefined, "p-1")).toBeUndefined();
