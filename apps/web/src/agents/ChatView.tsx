@@ -2435,7 +2435,7 @@ function Conversation({
             >
               {unfinishedTasks.length > 0 && (
                 <details
-                  open={unfinishedTasks.some((task) => task.status === "in_review")}
+                  open
                   className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card md:pointer-events-auto md:w-full md:flex-none md:basis-auto md:shadow-sm"
                   data-chat-tasks-overlay=""
                 >
