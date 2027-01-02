@@ -53,6 +53,15 @@ export function pruneSnapshots(db: Db, pageId: string, now = new Date()) {
     .where(eq(pageSnapshots.pageId, pageId))
     .orderBy(desc(pageSnapshots.createdAt))
     .all();
+  const drop = thinOut(rows, now);
+  if (drop.length)
+    db.delete(pageSnapshots)
+      .where(and(eq(pageSnapshots.pageId, pageId), inArray(pageSnapshots.id, drop)))
+      .run();
+}
+
+/** The versions to let go of, by the rule above; `rows` from the latest to the oldest. */
+export function thinOut(rows: { id: string; createdAt: Date }[], now = new Date()): string[] {
   const seen = new Set<string>();
   const drop: string[] = [];
   for (const r of rows) {
@@ -62,10 +71,7 @@ export function pruneSnapshots(db: Db, pageId: string, now = new Date()) {
     if (seen.has(bucket)) drop.push(r.id);
     else seen.add(bucket);
   }
-  if (drop.length)
-    db.delete(pageSnapshots)
-      .where(and(eq(pageSnapshots.pageId, pageId), inArray(pageSnapshots.id, drop)))
-      .run();
+  return drop;
 }
 
 export function listVersions(db: Db, pageId: string): PageVersion[] {

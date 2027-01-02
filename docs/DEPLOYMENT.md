@@ -45,6 +45,7 @@ They go to:
 | `UPDATE_CHECK` | no | `false` to stop looking for new versions (default: the server asks GitHub twice a day, sending nothing about your server, and tells administrators). It announces the versions of this fork (branch `develop`), and mentions an upstream release that is not merged yet. |
 | `FORK_CHECK_URL` | no | Address of the JSON file whose `version` is the newest one, for a fork of your own (default: `apps/server/package.json` of the branch `develop` of carloscyzhou/Nootion). |
 | `OCR_LANGS` | no | Languages read in images and scanned PDFs, joined by `+` (default `fra+eng`). The image ships French and English; other languages need their `tesseract-ocr-<lang>` package. |
+| `LATEX_DOCKER_IMAGE`, `LATEX_BIN_DIR`, `LATEX_TIMEOUT`, `LATEX_UNSANDBOXED` | no | How LaTeX projects are compiled. See [LaTeX](#latex). |
 | `TRUST_PROXY` | no | Which reverse proxies are believed about the visitor's address (`X-Forwarded-For`, `X-Forwarded-Proto`). Default: proxies on the server itself or its private network (10.x, 172.16–31.x, 192.168.x, fc00::/7). `true` trusts any, `false` none, or give a list of addresses and ranges (`203.0.113.4, 198.51.100.0/24`). See [Securing your instance](#securing-your-instance). |
 | `CONTENT_SECURITY_POLICY` | no | `off` to stop sending the Content-Security-Policy with the interface (only needed for a hand-installed plugin that loads scripts from another site). |
 | `PLUGIN_INSTALL` | no | `off` to stop administrators from installing, updating and uninstalling plugins (.zip) from Administration › Plugins. Plugins then go in `/data/plugins` by hand. |
@@ -58,6 +59,25 @@ To connect Claude's connectors to Nootion, that address must be reachable from t
 The proxy must let **WebSockets** through on `/collab` (real-time collaborative editing): in Nginx Proxy Manager, tick *Websockets Support*.
 `/api/events` is a long-lived stream (server-sent events) that keeps the sidebar up to date when others add pages: Nootion asks Nginx not to buffer it; other proxies may need buffering turned off for it.
 Also check its upload size limit (`client_max_body_size` in Nginx) for attached files.
+
+## LaTeX
+
+Compiling LaTeX projects takes TeX Live with `latexmk`, which the Nootion image doesn't ship (several GB). Until the server has it,
+everything but compiling works, and compiling says what is missing.
+
+TeX runs what a document asks for, and `latexmk` hands names chosen by the document to a shell. So it always runs isolated, without
+network, without the server's data and environment, in one of these ways:
+
+- **A container**: `LATEX_DOCKER_IMAGE=texlive/texlive:latest` (pulled beforehand). The server runs `docker` itself, so it needs the
+  command and access to the daemon. If Nootion is in a container too, its temporary folder (`TMPDIR`) must be a folder of the host
+  mounted at the same path. Giving Nootion Docker's socket gives it the whole host: prefer this for a server installed without Docker.
+- **The system's sandbox**, with TeX Live on the server: nothing to set on macOS; on Linux, install `bubblewrap`. TeX Live must not
+  be in a home folder on Linux. Most containers don't let `bubblewrap` work.
+- **`LATEX_UNSANDBOXED=true`** runs it as is, which is the way on Windows without Docker. Anyone who can edit a project, guests
+  included, can then run commands as the server: only where you trust all of them.
+
+`LATEX_BIN_DIR` is the folder of `latexmk` when it isn't in the service's `PATH`. `LATEX_TIMEOUT` is the time a compilation may take, in
+seconds (default `60`); a reverse proxy must wait as long. Two compilations run at once; others wait.
 
 ## Installing with Docker
 

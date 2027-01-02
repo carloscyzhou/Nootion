@@ -6,6 +6,7 @@ import { attachmentIdFromUrl, t } from "@nootion/shared";
 import type { ProseMirrorNode } from "./collab.js";
 import { fileStore, isFileBusy } from "./files.js";
 import { removeThumbnails } from "./thumbnails.js";
+import { latexFileIds } from "./latex.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -143,7 +144,7 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
     // A file whose writing just ended gets its row in the same turn: let that turn finish, then read the rows.
     await new Promise((r) => setImmediate(r));
     const known = new Set(
-      [...db.select({ id: attachments.id }).from(attachments).all(), ...db.select({ id: agentFiles.id }).from(agentFiles).all()].map((r) => r.id),
+      [...db.select({ id: attachments.id }).from(attachments).all(), ...db.select({ id: agentFiles.id }).from(agentFiles).all(), ...latexFileIds(db)].map((r) => r.id),
     );
     let removed = 0;
     for (const id of ids) {

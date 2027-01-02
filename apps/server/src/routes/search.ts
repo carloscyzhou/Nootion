@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { and, asc, eq, sql } from "drizzle-orm";
 import {
+  type PageKind,
   atLeast,
   editedSinceTime,
   hasSearchFilters,
@@ -79,7 +80,7 @@ type Row = {
   id: string;
   title: string;
   icon: string | null;
-  kind: "page" | "database" | "row" | "block";
+  kind: PageKind;
   parentId?: string | null;
   body?: string;
   cells?: string;

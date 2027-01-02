@@ -9,7 +9,7 @@ import { usedAttachmentIds, UNUSED_GRACE } from "./attachment-uses.js";
 import { uploadedMimeType, type AttachmentRow } from "./attachments.js";
 import { newToken } from "./auth/tokens.js";
 import type { Db } from "./db/index.js";
-import { agentFiles, agents, apiTokens, attachments, pages, users } from "./db/schema.js";
+import { agentFiles, agents, apiTokens, attachments, pages, users, latexCompiles } from "./db/schema.js";
 import { fileStore, isFileBusy, keepFiles, streamToTemp } from "./files.js";
 import { HttpError } from "./http.js";
 import { getPageRole, getWorkspaceRole } from "./permissions.js";
@@ -173,7 +173,10 @@ export function createAgentFiles(app: FastifyInstance) {
     downloadLink: (userId: string, file: Pick<AttachmentRow, "id" | "filename" | "mimeType">) => makeLink({ kind: "down", userId, expiresAt: Date.now() + LINK_MS, file }),
     download(token: string) {
       const { userId, file } = openLink(token, "down");
-      const page = db.select({ id: attachments.pageId }).from(attachments).where(eq(attachments.id, file.id)).get();
+      const page =
+        db.select({ id: attachments.pageId }).from(attachments).where(eq(attachments.id, file.id)).get() ??
+        // The PDF of a LaTeX project.
+        db.select({ id: latexCompiles.pageId }).from(latexCompiles).where(eq(latexCompiles.pdfFileId, file.id)).get();
       const shared = db.select({ space: agentFiles.spaceId }).from(agentFiles).where(eq(agentFiles.id, file.id)).get();
       if (page ? !getPageRole(db, userId, page.id) : !shared || !getWorkspaceRole(db, userId, shared.space)) {
         links.delete(token);

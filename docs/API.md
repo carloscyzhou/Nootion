@@ -127,6 +127,39 @@ written out as their content, or as "No access to this content" when you can't r
 A GitHub repository or file shown in a page is written as `[GitHub: owner/repo](https://github.com/owner/repo)` alone on
 its line, and read back as the same block.
 
+## LaTeX projects
+
+A LaTeX project is a page of kind `latex`: made with `POST /api/pages` and `"kind": "latex"`, at the root of a space or in any
+page, then moved, shared, locked, duplicated, trashed and restored as any page, by its id. It holds files in place of a text, and no
+subpages. Reading takes access to the page; changing and compiling take the right to edit it. Paths are relative
+(`chapters/intro.tex`), without `..` nor characters a shell or TeX gives a meaning to.
+
+| Request | What it does |
+|---|---|
+| `GET /api/latex/:id` | `project` (`mainFile`, `compiler`, `autoCompile`), `files`, `lastCompile`, `pdf` (the latest one) and `compiling`. |
+| `PATCH /api/latex/:id` | `{mainFile?, compiler?, autoCompile?}`; `compiler`: `pdflatex`, `xelatex` or `lualatex`. `autoCompile` is for the interface: the server doesn't compile by itself. |
+| `GET /api/latex/:id/file?path=` | A file, with its `content` when it is text (`null` otherwise) and its `version`. |
+| `PUT /api/latex/:id/file` | `{path, content, baseVersion?}`: makes or writes a text file, and the folders it is in. With `baseVersion`, answers `409 file_changed` when the file is at another version (0: no such file). |
+| `GET /api/latex/:id/raw?path=` | The file as it is (pictures are shown). |
+| `POST /api/latex/:id/upload?path=` | A file (`multipart/form-data`, up to `MAX_UPLOAD_MB`), made or replaced. |
+| `POST /api/latex/:id/folder` | `{path}`: a folder. |
+| `POST /api/latex/:id/move` | `{from, to}`: renames or moves a file, or a folder with what it holds. |
+| `DELETE /api/latex/:id/file?path=` | Deletes a file, or a folder with what it holds. |
+| `POST /api/latex/:id/import` | A `.zip` (`multipart/form-data`), such as Overleaf's "Source": added to the files there are, or in their place with `?replace=1`. Answers `skipped`, the entries left out. |
+| `GET /api/latex/:id/export` | The sources, as a `.zip`. |
+| `POST /api/latex/:id/compile` | Compiles, and answers once it is over: `compile` with `status` (`success`, `error`, `timeout`), `errors` and `warnings` (`file`, `line`, `message`) and `pdf`, which there may be in spite of errors. `{mainFile?, compiler?}` for this time only. `409 compiling` while another goes on; `503` with what to do when the server can't compile. |
+| `GET /api/latex/:id/compiles`, `GET /api/latex/:id/compiles/:compileId` | The last 20 compilations; one with its whole `log`. |
+| `GET /api/latex/:id/pdf` | The latest PDF; `?download` to save it. `GET /api/latex/:id/pdf/link` gives an address that needs no sign-in for some minutes. |
+| `GET /api/latex/:id/synctex/forward?file=&line=` | Where a line is in the PDF: `places` (`page`, `x`, `y`, `width`, `height`), in points (1/72 in) from the top left corner of the page. |
+| `GET /api/latex/:id/synctex/reverse?page=&x=&y=` | The `source` (`file`, `line`) of a place of the PDF, or `null`. |
+| `GET /api/latex/:id/history` | `versions`: the project as it was before each change (edits made in a row count as one). |
+| `GET /api/latex/:id/history/:versionId` | The files of a version. |
+| `GET /api/latex/:id/history/:versionId/diff` | What changed since that version, or up to another (`?to=`), file by file as a unified diff; `?path=` for one file. |
+| `POST /api/latex/:id/history/:versionId/restore` | Puts a version back; the project as it was becomes a version. |
+
+A project holds at most 2000 files and 200 MB, and a text file 2 million characters. The desktop app's sync brings the page of a
+project, not its files.
+
 ## GitHub
 
 GitHub repositories are read with the access tokens saved in **My account › GitHub**; the tokens themselves can't be

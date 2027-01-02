@@ -200,6 +200,7 @@ export const databaseRoutes: FastifyPluginAsync = async (app) => {
       const { page: parent } = requirePageRole(db, user.id, input.parentId, "editor");
       if (parent.workspaceId !== input.workspaceId) throw notFound();
       if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.databaseInDatabase"));
+      if (parent.kind === "latex") throw new HttpError(400, "latex_parent", t("latex.error.parent"));
     } else {
       requireWorkspaceRole(db, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
     }

@@ -35,6 +35,8 @@ import {
   DESIGN_RULES,
   DISPATCH_RULES,
   expandMcpToolGroups,
+  LATEX_COMPILERS,
+  LATEX_LIMITS,
   leanJson,
   MCP_TOOL_GROUPS,
   MEMORY_RULES,
@@ -67,6 +69,9 @@ import {
   type SkillResponse,
   type SkillsResponse,
   type DatabaseProperty,
+  type LatexCompile,
+  type LatexFile,
+  type LatexProjectResponse,
   type RelatedRow,
   type TaskEntry,
   type TasksResponse,
@@ -152,7 +157,7 @@ function parseToolGroups(raw: unknown): string[] {
 }
 
 const INSTRUCTIONS = `Nootion is a self-hosted notes and databases app, like Notion. Content is organised in spaces; a space holds a tree of pages.
-A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values) or a database row.
+A page can be a plain page, a folder (create_folder: it only holds pages, without a text of its own), a database (a table whose rows are pages with cell values), a database row or a LaTeX project (create_page with latex: true; latex_* tools).
 Find things with search or list_pages, read pages as Markdown with read_page, and query databases with query_database.
 Columns and select options are named by their names. Changes show at once to people who have the page open, and each version you write is kept in the page's history, marked with your name.
 To-dos written in pages: list_tasks, add_task, update_task. What is planned on some days (dated rows, to-dos, reminders): list_agenda.
@@ -204,7 +209,7 @@ class ApiError extends Error {
 }
 
 /** What is at an address of the API, to say what was not found. */
-const KINDS_OF_ADDRESS: Record<string, string> = { pages: "page", databases: "database", attachments: "file", comments: "comment", automations: "automation", workspaces: "space" };
+const KINDS_OF_ADDRESS: Record<string, string> = { latex: "LaTeX project", pages: "page", databases: "database", attachments: "file", comments: "comment", automations: "automation", workspaces: "space" };
 
 /** An answer of the API as an error: "not found" says of what, and why that may be. */
 function apiError(status: number, url: string, said: { error?: unknown; message?: unknown }): ApiError {
@@ -824,6 +829,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         page: { id: string; kind: string; folder?: boolean; title: string; parentId: string | null; breadcrumb: { title: string }[]; updatedAt: string };
       }>("GET", `/pages/${pid}`);
       if (page.kind === "database") return text(`"${page.title}" is a database: use get_database and query_database with id ${page.id}.`);
+      if (page.kind === "latex") return text(`"${page.title}" is a LaTeX project: use latex_list_files and latex_read_file with id ${page.id}.`);
       const content = await call<{ markdown: string }>("GET", `/pages/${pid}/content`);
       const head: Record<string, unknown> = {
         id: page.id,
@@ -838,6 +844,45 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         head.values = readable(db.properties, db.row.values, db.people, db.related);
       }
       return text(`${JSON.stringify(head, null, 1)}\n\n${content.markdown}`);
+    },
+  );
+
+  const projectId = id("LaTeX project (a page)");
+  const latexFilePath = z.string().min(1).max(500).describe("Path in the project, e.g. chapters/intro.tex.");
+  const latexUrl = (pageId: string, rest = "", query: Record<string, string> = {}) => `/latex/${encodeURIComponent(pageId)}${rest}?${new URLSearchParams(query)}`;
+
+  tool(
+    "latex_list_files",
+    { title: "List a LaTeX project's files", description: "Files, main file, compiler and last compile of a LaTeX project.", inputSchema: { pageId: projectId }, annotations: read },
+    async ({ pageId }) => {
+      const { project, files: list, lastCompile } = await call<LatexProjectResponse>("GET", latexUrl(pageId));
+      return lean({
+        mainFile: project.mainFile,
+        compiler: project.compiler,
+        files: list.map((f) => ({ path: f.path, kind: f.kind, ...(f.kind === "folder" ? {} : { size: f.size, version: f.version }) })),
+        lastCompile: lastCompile && { status: lastCompile.status, errors: lastCompile.errors.length, createdAt: lastCompile.createdAt },
+      });
+    },
+  );
+
+  tool(
+    "latex_read_file",
+    {
+      title: "Read a LaTeX file",
+      description: "The text of a file of a LaTeX project, after a line with its version and lines.",
+      inputSchema: {
+        pageId: projectId,
+        path: latexFilePath,
+        fromLine: z.number().int().positive().optional(),
+        toLine: z.number().int().positive().optional(),
+      },
+      annotations: read,
+    },
+    async ({ pageId, path, fromLine = 1, toLine }) => {
+      const { file } = await call<{ file: LatexFile & { content: string | null } }>("GET", latexUrl(pageId, "/file", { path }));
+      if (file.content === null) return lean({ path, kind: file.kind, size: file.size, mimeType: file.mimeType, version: file.version, note: "Not a text file." });
+      const lines = file.content.split("\n");
+      return text(`${leanJson({ path, version: file.version, lines: lines.length })}\n${lines.slice(fromLine - 1, toLine).join("\n")}`);
     },
   );
 
@@ -2278,16 +2323,18 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         title: z.string().max(500),
         icon: z.string().max(16).optional().describe("An emoji."),
         markdown: markdown.optional(),
+        latex: z.boolean().optional().describe("A LaTeX project instead, without markdown: edit its files with latex_write_file."),
       },
       annotations: write,
     },
-    async ({ spaceId, parentId, title, icon, markdown: md }) => {
+    async ({ spaceId, parentId, title, icon, markdown: md, latex }) => {
       const { page } = await call<{ page: { id: string } }>("POST", "/pages", {
         workspaceId: spaceId,
         parentId: parentId ?? null,
         title,
         ...(icon ? { icon } : {}),
         ...(md ? { markdown: md } : {}),
+        ...(latex ? { kind: "latex" } : {}),
       });
       return json({ id: page.id, created: true });
     },
@@ -2309,6 +2356,88 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     async ({ spaceId, parentId, title, icon }) => {
       const { page } = await call<{ page: { id: string } }>("POST", "/pages", { workspaceId: spaceId, parentId: parentId ?? null, title, folder: true, ...(icon ? { icon } : {}) });
       return json({ id: page.id, created: true });
+    },
+  );
+
+  tool(
+    "latex_write_file",
+    {
+      title: "Write a LaTeX file",
+      description: "Creates a file of a LaTeX project, or changes it: whole with content (or base64 for a picture), in part with replace. Folders are made as needed; earlier versions are kept.",
+      inputSchema: {
+        pageId: projectId,
+        path: latexFilePath,
+        content: z.string().max(LATEX_LIMITS.maxTextChars).optional(),
+        base64: z.string().max(4_000_000).optional(),
+        replace: z
+          .array(z.object({ old: z.string().min(1), new: z.string() }))
+          .max(100)
+          .optional()
+          .describe("Each old text must occur exactly once."),
+        baseVersion: z.number().int().nonnegative().optional().describe("The version you read: refused if the file changed since."),
+      },
+      annotations: write,
+    },
+    async ({ pageId, path, content, base64, replace, baseVersion }) => {
+      if ([content, base64, replace].filter((x) => x !== undefined).length !== 1) throw new ApiError("Give one of content, base64 and replace.");
+      if (base64 !== undefined) {
+        const file = await files!.send(latexUrl(pageId, "/upload", { path }), path.split("/").pop()!, "application/octet-stream", bytesOf(base64));
+        return lean({ path, size: file.size });
+      }
+      let next = content ?? "";
+      let base = baseVersion;
+      if (replace) {
+        const { file } = await call<{ file: LatexFile & { content: string | null } }>("GET", latexUrl(pageId, "/file", { path }));
+        if (file.content === null) throw new ApiError("Not a text file.");
+        next = file.content;
+        // What was read here is what is changed, whoever else writes meanwhile.
+        base ??= file.version;
+        for (const r of replace) {
+          const parts = next.split(r.old);
+          if (parts.length !== 2) throw new ApiError(`Found ${parts.length - 1} times instead of once: ${JSON.stringify(r.old.slice(0, 200))}. Nothing was changed.`);
+          next = parts.join(r.new);
+        }
+      }
+      const { file } = await call<{ file: LatexFile }>("PUT", latexUrl(pageId, "/file"), { path, content: next, ...(base === undefined ? {} : { baseVersion: base }) });
+      return lean({ path, size: file.size, version: file.version });
+    },
+  );
+
+  tool(
+    "latex_delete_file",
+    {
+      title: "Delete a LaTeX file",
+      description: "Deletes a file or a folder of a LaTeX project; the version before is kept in its history.",
+      inputSchema: { pageId: projectId, path: latexFilePath },
+      annotations: { ...write, destructiveHint: true },
+    },
+    async ({ pageId, path }) => json(await call("DELETE", latexUrl(pageId, "/file", { path }))),
+  );
+
+  tool(
+    "latex_compile",
+    {
+      title: "Compile a LaTeX project",
+      description: "Compiles a LaTeX project: success, errors and warnings with file and line, and a command that downloads the PDF.",
+      inputSchema: {
+        pageId: projectId,
+        mainFile: latexFilePath.optional(),
+        compiler: z.enum(LATEX_COMPILERS).optional().describe("For this time; the project's own otherwise."),
+      },
+      annotations: write,
+    },
+    async ({ pageId, mainFile, compiler }) => {
+      const { compile } = await call<{ compile: LatexCompile }>("POST", latexUrl(pageId, "/compile"), { ...(mainFile ? { mainFile } : {}), ...(compiler ? { compiler } : {}) });
+      const link = compile.pdf && (await call<{ url: string; expiresAt: string }>("GET", latexUrl(pageId, "/pdf/link")));
+      return lean({
+        success: compile.status === "success",
+        status: compile.status,
+        durationMs: compile.durationMs,
+        errors: compile.errors.slice(0, 30),
+        warnings: compile.warnings.slice(0, 30),
+        ...(compile.errors.length > 30 || compile.warnings.length > 30 ? { total: { errors: compile.errors.length, warnings: compile.warnings.length } } : {}),
+        pdf: link && { size: compile.pdf!.size, command: `curl -sS "${link.url}" -o output.pdf`, expiresAt: link.expiresAt },
+      });
     },
   );
 

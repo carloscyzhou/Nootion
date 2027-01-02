@@ -1,4 +1,4 @@
-import type { CoverCredit, PropertiesDisplay } from "@nootion/shared";
+import type { CoverCredit, PageKind, PropertiesDisplay } from "@nootion/shared";
 /**
  * Sync of a space between two Nootions: the desktop app's local server and a Nootion server.
  *
@@ -56,7 +56,7 @@ export interface SyncPage {
   id: string;
   workspaceId: string;
   parentId: string | null;
-  kind: "page" | "database" | "row" | "block";
+  kind: PageKind;
   title: string;
   icon: string | null;
   fullWidth: boolean;

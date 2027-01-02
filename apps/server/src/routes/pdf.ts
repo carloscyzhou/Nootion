@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { FastifyPluginAsync } from "fastify";
 import { asc, eq, inArray } from "drizzle-orm";
 import {
+  hasNoText,
   atLeast,
   createPdfHighlightInput,
   isPdfFile,
@@ -15,7 +16,7 @@ import {
 } from "@nootion/shared";
 import { attachments, pdfHighlights, users } from "../db/schema.js";
 import { appendContent } from "../collab.js";
-import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { noText, HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { assertUnlocked } from "../locks.js";
 import type { Db } from "../db/index.js";
@@ -110,7 +111,7 @@ export const pdfRoutes: FastifyPluginAsync = async (app) => {
     const { row, file } = highlightOf(user.id, req.params.id);
     const { pageId } = parseBody(quotePdfHighlightInput, req.body);
     const { page: target } = requirePageRole(db, user.id, pageId, "editor");
-    if (target.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    if (hasNoText(target.kind)) throw noText(target.kind);
     assertUnlocked(target);
     await appendContent(app.collab, db, target.id, quoteBlocks(row, file));
     return { ok: true, pageId: target.id };
