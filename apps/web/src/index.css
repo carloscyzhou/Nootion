@@ -1857,3 +1857,63 @@ body.nt-dragging-over-link .nt-dropcursor {
   content-visibility: auto;
   contain-intrinsic-size: auto 96px;
 }
+
+/* LaTeX collaborative cursors, SyncTeX highlights, and inline comment line markers. */
+.cm-y-caret {
+  position: relative;
+  display: inline-block;
+  width: 0;
+  height: 1.2em;
+  border-left: 2px solid var(--cm-peer, var(--ag-accent));
+  margin-left: -1px;
+  vertical-align: text-bottom;
+  pointer-events: none;
+}
+.cm-y-caret-label {
+  position: absolute;
+  left: -2px;
+  bottom: 100%;
+  padding: 1px 5px;
+  border-radius: 4px 4px 4px 0;
+  background: var(--cm-peer, var(--ag-accent));
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.3;
+  font-weight: 500;
+  white-space: nowrap;
+  user-select: none;
+  pointer-events: none;
+  z-index: 10;
+}
+.cm-y-selection {
+  background: color-mix(in srgb, var(--cm-peer, var(--ag-accent)) 22%, transparent);
+}
+[data-peer-color="0"] { --cm-peer: var(--ag-accent); }
+[data-peer-color="1"] { --cm-peer: var(--ag-good); }
+[data-peer-color="2"] { --cm-peer: var(--ag-warn); }
+[data-peer-color="3"] { --cm-peer: var(--ag-link); }
+[data-peer-color="4"] { --cm-peer: var(--ag-bad); }
+[data-peer-color="5"] { --cm-peer: var(--ag-ink); }
+
+.cm-synctex-line {
+  background: color-mix(in srgb, var(--ag-accent) 18%, transparent);
+}
+.cm-comment-line {
+  background: color-mix(in srgb, var(--ag-warn) 12%, transparent);
+}
+.cm-comment-line-active {
+  background: color-mix(in srgb, var(--ag-warn) 24%, transparent);
+}
+.cm-comment-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--ag-warn);
+  cursor: pointer;
+}
+.nt-synctex-spot {
+  transition: opacity 0.3s ease-out;
+}

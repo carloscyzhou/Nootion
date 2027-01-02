@@ -1,11 +1,12 @@
 import type { FastifyInstance } from "fastify";
 import { Hocuspocus, type WebSocketLike } from "@hocuspocus/server";
 import type {} from "@fastify/websocket";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import * as Y from "yjs";
-import { atLeast, drawingText } from "@nootion/shared";
+import { atLeast, drawingText, LATEX_COLLAB_FIELD, latexCollabDocName, parseLatexCollabDocName } from "@nootion/shared";
 import type { Db } from "./db/index.js";
-import { pages } from "./db/schema.js";
+import { latexFiles, pages } from "./db/schema.js";
+import { changeLatexFiles } from "./latex.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { getPageRole } from "./permissions.js";
@@ -156,6 +157,20 @@ export function createCollab(db: Db) {
     quiet: true,
 
     async onAuthenticate({ context, documentName, connectionConfig }) {
+      const latexDoc = parseLatexCollabDocName(documentName);
+      if (latexDoc) {
+        const role = getPageRole(db, context.userId, latexDoc.pageId);
+        if (!atLeast(role, "viewer")) throw new Error("forbidden");
+        if (getPageMeta(db, latexDoc.pageId)?.kind !== "latex") throw new Error("not_latex");
+        const file = db
+          .select({ kind: latexFiles.kind })
+          .from(latexFiles)
+          .where(and(eq(latexFiles.pageId, latexDoc.pageId), eq(latexFiles.path, latexDoc.path)))
+          .get();
+        if (!file || file.kind !== "text") throw new Error("file_not_found");
+        connectionConfig.readOnly = !atLeast(role, "editor") || isLocked(db, latexDoc.pageId);
+        return;
+      }
       const role = getPageRole(db, context.userId, documentName);
       if (!atLeast(role, "viewer")) throw new Error("forbidden");
       // A LaTeX project has files, no text of its own.
@@ -165,6 +180,19 @@ export function createCollab(db: Db) {
     },
 
     async onLoadDocument({ document, documentName }) {
+      const latexDoc = parseLatexCollabDocName(documentName);
+      if (latexDoc) {
+        const row = db
+          .select({ kind: latexFiles.kind, content: latexFiles.content })
+          .from(latexFiles)
+          .where(and(eq(latexFiles.pageId, latexDoc.pageId), eq(latexFiles.path, latexDoc.path)))
+          .get();
+        const ytext = document.getText(LATEX_COLLAB_FIELD);
+        if (row?.kind === "text" && row.content && ytext.length === 0) {
+          document.transact(() => ytext.insert(0, row.content!), "server-load");
+        }
+        return document;
+      }
       const row = db.select({ state: pages.contentState, json: pages.contentJson }).from(pages).where(eq(pages.id, documentName)).get();
       if (row?.state) Y.applyUpdate(document, new Uint8Array(row.state));
       // The content as it was before anyone edits it, if the history doesn't have it yet.
@@ -182,6 +210,24 @@ export function createCollab(db: Db) {
     },
 
     async onStoreDocument({ document, documentName }) {
+      const latexDoc = parseLatexCollabDocName(documentName);
+      if (latexDoc) {
+        const content = document.getText(LATEX_COLLAB_FIELD).toString();
+        const row = db
+          .select({ kind: latexFiles.kind, content: latexFiles.content, updatedBy: latexFiles.updatedBy })
+          .from(latexFiles)
+          .where(and(eq(latexFiles.pageId, latexDoc.pageId), eq(latexFiles.path, latexDoc.path)))
+          .get();
+        const userId = lastEditors.get(documentName) ?? row?.updatedBy;
+        lastEditors.delete(documentName);
+        editors.delete(documentName);
+        if (row?.kind === "text" && row.content !== content && userId) {
+          changeLatexFiles(db, latexDoc.pageId, { userId, agent: null, change: "edit" }, (files) =>
+            files.put(latexDoc.path, { kind: "text", content }),
+          );
+        }
+        return;
+      }
       const { state, json, text } = encodeContent(document);
       db.update(pages)
         .set({
@@ -202,6 +248,24 @@ export function createCollab(db: Db) {
 
     // And one when the last of them leaves.
     async beforeUnloadDocument({ document, documentName }) {
+      const latexDoc = parseLatexCollabDocName(documentName);
+      if (latexDoc) {
+        const content = document.getText(LATEX_COLLAB_FIELD).toString();
+        const row = db
+          .select({ kind: latexFiles.kind, content: latexFiles.content, updatedBy: latexFiles.updatedBy })
+          .from(latexFiles)
+          .where(and(eq(latexFiles.pageId, latexDoc.pageId), eq(latexFiles.path, latexDoc.path)))
+          .get();
+        const userId = lastEditors.get(documentName) ?? row?.updatedBy;
+        lastEditors.delete(documentName);
+        editors.delete(documentName);
+        if (row?.kind === "text" && row.content !== content && userId) {
+          changeLatexFiles(db, latexDoc.pageId, { userId, agent: null, change: "edit" }, (files) =>
+            files.put(latexDoc.path, { kind: "text", content }),
+          );
+        }
+        return;
+      }
       recordSnapshot(db, documentName, { content: encodeContent(document).json, authors: editors.get(documentName), force: true });
       editors.delete(documentName);
     },
@@ -344,4 +408,93 @@ export function readContent(collab: Collab, db: Db, pageId: string): ProseMirror
   if (live) return yDocToProsemirrorJSON(live);
   const row = db.select({ json: pages.contentJson }).from(pages).where(eq(pages.id, pageId)).get();
   return (row?.json as ProseMirrorNode | null) ?? { type: "doc", content: [] };
+}
+
+/**
+ * Applies a minimal common-prefix/common-suffix replacement onto a Y.Text so remote cursors
+ * and concurrent edits outside the changed region are preserved.
+ */
+export function applyTextDiffToYText(ytext: Y.Text, next: string): boolean {
+  const current = ytext.toString();
+  if (current === next) return false;
+  let start = 0;
+  const minLen = Math.min(current.length, next.length);
+  while (start < minLen && current.charCodeAt(start) === next.charCodeAt(start)) start++;
+  let endCurrent = current.length;
+  let endNext = next.length;
+  while (endCurrent > start && endNext > start && current.charCodeAt(endCurrent - 1) === next.charCodeAt(endNext - 1)) {
+    endCurrent--;
+    endNext--;
+  }
+  const deleteLen = endCurrent - start;
+  const insertText = next.slice(start, endNext);
+  if (deleteLen > 0) ytext.delete(start, deleteLen);
+  if (insertText.length > 0) ytext.insert(start, insertText);
+  return true;
+}
+
+/** Live text of an open collaborative LaTeX file, or undefined when nobody has it open. */
+export function readLatexCollabText(collab: Collab, pageId: string, filePath: string): string | undefined {
+  const doc = collab.documents.get(latexCollabDocName(pageId, filePath));
+  return doc ? doc.getText(LATEX_COLLAB_FIELD).toString() : undefined;
+}
+
+/** Pushes a server/MCP/REST write of a LaTeX text file into its live Yjs document when open. */
+export async function syncLatexFileToCollab(collab: Collab, pageId: string, filePath: string, nextContent: string): Promise<void> {
+  const docName = latexCollabDocName(pageId, filePath);
+  if (!collab.documents.has(docName)) return;
+  const connection = await collab.openDirectConnection(docName);
+  try {
+    await connection.transact((doc) => {
+      applyTextDiffToYText(doc.getText(LATEX_COLLAB_FIELD), nextContent);
+    });
+  } finally {
+    await connection.disconnect();
+  }
+}
+
+/** Syncs all open collaborative LaTeX documents of a project with the database after bulk changes (restore/import/move/delete). */
+export async function syncLatexProjectToCollab(collab: Collab, db: Db, pageId: string): Promise<void> {
+  const prefix = `latex:${pageId}:`;
+  const openNames = [...collab.documents.keys()].filter((name) => name.startsWith(prefix));
+  if (!openNames.length) return;
+  const rows = new Map(
+    db
+      .select({ path: latexFiles.path, kind: latexFiles.kind, content: latexFiles.content })
+      .from(latexFiles)
+      .where(eq(latexFiles.pageId, pageId))
+      .all()
+      .map((r) => [r.path, r]),
+  );
+  for (const docName of openNames) {
+    const parsed = parseLatexCollabDocName(docName);
+    if (!parsed) continue;
+    const row = rows.get(parsed.path);
+    if (row?.kind === "text") {
+      await syncLatexFileToCollab(collab, pageId, parsed.path, row.content ?? "");
+    }
+  }
+}
+
+/** Flushes any unsaved live collaborative edits of a LaTeX project into the database (e.g. before manual snapshot). */
+export function flushLatexProjectCollab(collab: Collab, db: Db, pageId: string, userId: string): void {
+  const prefix = `latex:${pageId}:`;
+  const openNames = [...collab.documents.keys()].filter((name) => name.startsWith(prefix));
+  for (const docName of openNames) {
+    const parsed = parseLatexCollabDocName(docName);
+    if (!parsed) continue;
+    const doc = collab.documents.get(docName);
+    if (!doc) continue;
+    const content = doc.getText(LATEX_COLLAB_FIELD).toString();
+    const row = db
+      .select({ kind: latexFiles.kind, content: latexFiles.content })
+      .from(latexFiles)
+      .where(and(eq(latexFiles.pageId, pageId), eq(latexFiles.path, parsed.path)))
+      .get();
+    if (row?.kind === "text" && row.content !== content) {
+      changeLatexFiles(db, pageId, { userId, agent: null, change: "edit" }, (files) =>
+        files.put(parsed.path, { kind: "text", content }),
+      );
+    }
+  }
 }

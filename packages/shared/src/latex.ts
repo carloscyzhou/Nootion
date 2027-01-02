@@ -113,7 +113,7 @@ export interface LatexProjectResponse {
   compiling: boolean;
 }
 
-export const LATEX_CHANGES = ["edit", "move", "delete", "import", "restore"] as const;
+export const LATEX_CHANGES = ["edit", "move", "delete", "import", "restore", "manual"] as const;
 /** The project as it was before a change. */
 export interface LatexVersion {
   id: string;
@@ -142,4 +142,58 @@ export interface LatexPdfPlace {
   y: number;
   width: number;
   height: number;
+}
+
+/** Name of the Y.Text field holding a LaTeX text file inside its collaborative Y.Doc. */
+export const LATEX_COLLAB_FIELD = "content";
+
+const LATEX_COLLAB_PREFIX = "latex:";
+
+/** Hocuspocus document name for a text file inside a LaTeX project. */
+export function latexCollabDocName(pageId: string, filePath: string): string {
+  return `${LATEX_COLLAB_PREFIX}${pageId}:${filePath}`;
+}
+
+/** Parses a LaTeX collaborative document name back into `{ pageId, path }`, or null for non-LaTeX docs. */
+export function parseLatexCollabDocName(name: string): { pageId: string; path: string } | null {
+  if (!name.startsWith(LATEX_COLLAB_PREFIX)) return null;
+  const rest = name.slice(LATEX_COLLAB_PREFIX.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0) return null;
+  const pageId = rest.slice(0, sep);
+  const filePath = latexPath(rest.slice(sep + 1));
+  if (!filePath) return null;
+  return { pageId, path: filePath };
+}
+
+const LATEX_ANCHOR_PREFIX = "latex:";
+
+/** Encodes a `.tex` file line range into the generic page comment anchor format. */
+export function latexCommentAnchor(filePath: string, startLine: number, endLine = startLine): { start: string; end: string } {
+  const from = Math.max(1, Math.floor(startLine));
+  const to = Math.max(from, Math.floor(endLine));
+  return {
+    start: `${LATEX_ANCHOR_PREFIX}${filePath}:${from}`,
+    end: `${LATEX_ANCHOR_PREFIX}${filePath}:${to}`,
+  };
+}
+
+/** Parses a LaTeX line comment anchor, or returns null for non-LaTeX anchors. */
+export function parseLatexCommentAnchor(
+  anchor: { start: string; end: string } | null | undefined,
+): { path: string; startLine: number; endLine: number } | null {
+  if (!anchor?.start.startsWith(LATEX_ANCHOR_PREFIX) || !anchor.end.startsWith(LATEX_ANCHOR_PREFIX)) return null;
+  const parseSide = (raw: string) => {
+    const body = raw.slice(LATEX_ANCHOR_PREFIX.length);
+    const lastColon = body.lastIndexOf(":");
+    if (lastColon <= 0) return null;
+    const p = latexPath(body.slice(0, lastColon));
+    const line = Number(body.slice(lastColon + 1));
+    if (!p || !Number.isInteger(line) || line < 1) return null;
+    return { path: p, line };
+  };
+  const a = parseSide(anchor.start);
+  const b = parseSide(anchor.end);
+  if (!a || !b || a.path !== b.path) return null;
+  return { path: a.path, startLine: Math.min(a.line, b.line), endLine: Math.max(a.line, b.line) };
 }
