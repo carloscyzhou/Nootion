@@ -844,12 +844,22 @@ export function RunnerControlSection({
                         )}
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:min-h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
-                        <QuotaRing
-                          alignPeriods
-                          plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
-                          quota={cliAccounts.length > 0 && cliAccounts.every((row) => quotaOut(row.shown?.quota)) ? { state: "exhausted" } : null}
-                          kind={tool.kind}
-                        />
+                        {(() => {
+                          const planEntries = cliAccounts
+                            .map((row) => ({
+                              row,
+                              plan: planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label),
+                            }))
+                            .filter((entry) => (entry.plan?.windows?.length ?? 0) > 0);
+                          return (
+                            <QuotaRing
+                              alignPeriods
+                              plan={aggregateCliPlan(planEntries.map((entry) => entry.plan))}
+                              quota={planEntries.length > 0 && planEntries.every((entry) => quotaOut(entry.row.shown?.quota)) ? { state: "exhausted" } : null}
+                              kind={tool.kind}
+                            />
+                          );
+                        })()}
                       </div>
                       <div className="flex shrink-0 items-center gap-1.5">
                         {tool.installed && tool.updateAvailable && tool.upgradeSupported && (
