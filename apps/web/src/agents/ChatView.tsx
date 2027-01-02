@@ -1359,21 +1359,7 @@ function Conversation({
   const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
   const [tasksPref, setTasksPref] = useState<"open" | "closed" | null>(null);
-  // As the container query that puts the panels beside the messages (@5xl).
   const root = useRef<HTMLElement>(null);
-  const [wide, setWide] = useState(false);
-  useLayoutEffect(() => {
-    const el = root.current?.closest<HTMLElement>("[data-chat-view]");
-    if (!el) return;
-    const measure = () => {
-      if (el.clientWidth) setWide(el.clientWidth >= 64 * parseFloat(getComputedStyle(document.documentElement).fontSize));
-    };
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, []);
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   const openFilePreview = useCallback((target: FileLinkTarget) => {
@@ -1571,8 +1557,8 @@ function Conversation({
   );
   const convTasks = useMemo(() => chatTaskList(mergedTasks, liveTasks, read.data?.allTasks), [mergedTasks, liveTasks, read.data?.allTasks]);
   const { open: unfinishedTasks } = splitChatTasks(convTasks);
-  // By itself only beside the messages: where there is no room for both it would cover them.
-  const tasksOpen = tasksPref === "open" || (tasksPref === null && unfinishedTasks.length > 0 && wide);
+  // Only open the full tasks sidebar when the user explicitly clicks it.
+  const tasksOpen = tasksPref === "open";
   const showTasksDesktop = Boolean(chat && !memory && tasksOpen);
   const showTasksMobile = Boolean(chat && !memory && tasksOpen);
   const toggleTasksPanel = () => {
@@ -2442,11 +2428,15 @@ function Conversation({
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
           {chat && (unfinishedTasks.length > 0 || outputs.length > 0) && (
-            <div key={chat.id} className="flex max-h-48 shrink-0 flex-wrap content-start items-start gap-2 overflow-y-auto border-b border-line px-3 py-2" data-chat-floating-list="">
+            <div
+              key={chat.id}
+              className="flex max-h-48 shrink-0 flex-wrap content-start items-start gap-2 overflow-y-auto border-b border-line px-3 py-2 md:pointer-events-none md:absolute md:top-3 md:right-3 md:z-20 md:max-h-[calc(100%-6rem)] md:w-68 md:flex-col md:flex-nowrap md:border-b-0 md:p-0"
+              data-chat-floating-list=""
+            >
               {unfinishedTasks.length > 0 && (
                 <details
                   open={unfinishedTasks.some((task) => task.status === "in_review")}
-                  className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card"
+                  className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card md:pointer-events-auto md:w-full md:flex-none md:basis-auto md:shadow-sm"
                   data-chat-tasks-overlay=""
                 >
                   <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-3 text-xs font-medium hover:bg-fill">
@@ -2459,7 +2449,7 @@ function Conversation({
                 </details>
               )}
               {outputs.length > 0 && (
-                <div className="min-w-0 flex-1 basis-48">
+                <div className="min-w-0 flex-1 basis-48 md:pointer-events-auto md:w-full md:flex-none md:basis-auto md:shadow-sm">
                   <ChatOutputs chatId={chat.id} items={outputs} />
                 </div>
               )}
@@ -3390,7 +3380,7 @@ const ReceiptCard = memo(function ReceiptCard({ message: m, tasks, onOpenChat, c
           </div>
         )}
       </div>
-      <Made tasks={tasks} />
+      <Made tasks={tasks.filter((x) => x.title.trim() !== parsed.title.trim() && !m.body.includes(x.id))} />
       {reply && <RichText text={reply.body} files={reply.files} className="text-sm" />}
       {onOpenChat && (
         <Button variant="ghost" onClick={onOpenChat} className="h-8 max-w-full text-xs">
