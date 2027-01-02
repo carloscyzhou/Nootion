@@ -769,10 +769,12 @@ export function isolatedCliSpawnEnv(
 /** Points pnpm/npm at the machine package store so isolated CLI homes do not download a second copy. */
 export function sharedPackageStoreEnv(realHome: string, env: NodeJS.ProcessEnv = process.env): Record<string, string> {
   const store =
+    env.PNPM_STORE_DIR?.trim() ||
     env.npm_config_store_dir?.trim() ||
     (process.platform === "darwin" ? path.join(realHome, "Library", "pnpm", "store") : path.join(realHome, ".local", "share", "pnpm", "store"));
   const cache = env.npm_config_cache?.trim() || path.join(realHome, ".npm");
   return {
+    PNPM_STORE_DIR: store,
     npm_config_store_dir: store,
     npm_config_cache: cache,
     PNPM_HOME: process.platform === "darwin" ? path.join(realHome, "Library", "pnpm") : path.join(realHome, ".local", "share", "pnpm"),

@@ -2724,7 +2724,7 @@ function Conversation({
               ? Math.max(148, Math.min(window.innerWidth - 148, annotating.left))
               : selection!.left,
           }}
-          className="fixed z-30 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink max-md:!top-auto max-md:!left-1/2 max-md:bottom-24 max-md:translate-y-0 max-md:shadow-lg"
+          className="fixed z-30 flex max-w-[calc(100vw-1rem)] -translate-x-1/2 -translate-y-full items-center gap-1 rounded-xl border border-line bg-card p-1 text-xs text-ink max-md:top-auto! max-md:left-1/2! max-md:bottom-28 max-md:translate-y-0 max-md:shadow-lg"
           data-chat-selection-bar=""
         >
           {annotating ? (

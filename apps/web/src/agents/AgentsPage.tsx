@@ -1,5 +1,6 @@
 import { visibleCli } from "./cliOrder";
 import { Component, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useNavigate } from "react-router-dom";
 import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -1158,6 +1159,7 @@ function AgentsDetailChrome({
   children: ReactNode;
 }) {
   const mobileHeader = useMobileHeader();
+  const navigate = useNavigate();
   const compact = mobileHeader.compact;
   return (
     <section className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden" data-agents-detail data-mobile-header-compact={compact ? "true" : undefined}>
@@ -1179,7 +1181,7 @@ function AgentsDetailChrome({
             type="button"
             onClick={() => {
               const idx = typeof window.history.state?.idx === "number" ? window.history.state.idx : 0;
-              if (idx > 0) window.history.back();
+              if (idx > 0) void navigate(-1);
               else onSelect(lastView);
             }}
             className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-sm font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"

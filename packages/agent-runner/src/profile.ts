@@ -216,7 +216,11 @@ export function cliEnvForProfile(
 ): Record<string, string> {
   if (!profile.serviceId) return {};
   const cliConfigDir = profile.cliConfigDir ?? path.join(profile.dataDir, "cli-home");
-  const sharedPnpmStore = process.env.PNPM_STORE_DIR || path.join(os.homedir(), ".local", "share", "pnpm", "store");
+  const defaultPnpmStore =
+    process.platform === "darwin"
+      ? path.join(os.homedir(), "Library", "pnpm", "store")
+      : path.join(os.homedir(), ".local", "share", "pnpm", "store");
+  const sharedPnpmStore = process.env.PNPM_STORE_DIR?.trim() || process.env.npm_config_store_dir?.trim() || defaultPnpmStore;
   return {
     NOOTION_PROFILE: profile.profileId,
     NOOTION_DATA_DIR: profile.dataDir,
