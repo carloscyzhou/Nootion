@@ -582,7 +582,7 @@ export function AgentCascadePicker({
         aria-label={`${t("agents.activity.agent")}: ${fullLabel}`}
         title={fullLabel}
         data-agent-cascade-trigger=""
-        className="flex h-7 max-w-44 shrink-0 items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-xs transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent sm:max-w-64"
+        className="flex h-7 min-w-0 max-w-44 shrink items-center gap-1.5 rounded-full border border-line bg-card px-2.5 text-xs transition-colors outline-none hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent @md:max-w-64"
       >
         {selectedAgent && <AgentMark kind={selectedAgent.kind} size={15} agent={selectedAgent} />}
         <span className="truncate font-medium text-ink">{selectedAgent?.name ?? t("agents.task.none")}</span>

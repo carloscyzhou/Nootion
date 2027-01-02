@@ -2798,7 +2798,7 @@ function Conversation({
                   />
                 )}
                 <MessageBox
-                  compact
+                  compact={!centeredEmpty}
                   box={box}
                   body={body}
                   mentions={mentions}

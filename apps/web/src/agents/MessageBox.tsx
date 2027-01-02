@@ -7,10 +7,10 @@ import type { useMentions } from "./Mentions";
 
 /** Always this tall, however much is written: it scrolls inside. */
 const TEXT =
-  "ag-scroll block h-20 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3 pb-2 text-sm leading-relaxed outline-none placeholder:text-dim";
+  "ag-scroll block h-24 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3.5 pb-2 text-sm leading-relaxed outline-none placeholder:text-dim";
 /** Shorter field for the conversation composer, so more of the thread stays in view. */
 const TEXT_COMPACT =
-  "ag-scroll block h-12 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3 pb-1.5 text-sm leading-relaxed outline-none placeholder:text-dim";
+  "ag-scroll block h-16 w-full resize-none overflow-y-auto overscroll-contain bg-transparent px-3.5 pb-1.5 text-sm leading-relaxed outline-none placeholder:text-dim";
 
 /** Where one writes to agents: a card with attached thumbnails, file pills and the text, on a tray with what can be done with it in one row. */
 export function MessageBox({
@@ -152,7 +152,7 @@ export function MessageBox({
             />
           </div>
         </div>
-        <div className={`flex items-center gap-1.5 px-2.5 ${compact ? "h-9 pb-1" : "h-11 pb-1.5"}`}>
+        <div className={`flex items-center gap-1.5 px-3 ${compact ? "h-10 pb-1.5" : "h-11 pb-2"}`}>
           <AttachButton files={files} />
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-0.5 py-1 [scrollbar-width:none]">{tools}</div>
           {actions}
