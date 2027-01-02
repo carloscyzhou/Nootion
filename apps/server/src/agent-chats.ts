@@ -62,7 +62,7 @@ import {
 } from "@nootion/shared";
 import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
-import type { AgentCaller } from "./agents.js";
+import { briefTask, type AgentCaller } from "./agents.js";
 import { agentFilesOf } from "./agent-files.js";
 import { requestedSkillsOf } from "./skills.js";
 import { usageList } from "./agent-usage.js";
@@ -400,6 +400,18 @@ export function createAgentChats(app: FastifyInstance) {
   const collab = app.agentCollab;
   /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
   const liveActivity = new Map<string, AgentChatActivity>();
+  /** Of each live trace, at which report each of its steps changed last: whoever follows it gets only what is new. */
+  const liveRevs = new WeakMap<AgentToolUse[], { trace: string; rev: number; at: number[] }>();
+  const liveSince = (id: string, since?: string): AgentChatActivity | null => {
+    const live = liveActivity.get(id);
+    const revs = live && liveRevs.get(live.tools);
+    if (!live || !revs) return live ?? null;
+    const rev = `${revs.trace}.${revs.rev}`;
+    const [trace, seen] = since?.split(".") ?? [];
+    if (trace !== revs.trace || !/^\d+$/.test(seen ?? "") || Number(seen) > revs.rev) return { ...live, rev };
+    const changed = live.tools.flatMap((_, i) => (revs.at[i]! > Number(seen) ? [i] : []));
+    return { ...live, rev, changed, tools: changed.map((i) => live.tools[i]!) };
+  };
   const keepInterruptedActivity = (chatId: string, cause: string, now: Date) => {
     const live = liveActivity.get(chatId);
     if (!live?.replyToId || !live.tools.length) return;
@@ -931,7 +943,7 @@ export function createAgentChats(app: FastifyInstance) {
           .all()
       : [];
     for (const link of linked) {
-      if (link.messageId) (tasks[link.messageId] ??= []).push(collab.getTask(chat.spaceId, link.id, caller));
+      if (link.messageId) (tasks[link.messageId] ??= []).push(briefTask(collab.getTask(chat.spaceId, link.id, caller)));
     }
     // A reply that names a task id still gets that task's card, even when the agent pasted a bad link.
     const named = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
@@ -948,7 +960,7 @@ export function createAgentChats(app: FastifyInstance) {
         const already = (tasks[message.id] ?? []).some((item) => item.id === id);
         if (already) continue;
         linkTask(id, chat.id, message.id, false);
-        (tasks[message.id] ??= []).push(collab.getTask(chat.spaceId, id, caller));
+        (tasks[message.id] ??= []).push(briefTask(collab.getTask(chat.spaceId, id, caller)));
       }
     }
     const allLinked = db
@@ -963,7 +975,7 @@ export function createAgentChats(app: FastifyInstance) {
     for (const link of allLinked) {
       if (seenAll.has(link.id)) continue;
       seenAll.add(link.id);
-      allTasks.push(collab.getTask(chat.spaceId, link.id, caller));
+      allTasks.push(briefTask(collab.getTask(chat.spaceId, link.id, caller)));
     }
     const messages = rows.map((m): AgentMessageInfo => {
       const senderName =
@@ -1628,7 +1640,15 @@ export function createAgentChats(app: FastifyInstance) {
       caller: AgentCaller,
       spaceId: string,
       id: string,
-      opts?: { limit?: number; beforeSeq?: number; afterSeq?: number },
+      opts?: {
+        limit?: number;
+        beforeSeq?: number;
+        afterSeq?: number;
+        /** "<seq>:<activitySize>,…": the traces the asker has already, left out while they are still the same. */
+        known?: string;
+        /** The `rev` of the live trace the asker has. */
+        live?: string;
+      },
     ): {
       chat: AgentChatInfo;
       usageBy: AgentUsage[];
@@ -1663,7 +1683,9 @@ export function createAgentChats(app: FastifyInstance) {
       const page = queryChatMessagesPage(spaceId, id, opts);
       const agentNames = new Map(db.select({ id: agents.id, name: agents.name }).from(agents).where(eq(agents.spaceId, spaceId)).all().map((a) => [a.id, a.name]));
       const userNames = new Map(db.select({ id: users.id, name: users.name }).from(users).all().map((u) => [u.id, u.name]));
+      const known = new Set(opts?.known?.split(","));
       const messages = page.rows.map((m): AgentMessageInfo => {
+        const activitySize = m.activity?.length ? JSON.stringify(m.activity).length : undefined;
         const senderName =
           m.fromType === "system"
             ? "System"
@@ -1701,7 +1723,8 @@ export function createAgentChats(app: FastifyInstance) {
           question: null,
           answerTo: null,
           readBy: m.readBy,
-          activity: m.activity ?? undefined,
+          activity: known.has(`${m.seq}:${activitySize}`) ? undefined : (m.activity ?? undefined),
+          activitySize,
           interrupt: m.interrupt || undefined,
           interruptAfterSeq: m.interruptAfterSeq ?? undefined,
           createdAt: m.createdAt.toISOString(),
@@ -1717,7 +1740,7 @@ export function createAgentChats(app: FastifyInstance) {
             .all()
         : [];
       const tasks: Record<string, AgentTaskInfo[]> = {};
-      for (const m of made) (tasks[m.for!] ??= []).push(collab.getTask(spaceId, m.id, caller));
+      for (const m of made) (tasks[m.for!] ??= []).push(briefTask(collab.getTask(spaceId, m.id, caller)));
       const named = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi;
       for (const message of messages) {
         if (message.fromType !== "agent") continue;
@@ -1730,10 +1753,10 @@ export function createAgentChats(app: FastifyInstance) {
           if (!task || (chat.projectId && task.projectId && task.projectId !== chat.projectId)) continue;
           if (task.sourceChatId && task.sourceChatId !== chat.id) continue;
           linkTask(taskId, chat.id, message.id, false);
-          (tasks[message.id] ??= []).push(collab.getTask(spaceId, taskId, caller));
+          (tasks[message.id] ??= []).push(briefTask(collab.getTask(spaceId, taskId, caller)));
         }
       }
-      const allTasks = linkedChatTasks(caller, spaceId, id);
+      const allTasks = linkedChatTasks(caller, spaceId, id).map(briefTask);
       const runningTasksCount = allTasks.filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
       const threadRows = db
@@ -1769,7 +1792,7 @@ export function createAgentChats(app: FastifyInstance) {
         allTasks,
         outputs,
         talks: collab.talksDuring(spaceId, chat.projectId, turns, viewer),
-        liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null,
+        liveActivity: info.waiting ? liveSince(id, opts?.live) : null,
         hasMore: page.hasMore,
         oldestSeq: page.oldestSeq,
         latestSeq: page.latestSeq,
@@ -2414,6 +2437,8 @@ export function createAgentChats(app: FastifyInstance) {
       const keyOfTool = (tool: AgentToolUse) => tool.id ?? JSON.stringify([tool.at, tool.name, tool.what]);
       const byId = new Map(merged.map((tool, idx) => [keyOfTool(tool), idx]));
       let toolsChanged = false;
+      const before = prevActivity && liveRevs.get(prevActivity.tools);
+      const revs = { trace: before?.trace ?? randomUUID().slice(0, 8), rev: (before?.rev ?? 0) + 1, at: [...(before?.at ?? merged.map(() => 1))] };
       for (const item of input.tools) {
         const clean: AgentToolUse = {
           at: item.at,
@@ -2453,9 +2478,11 @@ export function createAgentChats(app: FastifyInstance) {
             toolsChanged = true;
           }
           merged[existingIdx] = next;
+          revs.at[existingIdx] = revs.rev;
         } else {
           toolsChanged = true;
           byId.set(keyOfTool(clean), merged.length);
+          revs.at.push(revs.rev);
           merged.push(clean);
         }
       }
@@ -2483,7 +2510,8 @@ export function createAgentChats(app: FastifyInstance) {
           : toolsChanged || Boolean(input.progressAt && input.progressAt !== prevProgressAt);
       const rawProgressAt = input.progressAt ? new Date(Math.min(Date.parse(input.progressAt) || now.getTime(), now.getTime())).toISOString() : clampedAt;
       const nextProgressAt = isSubstantive ? rawProgressAt : prevProgressAt;
-      if (isSubstantive && unresponsiveState.has(id)) {
+      const recovered = isSubstantive && unresponsiveState.has(id);
+      if (recovered) {
         const stalled = unresponsiveState.get(id)!;
         unresponsiveState.delete(id);
         const owner = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get();
@@ -2502,7 +2530,9 @@ export function createAgentChats(app: FastifyInstance) {
         tools: merged,
         ...(replyToId ? { replyToId } : {}),
       });
-      app.liveEvents?.notifyAgentsChanged(spaceId);
+      liveRevs.set(merged, revs);
+      // Its first sign, or its return, shows in the lists too; the steps in between only in the conversation.
+      app.liveEvents?.notifyAgentsChanged(spaceId, prevActivity?.tools.length && !recovered ? id : undefined);
       return { ok: true, count: merged.length };
     },
 

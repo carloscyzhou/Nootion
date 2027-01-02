@@ -240,6 +240,10 @@ export interface AgentChatActivity {
   /** Non-null while this turn is flagged unresponsive; cleared when progress resumes or turn settles. */
   unresponsive?: AgentUnresponsiveInfo | null;
   tools: AgentToolUse[];
+  /** Which state of the trace this is: asked with it (`live`), only what changed since then comes. */
+  rev?: string;
+  /** `tools` are only those at these places of the trace; the asker has the others. */
+  changed?: number[];
   /** The user/wakeup message currently being answered by this live trace. */
   replyToId?: string;
 }

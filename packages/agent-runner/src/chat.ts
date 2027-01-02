@@ -15,6 +15,7 @@ import {
 } from "@nootion/shared";
 import path from "node:path";
 import { listed, type LocalFile } from "./files.js";
+import { LATER_WINS } from "./session-continuation.js";
 import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 
 /** Above this many characters (when window is unknown), what was said is told in short from then on, but for the last messages. */
@@ -172,6 +173,7 @@ export function buildChatPrompt(
       ? "Address every request in the current turn clearly and concisely in the person’s language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
       : "Address every request in the current turn briefly in the person’s language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",
     decisionRule(ctx.chat),
+    LATER_WINS,
     commitRule(ctx.chat.id),
     ...peerContext(ctx),
     ...(fullCli ? ["", PLAN_RULE, PROGRESS_RULE] : []),
@@ -282,6 +284,7 @@ export function buildChatFollowUp(ctx: AgentChatContext, session: ChatSession, i
     `Current chat_id: "${ctx.chat.id}", message_id: "${input.message.id}".`,
     PROGRESS_RULE,
     decisionRule(ctx.chat),
+    LATER_WINS,
     commitRule(ctx.chat.id),
     ...peerContext(ctx),
     ...changed.flatMap(([name, part]) => ["", `## ${name}, as it is now`, part || "(none)"]),

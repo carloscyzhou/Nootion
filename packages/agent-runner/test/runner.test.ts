@@ -24,6 +24,7 @@ import {
   markSubmitted,
   mergeSubmitted,
   mergeTarget,
+  movedSection,
   nextTry,
   parseCliUsageAndOutput,
   parseQuestion,
@@ -369,6 +370,64 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
       markSubmitted(two.worktreePath, "task-2");
       expect(mergeSubmitted(repoDir, "task-2", "develop")).not.toBeNull();
       expect(onDevelop("a.txt")).toBe("other");
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("brings what was changed meanwhile under work that goes on, so that it isn't put back", () => {
+    const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "nootion-moved-test-")));
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+    const commit = (cwd: string, file: string, text: string, message: string) => {
+      fs.writeFileSync(path.join(cwd, file), text);
+      git(cwd, "add", file);
+      git(cwd, "commit", "-m", message);
+    };
+    try {
+      git(root, "init", "--bare", "-b", "develop", "origin.git");
+      git(root, "clone", "-q", "origin.git", "repo");
+      const repoDir = path.join(root, "repo");
+      git(repoDir, "config", "user.email", "test@example.com");
+      git(repoDir, "config", "user.name", "Test");
+      git(repoDir, "checkout", "-q", "-B", "develop");
+      commit(repoDir, "settings.txt", "members", "base");
+      git(repoDir, "push", "-q", "-u", "origin", "develop");
+      // No nootion.mergeInto, as most repositories have it.
+      const open = (taskId: string, touched?: string[]) => prepareTaskWorktree({ repoDir, agentName: "a", taskId, touched });
+      const [merged, own, clash, left] = ["task-merged", "task-own", "task-clash", "task-left"].map((id) => open(id).worktreePath) as [string, string, string, string];
+      commit(own, "own.txt", "own", "own work");
+      commit(clash, "settings.txt", "members and more", "old idea");
+      fs.writeFileSync(path.join(left, "settings.txt"), "half done");
+      expect(open("task-own").moved).toBeUndefined();
+
+      // The person took it out, and pushed from elsewhere: the repository here doesn't know yet.
+      git(root, "clone", "-q", "origin.git", "person");
+      const person = path.join(root, "person");
+      git(person, "config", "user.email", "p@example.com");
+      git(person, "config", "user.name", "P");
+      commit(person, "other.txt", "x", "something else");
+      commit(person, "settings.txt", "", "no members here");
+      commit(person, "other.txt", "y", "something else again");
+      git(person, "push", "-q", "origin", "develop");
+
+      const again = open("task-merged", ["settings.txt"]);
+      expect(again.moved).toMatchObject({ target: "develop", state: "merged" });
+      expect(again.moved!.commits[0]).toContain("no members here");
+      expect(again.moved!.commits).toHaveLength(3);
+      expect(fs.readFileSync(path.join(merged, "settings.txt"), "utf8")).toBe("");
+      expect(open("task-merged").moved).toBeUndefined();
+
+      const mine = open("task-own");
+      expect(mine.moved?.state).toBe("merged");
+      expect(fs.readFileSync(path.join(own, "settings.txt"), "utf8")).toBe("");
+      expect(inspectWorktreeChanges(own, mine.baseCommit).changedFiles).toEqual(["own.txt"]);
+
+      // Nothing is settled or lost on its own: it is told.
+      expect(open("task-clash").moved).toMatchObject({ state: "conflict", files: ["settings.txt"] });
+      expect(git(clash, "status", "--porcelain")).toBe("");
+      expect(open("task-left").moved?.state).toBe("uncommitted");
+      expect(fs.readFileSync(path.join(left, "settings.txt"), "utf8")).toBe("half done");
+      expect(movedSection(open("task-clash").moved!)).toMatch(/git merge origin\/develop.*settings\.txt[^]*no members here/);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

@@ -95,7 +95,7 @@ import { QuotaSkeleton, QuotaView } from "./QuotaView";
 import { RulesDialog } from "./RulesDialog";
 import { SchedulesDialog } from "./SchedulesDialog";
 import { SkillsDialog } from "./SkillsDialog";
-import { TaskView } from "./TaskView";
+import { TaskPage } from "./TaskView";
 import { ACTIVITY_KINDS, Timeline, type ActivityKind } from "./Timeline";
 
 /** The address of what happens in the space outside of a task. */
@@ -145,7 +145,7 @@ export function AgentsPage() {
   const tasks = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "tasks"],
-      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"), { timeoutMs: LIVE_TIMEOUT_MS })).tasks,
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks?brief=1"), { timeoutMs: LIVE_TIMEOUT_MS })).tasks,
       placeholderData: keepPreviousData,
     })),
   });
@@ -679,7 +679,7 @@ export function AgentsPage() {
               <AgentViewBoundary key={view}>
               {task && taskSpace ? (
                 <AgentSpaceProvider value={taskSpace}>
-                  <TaskView key={task.id} task={task} />
+                  <TaskPage key={task.id} task={task} />
                 </AgentSpaceProvider>
               ) : agent ? (
                 <AgentView

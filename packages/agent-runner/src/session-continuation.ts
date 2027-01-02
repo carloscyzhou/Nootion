@@ -1,4 +1,5 @@
 import type { TaskCompletionSummary, TaskContinuationMode } from "@nootion/shared";
+import type { BranchMoved } from "./worktree.js";
 
 export type SessionFallbackReason =
   | "mode_new_session_summary"
@@ -130,6 +131,20 @@ export function resolveSessionContinuation(
   }
 
   return { sessionId: prev, reused: true, fallbackReason: null, recoveryContext: null };
+}
+
+/** In each conversation or task that goes on: what is remembered of it may be over. */
+export const LATER_WINS =
+  "This goes on from earlier work, and the files and decisions may have changed since. Read a file again before you edit it, and look at `git log` of it: never write it back from memory. What was changed, removed or decided later stays so, even where older messages, requirements or acceptance criteria say otherwise; put something back only when the person asks for it now. If an old requirement contradicts a later change, leave the later one and say so.";
+
+/** What happened in the branch a task goes into since it was last worked on. */
+export function movedSection({ target, state, files, commits }: BranchMoved): string {
+  const how = {
+    merged: `The latest origin/${target} was merged into this branch just now.`,
+    conflict: `First run \`git merge origin/${target}\`: it conflicts in ${files.join(", ")}. Settle it on top of what ${target} has now, and commit, before anything else.`,
+    uncommitted: `First commit what is left uncommitted here, as it is, and run \`git merge origin/${target}\`. Where both changed something, what ${target} has now comes first.`,
+  }[state];
+  return [`### ${target} Changed since You Last Worked on This`, how, LATER_WINS, "", "Commits that came in (those on this task's files first):", ...commits.map((c) => `- ${c}`)].join("\n");
 }
 
 /** Always re-injects the active task's own requirements & acceptance criteria. */

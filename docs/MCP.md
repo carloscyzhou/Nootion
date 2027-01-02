@@ -206,6 +206,12 @@ runner merges the latest `develop` into its branch, and again when it is accepte
 files; unblocked, the CLI settles it in the same session and submits again. A refused push is
 told in the task's discussion and tried again every 10 minutes. Without this setting, the branches are left to you. `git config --unset nootion.mergeInto` ends it.
 
+**A task that goes on starts from what is there now.** Opened again, sent back or handed over, its branch first gets the
+latest of the branch it goes into: the one set above or, without that setting, the `develop`, `main` or `master` the
+repository is on. The CLI is told which commits came in, those on the task's own files first, and that later changes and
+removals win over older messages and criteria. What conflicts, or is left uncommitted, is not touched: the CLI settles it before
+anything else.
+
 **CLIs installed later** join by themselves within a minute, in the same spaces; those you left out in the dialog, or
 disconnected since, don't. A command line not listed above is added on the computer:
 `node ~/.nootion/runner.mjs add aider aider --yes-always --message {prompt}`. It is then started with exactly these

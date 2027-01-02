@@ -7,6 +7,21 @@ export interface PreparedWorktree {
   branch: string;
   worktreePath: string;
   baseCommit: string;
+  /** Work begun earlier, while the branch it goes into went on. */
+  moved?: BranchMoved;
+}
+
+/** What the branch a task goes into got since the task was last worked on. */
+export interface BranchMoved {
+  target: string;
+  /** The commit it is at. */
+  to: string;
+  /** Merged into the task's branch by now, or why not yet. */
+  state: "merged" | "conflict" | "uncommitted";
+  /** Files that conflict. */
+  files: string[];
+  /** Commits that weren't here, those on the task's own files first, latest first. */
+  commits: string[];
 }
 
 export interface WorktreeInspection {
@@ -44,6 +59,19 @@ function gitRaw(cwd: string, args: string[], env?: NodeJS.ProcessEnv): string {
 export function mergeTarget(repoDir: string): string | null {
   try {
     return git(repoDir, ["config", "--get", "nootion.mergeInto"]) || null;
+  } catch {
+    return null;
+  }
+}
+
+/** The branch tasks go into: the one chosen, else the one the repository itself is on, when `origin` has it. */
+function targetOf(repoDir: string): string | null {
+  const chosen = mergeTarget(repoDir);
+  if (chosen) return chosen;
+  try {
+    const branch = git(repoDir, ["rev-parse", "--abbrev-ref", "HEAD"]);
+    // Others are somebody's own work in progress, which tasks don't follow.
+    return PROTECTED_BRANCHES.includes(branch) && git(repoDir, ["rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`]) ? branch : null;
   } catch {
     return null;
   }
@@ -261,6 +289,8 @@ export function prepareTaskWorktree(opts: {
   existingWorktree?: string | null;
   /** Something was done on it: not finding that is an error, not a reason to start over. */
   hasWork?: boolean;
+  /** The files changed in the earlier rounds, also those merged since. */
+  touched?: string[];
 }): PreparedWorktree {
   const repoDir = path.resolve(opts.repoDir);
   const root = path.resolve(opts.worktreesRoot ?? path.join(repoDir, ".nootion-worktrees"));
@@ -279,6 +309,23 @@ export function prepareTaskWorktree(opts: {
   const worktreePath = goesOn ? before : path.join(root, `${agentSlug}-${shortTask}`);
   const target = mergeTarget(repoDir);
   const start = target ? fetchBranch(repoDir, target) : git(repoDir, ["rev-parse", "HEAD"]);
+  const follows = targetOf(repoDir);
+  const latest = () => {
+    if (!follows || follows === target) return start;
+    try {
+      return fetchBranch(repoDir, follows);
+    } catch {
+      // Offline: as it was when last fetched.
+      return git(repoDir, ["rev-parse", `refs/remotes/origin/${follows}`]);
+    }
+  };
+  /** Gone on with, not begun just now. */
+  const again = (): PreparedWorktree => {
+    const moved = follows ? catchUp(worktreePath, follows, latest(), opts.touched ?? []) : undefined;
+    const tree = prepared();
+    // Measured from where it meets the branch now: what others did meanwhile isn't a change of this task.
+    return { ...tree, ...(moved && { moved, baseCommit: git(worktreePath, ["merge-base", moved.to, "HEAD"]) }) };
+  };
   // Others' work merged meanwhile isn't a change of this task.
   const prepared = (): PreparedWorktree => {
     try {
@@ -298,7 +345,7 @@ export function prepareTaskWorktree(opts: {
   if (fs.existsSync(path.join(worktreePath, ".git"))) {
     // Re-entering existing worktree (e.g. after review request_changes).
     if (theirs) bringIn(worktreePath, theirs, start);
-    return prepared();
+    return again();
   }
 
   if (fs.existsSync(worktreePath)) {
@@ -334,7 +381,34 @@ export function prepareTaskWorktree(opts: {
   }
   if (theirs) bringIn(worktreePath, theirs, start);
 
-  return prepared();
+  return branchExists || opts.hasWork ? again() : prepared();
+}
+
+/**
+ * Brings the latest of the branch a task goes into under work begun earlier, before it goes on: done on the files as they
+ * were then, it would put back what was changed since. What can't be merged is left as it is, for the command line to settle.
+ */
+function catchUp(dir: string, target: string, to: string, touched: string[]): BranchMoved | undefined {
+  if (isAncestor(dir, to, "HEAD")) return undefined;
+  const base = git(dir, ["merge-base", to, "HEAD"]);
+  const own = [...new Set([...gitRaw(dir, ["diff", "--name-only", "-z", base]).split("\0"), ...touched])].filter(Boolean);
+  const log = (...args: string[]) => git(dir, ["log", "--no-merges", "--format=%h %s", "-30", `HEAD..${to}`, ...args]).split("\n").filter(Boolean);
+  const commits = [...new Set([...(own.length ? log("--", ...own.map((file) => `:(top,literal)${file}`)) : []), ...log()])].slice(0, 30);
+  const moved = { target, to, files: [], commits };
+  if (git(dir, ["status", "--porcelain", "--untracked-files=no"])) return { ...moved, state: "uncommitted" };
+  try {
+    mergeInto(dir, to, target);
+    return { ...moved, state: "merged" };
+  } catch (err) {
+    if (err instanceof MergeConflictError) return { ...moved, state: "conflict", files: err.files };
+    // A new file that isn't committed is in the way, or git knows no name to commit with.
+    try {
+      git(dir, ["merge", "--abort"]);
+    } catch {
+      // It hadn't begun.
+    }
+    return { ...moved, state: "uncommitted" };
+  }
 }
 
 /** What a fast-forward to the main branch brought in is not the task's own; merges are left out by following the first parent. */

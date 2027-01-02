@@ -371,6 +371,56 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(replyMsg?.activity?.[1]).toMatchObject({ id: "tool-1", name: "run_command", status: "success", output: "clean" });
   });
 
+  it("answers a conversation that is followed with what changed only, and lists without what only a task's page shows", async () => {
+    const lead = await makeAgent("lead-followed-chat");
+    const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Followed" })).json().chat as { id: string };
+    const say = async (body: string) => ((await admin.post(url(`/chats/${chat.id}/messages`), { body })).json().message as { id: string }).id;
+    const read = async (more = "") => (await admin.get(url(`/chats/${chat.id}?limit=30${more}`))).json() as {
+      liveActivity: { rev: string; changed?: number[]; tools: { id: string; status: string; output?: string }[] } | null;
+      messages: { id: string; seq: number; activity?: unknown[]; activitySize?: number }[];
+      allTasks: AgentTaskInfo[];
+    };
+    const at = new Date().toISOString();
+    const tell = (tools: object[]) => lead.api("POST", url(`/chats/${chat.id}/activity`), { at, tools: tools.map((tool) => ({ at, name: "Read", what: "x", ...tool })), last: false });
+
+    const first = await say("one");
+    await tell(Array.from({ length: 40 }, (_, i) => ({ id: `t${i}`, status: "running", output: "o".repeat(1500) })));
+    const whole = (await read()).liveActivity!;
+    expect(whole.tools).toHaveLength(40);
+    expect(whole.changed).toBeUndefined();
+    await tell([{ id: "t3", status: "success" }, { id: "t40", status: "running" }]);
+    const news = (await read(`&live=${whole.rev}`)).liveActivity!;
+    expect(news.changed).toEqual([3, 40]);
+    expect(news.tools.map((tool) => [tool.id, tool.status])).toEqual([["t3", "success"], ["t40", "running"]]);
+    expect((await read(`&live=${news.rev}`)).liveActivity!.changed).toEqual([]);
+    // Of another trace, or made up: all of it.
+    for (const other of ["elsewhere.1", `${news.rev}9`, "x"]) expect((await read(`&live=${other}`)).liveActivity!.tools).toHaveLength(41);
+
+    const reply = ((await lead.api("POST", url("/messages"), { replyToId: first, body: "done" })).message as { id: string }).id;
+    const full = await read();
+    const message = full.messages.find((m) => m.id === reply)!;
+    expect(message.activity).toHaveLength(41);
+    const again = await read(`&known=${message.seq}:${message.activitySize}`);
+    expect(again.messages.find((m) => m.id === reply)).toMatchObject({ activitySize: message.activitySize });
+    expect(again.messages.find((m) => m.id === reply)!.activity).toBeUndefined();
+    expect(JSON.stringify(again).length).toBeLessThan(JSON.stringify(full).length / 10);
+    // It changed since: it comes again.
+    expect((await read(`&known=${message.seq}:1`)).messages.find((m) => m.id === reply)!.activity).toHaveLength(41);
+
+    const asked = await say("make a task");
+    await lead.api("POST", url(`/chats/${chat.id}/actions`), {
+      messageId: asked,
+      tasks: [{ title: "Long one", description: "d".repeat(5000), acceptanceCriteria: "- [ ] works", independentDelivery: "A page of its own", splitBenefit: "Checked apart" }],
+      taskUpdates: [],
+      memory: [],
+    });
+    const listed = ((await admin.get(url("/tasks?brief=1"))).json().tasks as AgentTaskInfo[]).find((task) => task.title === "Long one")!;
+    expect(listed).toMatchObject({ brief: true, description: "", acceptanceCriteria: "", revisions: [], status: expect.any(String) });
+    expect((await read()).allTasks).toMatchObject([{ id: listed.id, brief: true }]);
+    expect(((await admin.get(url(`/tasks/${listed.id}`))).json().task as AgentTaskInfo).description).toHaveLength(5000);
+    expect(((await admin.get(url("/tasks"))).json().tasks as AgentTaskInfo[]).find((task) => task.id === listed.id)!.description).toHaveLength(5000);
+  });
+
   it("keeps a long chat process on the reply after public thoughts push the trace past 60", async () => {
     const lead = await makeAgent("lead-long-activity-chat");
     const chat = (await admin.post(url("/chats"), { agentId: lead.id, title: "Long process chat" })).json().chat as { id: string };

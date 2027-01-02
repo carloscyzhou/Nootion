@@ -26,7 +26,8 @@ import { formatCachedSkillsLines, type CachedSkill } from "./skills.js";
 import { cliExitHint } from "./log.js";
 import { antigravityPlan, classifyCliFailure, formatProbeCommand, nearlyUsedUp, planIn, ProbeUnknownError, QuotaError, sanitizeProbeOutput, usageJsonPlan } from "./quota.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
-import { buildTaskRequirementsHeader } from "./session-continuation.js";
+import { buildTaskRequirementsHeader, LATER_WINS, movedSection } from "./session-continuation.js";
+import type { BranchMoved } from "./worktree.js";
 
 export interface CliExecutionInput {
   kind: AgentKind;
@@ -57,6 +58,8 @@ export interface CliExecutionInput {
   sessionId?: string;
   /** Focused follow-up prompt (e.g. new human instructions or review feedback) used when resuming an existing session. */
   followUpPrompt?: string;
+  /** What the branch the task goes into got since it was last worked on. */
+  moved?: BranchMoved;
   /** Told of what the command line does, while it does it. */
   onActivity?: OnActivity;
   /** Told what it has used, and its session, while it runs. */
@@ -794,7 +797,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   let specEnv: Record<string, string> = {};
 
   if (tryResume) {
-    const resumePrompt = input.followUpPrompt || buildResumePrompt(input);
+    const resumePrompt = [input.followUpPrompt || buildResumePrompt(input), input.moved ? movedSection(input.moved) : LATER_WINS].join("\n\n");
     const resumeSpec = buildCliInvocation(input, resumePrompt, input.sessionId);
     try {
       const out = await runCli(input.kind, resumeSpec, input.worktreePath, {
@@ -815,7 +818,7 @@ export const defaultCliExecutor: AgentExecutor = async (input) => {
   }
 
   if (!resumed) {
-    const freshPrompt = input.followUpPrompt ? `${buildAgentPrompt(input)}\n\n### New Instructions from User\n${input.followUpPrompt}` : buildAgentPrompt(input);
+    const freshPrompt = [buildAgentPrompt(input), input.followUpPrompt && `### New Instructions from User\n${input.followUpPrompt}`, input.moved && movedSection(input.moved)].filter(Boolean).join("\n\n");
     const spec = buildCliInvocation(input, freshPrompt);
     const out = await runCli(input.kind, spec, input.worktreePath, {
       signal: input.signal,

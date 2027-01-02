@@ -169,8 +169,8 @@ export function useAgentsTabMeta(paths: string[]): AgentsTabMeta {
   });
   const taskQueries = useQueries({
     queries: workspaces.map((w) => ({
-      queryKey: ["agents", w.id, "tasks", false],
-      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"))).tasks,
+      queryKey: ["agents", w.id, "tasks"],
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks?brief=1"))).tasks,
       enabled: needs.tasks,
     })),
   });

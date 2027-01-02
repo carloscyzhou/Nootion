@@ -2299,7 +2299,7 @@ export class AgentRunner {
         `与 ${target} 有合并冲突，没有合入，也没有强推。解除阻塞后，会在原会话里解决冲突并重新提交。\n${list}`,
         `Conflicts with ${target}: not merged, and nothing was forced. Unblock it to have the conflict settled in the same session, and submitted again.\n${list}`,
       ).slice(0, 4000),
-      note: [`The work is done, but conflicts with ${target}, which changed meanwhile. In this worktree: run \`git merge origin/${target}\`, settle the conflicts so that both changes stay, test, commit.\n${list}`, said && `What was said of the work:\n${said}`]
+      note: [`The work is done, but conflicts with ${target}, which changed meanwhile. In this worktree: run \`git merge origin/${target}\`, settle the conflicts so that what the task still asks for works on top of what ${target} has now. What was changed or removed there later was meant so: never put it back. Test, commit.\n${list}`, said && `What was said of the work:\n${said}`]
         .filter(Boolean)
         .join("\n\n")
         .slice(0, 19_000),
@@ -2329,6 +2329,7 @@ export class AgentRunner {
             existingBranch: PROTECTED_BRANCHES.includes(task.branch ?? "") ? null : task.branch,
             existingWorktree: task.worktree,
             hasWork: [task.handoff, task.activity].some((a) => a?.commits?.length || a?.files?.length),
+            touched: [...(task.activity?.files ?? []), ...(task.handoff?.files ?? []), ...(task.rounds ?? []).flatMap((round) => round.filesChanged)],
           });
       } catch (err) {
         if (err instanceof WorkMissingError) return err;
@@ -2835,6 +2836,7 @@ export class AgentRunner {
             tune,
             ...(currentSessionId ? { sessionId: currentSessionId } : {}),
             ...(followUpPrompt ? { followUpPrompt } : {}),
+            ...(wt.moved && round === 0 ? { moved: wt.moved } : {}),
             onProgress: (p) => {
               runsWith(p.model);
               if (p.tokens !== undefined) running = { tokens: p.tokens, input: p.inputTokens ?? 0, output: p.outputTokens ?? 0 };

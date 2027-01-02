@@ -266,6 +266,19 @@ function savedThreshold(input: AgentDispatchQuotaThreshold) {
   };
 }
 
+/** As lists show a task. What only its own page shows makes up most of it (up to 100 KB and more), and lists are asked for at every change. */
+export const briefTask = (task: AgentTaskInfo): AgentTaskInfo => ({
+  ...task,
+  brief: true,
+  description: "",
+  acceptanceCriteria: "",
+  handoff: null,
+  handoffNote: null,
+  completionSummary: null,
+  revisions: [],
+  rounds: task.rounds?.map((round) => ({ ...round, commits: [], filesChanged: [], testResult: null, resultSummary: null, reviewComment: null })),
+});
+
 export function createAgentCollaboration(app: FastifyInstance) {
   const { db } = app;
   const subscribers = new Set<StreamSubscriber>();

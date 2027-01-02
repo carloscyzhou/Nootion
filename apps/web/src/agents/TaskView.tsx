@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Circle,
+  CircleAlert,
   Clock,
   ExternalLink,
   FileDiff,
@@ -22,6 +23,7 @@ import {
 import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse, type TaskExecutionRound } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
+import { Empty } from "../ui/empty";
 import { ask } from "../lib/confirm";
 import { useWorkspacePages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
@@ -58,8 +60,28 @@ import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { TaskCollabPane } from "./TaskCollabPane";
 import { ProgressSection, TaskToolSlice, toolsForRound } from "./ToolLog";
-import { api } from "../lib/api";
+import { api, LIVE_TIMEOUT_MS } from "../lib/api";
+import { SkeletonLines } from "../components/Skeleton";
 import { UsageTable, usageText, withRest } from "./Usage";
+
+/** A task out of the list, with what the list leaves out. What both have is taken from the list: it is refreshed with the rest. */
+export function TaskPage({ task }: { task: AgentTaskInfo }) {
+  const { spaceId } = useAgentSpace();
+  const whole = useQuery({
+    queryKey: ["agents", spaceId, "task", task.id],
+    queryFn: async () => (await api<{ task: AgentTaskInfo }>(spacePath(spaceId, `/tasks/${task.id}`), { timeoutMs: LIVE_TIMEOUT_MS })).task,
+    enabled: !!task.brief,
+  });
+  if (!task.brief) return <TaskView task={task} />;
+  if (!whole.data)
+    return whole.error ? (
+      <Empty icon={CircleAlert} title={t("agents.loadFailed")} text={whole.error.message} action={<Button onClick={() => void whole.refetch()}>{t("connectors.retry")}</Button>} />
+    ) : (
+      <SkeletonLines count={6} className="p-6" />
+    );
+  const { description, acceptanceCriteria, handoff, handoffNote, completionSummary, revisions, rounds } = whole.data;
+  return <TaskView task={{ ...task, brief: undefined, description, acceptanceCriteria, handoff, handoffNote, completionSummary, revisions, rounds }} />;
+}
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
   const space = useAgentSpace();

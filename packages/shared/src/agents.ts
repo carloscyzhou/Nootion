@@ -1208,6 +1208,8 @@ export interface TaskRevision {
 }
 
 export interface AgentTaskInfo {
+  /** One of a list: the texts, the history and the details of the rounds are left out, and come with the task itself. */
+  brief?: true;
   assignedUserId?: string | null;
   id: string;
   spaceId: string;
@@ -1374,6 +1376,8 @@ export interface AgentMessageInfo {
   readBy: string[];
   /** Sanitized thinking & tool call trace recorded while generating this message (e.g. in chat). */
   activity?: AgentToolUse[] | null;
+  /** How long `activity` is, in characters. Without `activity`: the asker has it already (`known`). */
+  activitySize?: number;
   /** In a conversation: what is being answered there is stopped for it. */
   interrupt?: boolean;
   /** Seq of the turn this interrupt jumped; later queued messages stay in the queue. */

@@ -40,6 +40,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: conversations and tasks follow the work without lagging behind. Every step of an answer had the page ask for all
+  tasks of the space with their whole history, and for every trace of the conversation again. A step now refreshes its own
+  conversation only, with the traces that changed, and lists leave out what only a task's page shows. No record is cut.
+- AI agents: a task that goes on no longer puts back what was changed since. It went on from the files as they were when it was
+  left; its branch now gets the latest first, and the CLI is told what came in and that later changes win.
 - A task that was approved, opened again and handed in once more wakes the conversation that reviews it again. It stayed in review with nobody told.
 - AI agents: a project's settings no longer list or add members, nor hold a review switch. People are managed in the space,
   and saving a project leaves its review setting as it was.

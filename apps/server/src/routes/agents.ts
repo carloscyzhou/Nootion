@@ -74,7 +74,7 @@ import {
 import { createAgentPlans } from "../agent-plans.js";
 import { listWorkspaceChanges, listWorkspaceTree, resolveLocalWorkspace } from "../agent-workspace.js";
 import { chatAgentId, openWorkspaceOrRemoteFile } from "../workspace-open.js";
-import { agentCallerIn, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOthersTask, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
+import { agentCallerIn, briefTask, conversationScope, kindOfClient, MCP_CLIENT_HEADER, onOthersTask, resolveSpaceCaller, WAIT_HEADER, waits, type AgentCaller } from "../agents.js";
 import { connectScript, PAIRING_CODE, runnerSource } from "../agent-pairing.js";
 import { findTokenUser } from "../api-tokens.js";
 import { sendAttachment } from "../attachments.js";
@@ -585,12 +585,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
 
   app.get<{
     Params: { spaceId: string };
-    Querystring: { status?: string; assignee?: string; capability?: string; project?: string; before?: string; limit?: string; others?: string };
+    Querystring: { status?: string; assignee?: string; capability?: string; project?: string; before?: string; limit?: string; others?: string; brief?: string };
   }>("/spaces/:spaceId/agents/tasks", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const statuses = oneOf(AGENT_TASK_STATUSES, "status", req.query.status) as AgentTaskStatus[] | undefined;
-    return {
-      tasks: app.agentCollab.listTasks(req.params.spaceId, {
+    const tasks = app.agentCollab.listTasks(req.params.spaceId, {
         status: statuses?.length ? statuses : undefined,
         assigneeAgentId: req.query.assignee || undefined,
         capability: req.query.capability || undefined,
@@ -598,7 +597,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
         viewer: app.agentCollab.viewerOf(caller, others(req.query)),
         before: req.query.before,
         limit: req.query.limit ? Math.min(Math.max(Math.trunc(Number(req.query.limit)) || 50, 1), 201) : undefined,
-      }),
+      });
+    return {
+      tasks: req.query.brief === "1" ? tasks.map(briefTask) : tasks,
       others: app.agentCollab.othersTasks(req.params.spaceId, caller.userId),
     };
   });
@@ -895,7 +896,7 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       .header("x-chat-export-missing", String(bundle.manifest.missingFiles.length))
       .send(bundle.zip);
   });
-  app.get<InChat & { Querystring: { limit?: string; beforeSeq?: string; afterSeq?: string } }>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
+  app.get<InChat & { Querystring: { limit?: string; beforeSeq?: string; afterSeq?: string; known?: string; live?: string } }>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {
     const parseIntOpt = (v?: string) => {
       if (v === undefined || v === "") return undefined;
       const n = Number(v);
@@ -905,6 +906,8 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       limit: parseIntOpt(req.query.limit),
       beforeSeq: parseIntOpt(req.query.beforeSeq),
       afterSeq: parseIntOpt(req.query.afterSeq),
+      known: req.query.known,
+      live: req.query.live,
     });
   });
   app.patch<InChat>("/spaces/:spaceId/agents/chats/:chatId", async (req) => {

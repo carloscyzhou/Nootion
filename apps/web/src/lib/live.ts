@@ -7,16 +7,23 @@ type LiveEvent =
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string | null }
-  | { type: "agents"; workspaceId: string };
+  | { type: "agents"; workspaceId: string; chatIds?: string[] };
 
 /** What the server reads out of a repository with git, slowly. */
 const FROM_GIT = ["chat-files", "workspace-tree", "workspace-files", "workspace-file"];
 const GIT_EVERY_MS = 15_000;
+/** The lists show of a running answer only how many steps it took. */
+const CHATS_EVERY_MS = 5_000;
 
-const agentQueries = (spaceId: string) => ({
+const agentQueries = (spaceId: string, chatIds?: string[]) => ({
   queryKey: ["agents", spaceId],
-  predicate: ({ queryKey, state }: Query) =>
-    !queryKey.some((k) => FROM_GIT.includes(k as string)) || Date.now() - state.dataUpdatedAt > GIT_EVERY_MS,
+  predicate: ({ queryKey, state }: Query) => {
+    const age = Date.now() - state.dataUpdatedAt;
+    if (queryKey.some((k) => FROM_GIT.includes(k as string))) return age > GIT_EVERY_MS;
+    if (!chatIds) return true;
+    if (queryKey[2] === "chat") return chatIds.includes(queryKey[3] as string);
+    return queryKey[2] === "chats" && age > CHATS_EVERY_MS;
+  },
 });
 
 /** Something changed among a space's agents, as it does every second while one works: files are looked at again only now and then. */
@@ -27,10 +34,11 @@ const askAgain = new WeakSet<Query>();
 
 /**
  * The same, for news from the server. They can come faster than it answers: asking anew each time would drop every
- * answer on its way, and nothing new would show until the agents rest.
+ * answer on its way, and nothing new would show until the agents rest. With `chatIds`, only the running answers of
+ * these conversations went on.
  */
-export function followAgents(qc: QueryClient, spaceId: string) {
-  for (const query of qc.getQueryCache().findAll(agentQueries(spaceId))) {
+export function followAgents(qc: QueryClient, spaceId: string, chatIds?: string[]) {
+  for (const query of qc.getQueryCache().findAll(agentQueries(spaceId, chatIds))) {
     const ask = () => qc.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
     if (query.state.fetchStatus !== "fetching") void ask();
     else if (!askAgain.has(query)) {
@@ -58,7 +66,7 @@ export function useLiveEvents(signedIn: boolean) {
       onEvent(data) {
         const event = JSON.parse(data) as LiveEvent;
         if (event.type === "pages") void refreshTree(event.workspaceId);
-        else if (event.type === "agents") followAgents(qc, event.workspaceId);
+        else if (event.type === "agents") followAgents(qc, event.workspaceId, event.chatIds);
         // Its title, icon, cover, cells or lock changed: seen at once where it is open. Null: many pages at a time.
         else if (event.type === "page")
           void (event.pageId

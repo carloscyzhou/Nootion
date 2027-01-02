@@ -1,3 +1,4 @@
+import { fillIn, haveAlready } from "./chatPoll";
 import { ChatOutputs, chatOutputs } from "./ChatOutputs";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
@@ -1372,7 +1373,8 @@ function Conversation({
     queryKey: ["agents", spaceId, "chat", chat?.id],
     queryFn: async () => {
       const prev = qc.getQueryData<Read>(["agents", spaceId, "chat", chat!.id]);
-      const latest = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`), { timeoutMs: LIVE_TIMEOUT_MS });
+      const answer = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30${prev ? haveAlready(prev) : ""}`), { timeoutMs: LIVE_TIMEOUT_MS });
+      const latest = prev ? fillIn(prev, answer) : answer;
       if (!prev || prev.latestSeq == null) return latest;
       const bridge: AgentMessageInfo[] = [];
       const bridgeTasks: Record<string, AgentTaskInfo[]> = {};
@@ -1581,7 +1583,11 @@ function Conversation({
   const otherChat = activeOtherChat || observed?.chat;
   const otherTurn = useQuery({
     queryKey: ["agents", spaceId, "queued-behind-chat", otherChat?.id],
-    queryFn: () => api<Read>(spacePath(spaceId, `/chats/${otherChat!.id}?limit=30`)),
+    queryFn: async () => {
+      const prev = qc.getQueryData<Read>(["agents", spaceId, "queued-behind-chat", otherChat!.id]);
+      const answer = await api<Read>(spacePath(spaceId, `/chats/${otherChat!.id}?limit=30${prev ? haveAlready(prev) : ""}`));
+      return prev ? fillIn(prev, answer) : answer;
+    },
     enabled: Boolean(otherChat),
     refetchInterval: (query) => observed && query.state.data?.messages.some((message) => message.replyToId === observed.receiptId) ? false : 1000,
   });

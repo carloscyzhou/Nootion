@@ -18,7 +18,8 @@ export type LiveEvent =
   | { type: "pages"; workspaceId: string }
   | { type: "access" }
   | { type: "page"; pageId: string | null }
-  | { type: "agents"; workspaceId: string };
+  /** With `chatIds`, only the running answers of these conversations went on: nothing else has to be asked for again. */
+  | { type: "agents"; workspaceId: string; chatIds?: string[] };
 
 /**
  * Tells the people concerned when the page tree changes. The changes are caught by triggers of the database itself,
@@ -31,7 +32,8 @@ export function createLiveEvents(db: Db) {
   const changedUsers = new Set<string>();
   const renamedSpaces = new Set<string>();
   const changedPages = new Set<string>();
-  const changedAgents = new Set<string>();
+  /** Null: more than what conversations are doing. */
+  const changedAgents = new Map<string, Set<string> | null>();
   let timer: NodeJS.Timeout | null = null;
 
   const flush = () => {
@@ -50,7 +52,8 @@ export function createLiveEvents(db: Db) {
        UNION SELECT pp.user_id FROM effective_page_permissions pp JOIN pages p ON p.id = pp.page_id WHERE p.workspace_id = ?`,
     );
     const members = sqlite.prepare("SELECT DISTINCT user_id AS userId FROM effective_workspace_members WHERE workspace_id = ?");
-    for (const workspaceId of agents) for (const { userId } of members.all(workspaceId) as { userId: string }[]) send(userId, { type: "agents", workspaceId });
+    for (const [workspaceId, chats] of agents)
+      for (const { userId } of members.all(workspaceId) as { userId: string }[]) send(userId, { type: "agents", workspaceId, ...(chats && { chatIds: [...chats] }) });
     for (const id of renamed) for (const { userId } of members.all(id) as { userId: string }[]) changedUsers.add(userId);
     const users = [...changedUsers];
     changedUsers.clear();
@@ -143,9 +146,11 @@ export function createLiveEvents(db: Db) {
   }
 
   /** One message or step says so several times over, and each has every tab ask for all of it again: told once. */
-  function notifyAgentsChanged(workspaceId: string) {
+  function notifyAgentsChanged(workspaceId: string, chatId?: string) {
     if (!clients.size) return;
-    changedAgents.add(workspaceId);
+    const chats = changedAgents.get(workspaceId);
+    if (!chatId) changedAgents.set(workspaceId, null);
+    else if (chats !== null) changedAgents.set(workspaceId, (chats ?? new Set<string>()).add(chatId));
     timer ??= setTimeout(flush, 150);
   }
 
