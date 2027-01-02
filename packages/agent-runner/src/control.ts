@@ -9,6 +9,7 @@ import {
   gatewayBaseUrl,
   isBuiltInCli,
   parseLoopbackCallbackUrl,
+  parseRunnerAccountProxy,
   redactSecrets,
   type AgentCliKind,
   type AgentPairResponse,
@@ -891,11 +892,13 @@ export class PersonalRunnerControl {
     }
 
     const label = typeof payload.label === "string" && payload.label.trim() ? payload.label.trim() : undefined;
+    const proxy = parseRunnerAccountProxy(payload.proxy);
     const account = createAccount(this.opts.home, {
       kind,
       label,
       enabled: true,
       loginPending: true,
+      proxy,
     });
 
     const isolatedEnv = cliEnvForAccount(account);
@@ -1017,11 +1020,13 @@ export class PersonalRunnerControl {
     );
     if (!claim.ok || !claim.data?.command) throw new Error("Key login was not acknowledged by the server.");
     if (claim.data.command.status !== "running") return;
+    const proxy = parseRunnerAccountProxy(payload.proxy);
     const account = createAccount(this.opts.home, {
       kind,
       label,
       enabled: true,
       loginPending: true,
+      proxy,
     });
     try {
       ensureAccountCliDirs(account);
@@ -1085,6 +1090,7 @@ export class PersonalRunnerControl {
       } catch {}
       finalAccount = updateAccount(this.opts.home, existingDup.accountId, {
         enabled: true,
+        proxy: account.proxy ?? existingDup.proxy ?? null,
         ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
       });
       this.cleanupPendingAccount(account);
@@ -1093,6 +1099,7 @@ export class PersonalRunnerControl {
         !label && summary?.label ? summary.label.replace(/^[^·]+·\s*/, "").trim() || account.label : undefined;
       finalAccount = updateAccount(this.opts.home, account.accountId, {
         loginPending: false,
+        proxy: account.proxy ?? parseRunnerAccountProxy(payload.proxy),
         ...(autoLabel ? { label: autoLabel } : {}),
         ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
       });

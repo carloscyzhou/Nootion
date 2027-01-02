@@ -7,10 +7,12 @@ import readline from "node:readline";
 import {
   gatewayBaseUrl,
   parseLoopbackCallbackUrl,
+  runnerAccountProxyEnv,
   type AgentCliAccount,
   type AgentKind,
   type AgentPlan,
   type RunnerAccountDesiredAction,
+  type RunnerAccountProxyConfig,
   type RunnerAccountState,
   type RunnerAccountSyncInput,
 } from "@nootion/shared";
@@ -53,6 +55,8 @@ export interface LocalRunnerAccount {
   loginPending?: boolean;
   lastStartedAt?: string;
   lastStoppedAt?: string;
+  /** Optional outbound proxy for this account's CLI, login, and quota probes. Password stays on this computer. */
+  proxy?: RunnerAccountProxyConfig | null;
 }
 
 interface AccountRegistryFile {
@@ -117,10 +121,11 @@ export function getAccount(home: string, query: string): LocalRunnerAccount | nu
  * Isolated CLI environment variables for a managed runner account.
  * Keeps each account's CLI auth session, settings, and quota logs separated without polluting other accounts or global defaults.
  */
-export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir" | "environment">): Record<string, string> {
+export function cliEnvForAccount(account: Pick<LocalRunnerAccount, "accountId" | "kind" | "dataDir" | "cliConfigDir" | "environment" | "proxy">): Record<string, string> {
   const env: Record<string, string> = {
     NOOTION_ACCOUNT_ID: account.accountId,
     NOOTION_DATA_DIR: account.dataDir,
+    ...runnerAccountProxyEnv(account.proxy),
   };
   // Explicitly adopted host accounts use the local machine's native CLI credentials without copying or uploading them.
   if (account.environment === "host") return env;
@@ -313,6 +318,7 @@ export function createAccount(
     agentId?: string;
     ownerUserId?: string;
     ownerName?: string;
+    proxy?: RunnerAccountProxyConfig | null;
   },
 ): LocalRunnerAccount {
   const registry = readRegistry(home);
@@ -352,6 +358,7 @@ export function createAccount(
     ...(opts.agentId ? { agentId: opts.agentId } : {}),
     ...(opts.ownerUserId ? { ownerUserId: opts.ownerUserId } : {}),
     ...(opts.ownerName ? { ownerName: opts.ownerName } : {}),
+    ...(opts.proxy !== undefined ? { proxy: opts.proxy } : existing?.proxy ? { proxy: existing.proxy } : {}),
     ...(summary ? { maskedHandle: summary.label, fingerprint: summary.fingerprint } : {}),
     createdAt: existing?.createdAt ?? now,
     updatedAt: now,
@@ -367,7 +374,7 @@ export function updateAccount(
   patch: Partial<
     Pick<
       LocalRunnerAccount,
-      "loginPending" | "label" | "enabled" | "baseUrl" | "agentId" | "ownerUserId" | "ownerName" | "maskedHandle" | "fingerprint" | "lastStartedAt" | "lastStoppedAt"
+      "loginPending" | "label" | "enabled" | "baseUrl" | "agentId" | "ownerUserId" | "ownerName" | "maskedHandle" | "fingerprint" | "lastStartedAt" | "lastStoppedAt" | "proxy"
     >
   >,
 ): LocalRunnerAccount {

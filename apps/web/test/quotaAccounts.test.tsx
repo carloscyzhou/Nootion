@@ -305,4 +305,51 @@ describe("the accounts page", () => {
     click(host.querySelector("[data-archived-cli-toggle]")!);
     expect(host.querySelector("[data-archived-cli-row='id-revoked']")?.textContent).toContain("revoked-cli");
   });
+
+  it("adds an optional compact proxy on the remote login form", async () => {
+    const posted: unknown[] = [];
+    api.mockImplementation(async (path: string, init?: { method?: string; body?: unknown }) => {
+      if (path === "/runner-control/runners") return { runners: [runner()], commands: [], servedRunnerVersion: "v1" };
+      if (init?.method === "POST") {
+        posted.push(init.body);
+        return { command: { id: "c-proxy", type: "account_login_start", status: "pending", createdAt: now, updatedAt: now } };
+      }
+      if (String(path).includes("/runner-accounts")) return { accounts: [] };
+      return {};
+    });
+    renderQuota(teamOf(agent()));
+    await settle();
+    await vi.waitFor(() => expect(host.querySelector("[data-cli-login='claude-code']")).not.toBeNull());
+    click(host.querySelector("[data-cli-login='claude-code']")!);
+    await settle();
+    expect(document.querySelector("[data-remote-login-proxy-protocol]")).not.toBeNull();
+    expect(document.querySelector("[data-remote-login-proxy-host]")).toBeNull();
+    const protocol = document.querySelector("[data-remote-login-proxy-protocol]") as HTMLSelectElement;
+    await act(async () => {
+      protocol.value = "socks5";
+      protocol.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const fill = (selector: string, value: string) => {
+      const el = document.querySelector(selector) as HTMLInputElement;
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+      act(() => {
+        setter?.call(el, value);
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+      });
+    };
+    fill("[data-remote-login-proxy-host]", "127.0.0.1");
+    fill("[data-remote-login-proxy-port]", "1080");
+    fill("[data-remote-login-proxy-user]", "alice");
+    fill("[data-remote-login-proxy-password]", "secret");
+    expect((document.querySelector("[data-remote-login-proxy-password]") as HTMLInputElement).type).toBe("password");
+    click(document.querySelector("[data-remote-login-start]")!);
+    await settle();
+    expect(posted.filter((body) => body && typeof body === "object" && (body as { type?: string }).type === "account_login_start")).toEqual([
+      expect.objectContaining({
+        type: "account_login_start",
+        kind: "claude-code",
+        proxy: { protocol: "socks5", host: "127.0.0.1", port: 1080, username: "alice", password: "secret" },
+      }),
+    ]);
+  });
 });

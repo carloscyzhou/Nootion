@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { runnerAccountProxyInput } from "./account-proxy.js";
 import { AGENT_CLI_KINDS, type AgentCliKind } from "./agents.js";
 
 /** Dedicated token prefix for a user's personal local runner daemon (never accepted by user/agent APIs). */
@@ -323,6 +324,7 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     newSpaces: z.boolean().optional(),
     /** A disconnected or removed agent this login brings back, with its history. */
     restoreIdentityId: z.string().trim().min(1).max(64).optional(),
+    proxy: runnerAccountProxyInput,
   }),
   z.object({
     type: z.literal("account_login_callback"),
@@ -350,6 +352,7 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     newSpaces: z.boolean().optional(),
     /** A disconnected or removed agent this login brings back, with its history. */
     restoreIdentityId: z.string().trim().min(1).max(64).optional(),
+    proxy: runnerAccountProxyInput,
   }),
   z.object({
     type: z.literal("account_login_key"),
@@ -360,6 +363,7 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     newSpaces: z.boolean().optional(),
     /** A disconnected or removed agent this login brings back, with its history. */
     restoreIdentityId: z.string().trim().min(1).max(64).optional(),
+    proxy: runnerAccountProxyInput,
   }),
   z.object({
     type: z.literal("account_start"),

@@ -27,6 +27,7 @@ import {
   isApiKeyAccountLabel,
   isQuotaThresholdReached,
   planWithoutApiKeyWindows,
+  sanitizeRunnerAccountProxy,
   quotaLow,
   quotaOut,
   sanitizeAgentText,
@@ -8768,6 +8769,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       deletedAt: row.deletedAt ? row.deletedAt.toISOString() : null,
       createdAt: row.createdAt.toISOString(),
       updatedAt: row.updatedAt.toISOString(),
+      proxy: sanitizeRunnerAccountProxy(
+        row.proxyProtocol && row.proxyHost && row.proxyPort
+          ? {
+              protocol: row.proxyProtocol,
+              host: row.proxyHost,
+              port: row.proxyPort,
+              username: row.proxyUsername,
+              hasAuth: Boolean(row.proxyUsername || row.proxyPassword),
+            }
+          : null,
+      ),
     };
   }
 

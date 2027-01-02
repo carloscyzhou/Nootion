@@ -29,6 +29,7 @@ import type {
   AgentTuning,
   RunnerAccountDesiredAction,
   RunnerAccountEnvironment,
+  RunnerAccountProxyProtocol,
   RunnerAccountState,
   RunnerCliToolInfo,
   RunnerCommandStatus,
@@ -1385,6 +1386,12 @@ export const runnerAccounts = sqliteTable(
     deletedAt: integer("deleted_at", { mode: "timestamp_ms" }),
     /** Hidden from the removed-agent list after a thorough delete. The row stays so a later login can merge. */
     purgedAt: integer("purged_at", { mode: "timestamp_ms" }),
+    proxyProtocol: text("proxy_protocol").$type<RunnerAccountProxyProtocol | null>(),
+    proxyHost: text("proxy_host"),
+    proxyPort: integer("proxy_port"),
+    proxyUsername: text("proxy_username"),
+    /** Encrypted with APP_SECRET; never returned to the web UI, logs, or MCP. */
+    proxyPassword: text("proxy_password"),
     createdAt: createdAt(),
     updatedAt: integer("updated_at", { mode: "timestamp_ms" })
       .notNull()

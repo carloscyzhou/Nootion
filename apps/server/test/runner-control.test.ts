@@ -905,4 +905,59 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(ownerView.statusCode).toBe(200);
     expect(JSON.stringify(ownerView.json())).not.toContain("sk-ant-secret-key-9999");
   });
+
+  it("stores account proxy encrypted, hides the password, and rejects invalid host or port", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner("mac-mini-proxy");
+    expect(
+      (
+        await owner.post(`/api/runner-control/runners/${runnerId}/commands`, {
+          type: "account_login_start",
+          kind: "claude-code",
+          proxy: { protocol: "http", host: "bad host", port: 8080 },
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    const created = await owner.post(`/api/runner-control/runners/${runnerId}/commands`, {
+      type: "account_login_start",
+      kind: "claude-code",
+      label: "Proxy Work",
+      proxy: { protocol: "socks5", host: "127.0.0.1", port: 1080, username: "alice", password: "proxy-secret-xyz" },
+    });
+    expect(created.statusCode).toBe(200);
+    expect(JSON.stringify(created.json())).not.toContain("proxy-secret-xyz");
+    const commandId = created.json().command.id as string;
+
+    const poll = await app.inject({
+      method: "POST",
+      url: "/api/runner/poll",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: { timeoutMs: 0 },
+    });
+    const delivered = (poll.json().commands as { id: string; payload: { proxy?: { password?: string } } }[]).find((item) => item.id === commandId);
+    expect(delivered?.payload.proxy?.password).toBe("proxy-secret-xyz");
+
+    const connect = await app.inject({
+      method: "POST",
+      url: "/api/runner/accounts/connect",
+      headers: { authorization: `Bearer ${runnerToken}` },
+      payload: {
+        kind: "claude-code",
+        accountId: "claude-code-proxy",
+        label: "Proxy Work",
+        fingerprint: "fp-proxy-account",
+        spaceIds: [sharedSpaceId],
+        loginCommandId: commandId,
+      },
+    });
+    expect(connect.statusCode).toBe(200);
+
+    const listed = await owner.get(`/api/spaces/${sharedSpaceId}/agents/runner-accounts`);
+    const row = (listed.json().accounts as { accountId: string; proxy?: { protocol: string; hostPort: string; hasAuth: boolean } }[]).find(
+      (item) => item.accountId === "claude-code-proxy",
+    );
+    expect(row?.proxy).toEqual({ protocol: "socks5", hostPort: "127.0.0.1:1080", hasAuth: true });
+    expect(JSON.stringify(listed.json())).not.toContain("proxy-secret-xyz");
+    expect(JSON.stringify(listed.json())).not.toContain("alice");
+  });
 });
