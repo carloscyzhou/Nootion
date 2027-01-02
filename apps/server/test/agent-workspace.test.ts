@@ -162,6 +162,19 @@ describe("agent-workspace security and diff/file reading", () => {
     expect(taskChanges.files.map((f) => f.path).sort()).toEqual(["src/added.ts", "src/app.ts"]);
   });
 
+  it("shows commits from other refs when browsing a project repository", async () => {
+    const head = git("rev-parse", "HEAD").trim();
+    git("checkout", "-b", "agent/project-work");
+    fs.writeFileSync(path.join(repoDir, "src/app.ts"), "export const a = 99;\n");
+    git("commit", "-am", "project branch");
+    const commit = git("rev-parse", "--short", "HEAD").trim();
+    git("checkout", "--detach", head);
+
+    const changes = await listWorkspaceChanges(repoDir, { projectHistory: true, commit });
+    expect(changes.commits).toContainEqual({ id: commit, title: "project branch" });
+    expect(changes.files).toEqual([expect.objectContaining({ path: "src/app.ts", status: "modified" })]);
+  });
+
   it("shows combined branch diff when on a feature branch ahead of develop with clean working tree", async () => {
     git("checkout", "-b", "develop");
     git("checkout", "-b", "agent/test-branch");

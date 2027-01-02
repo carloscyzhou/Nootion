@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { ArrowUp, CircleAlert, X } from "lucide-react";
 import { t } from "@nootion/shared";
 import { useShown } from "../lib/shown";
-import { AttachButton, ChosenFiles, type Files } from "./Files";
+import { AttachButton, ChosenFiles, RemovedFileBar, type Files } from "./Files";
 import type { useMentions } from "./Mentions";
 
 /** Always this tall, however much is written: it scrolls inside. */
@@ -50,7 +50,7 @@ export function MessageBox({
 }) {
   const { value, ranges } = mentions.draft;
   const mirror = useRef<HTMLDivElement>(null);
-  const fieldStyle = `${compact ? TEXT_COMPACT : TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length ? "pt-1.5" : compact ? "pt-2" : "pt-3"}`;
+  const fieldStyle = `${compact ? TEXT_COMPACT : TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length || files.lastRemoved ? "pt-1.5" : compact ? "pt-2" : "pt-3"}`;
   const textEditedSinceRemove = useRef(false);
   const prevBody = useRef(body);
   const composingRef = useRef(false);
@@ -92,10 +92,15 @@ export function MessageBox({
         {...files.target}
         className={`@container relative rounded-2xl border bg-card transition-colors ${files.over ? "border-accent ring-1 ring-accent" : "border-line focus-within:border-dim/50"}`}
       >
+        <RemovedFileBar files={files} />
         {mentions.list}
         <div>
           {head}
-          <ChosenFiles files={files} className="ag-scroll max-h-36 overflow-y-auto overscroll-contain px-3 pt-3 pb-1" />
+          {(files.items.length > 0 || files.lastRemoved) && (
+            <div className="h-24">
+              <ChosenFiles files={files} fixedStrip className="ag-scroll h-18 overflow-x-auto overscroll-contain px-3 pt-3 pb-1" />
+            </div>
+          )}
           <div className="relative">
             <div
               ref={mirror}

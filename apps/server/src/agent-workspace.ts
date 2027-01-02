@@ -96,12 +96,13 @@ const repoName = (address: string) =>
 async function isProjectCheckout(app: FastifyInstance, dir: string, key: string, spaceId: string, projectId: string): Promise<boolean> {
   if (!(await remotesOf(dir)).some((url) => repoName(url) === repoName(key))) return false;
   const made = app.db
-    .select({ activity: agentTasks.activity })
+    .select({ activity: agentTasks.activity, repository: agentTasks.repository })
     .from(agentTasks)
     .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTasks.projectId, projectId), isNotNull(agentTasks.activity)))
     .orderBy(desc(agentTasks.updatedAt))
     .limit(100)
     .all()
+    .filter((r) => r.repository === null || repositoryKey(r.repository) === key)
     .flatMap((r) => r.activity?.commits ?? [])
     .filter((c) => COMMIT_RE.test(c.id) && c.title);
   if (!made.length) return false;
@@ -286,6 +287,7 @@ export async function listWorkspaceChanges(
     preferFallbackCommit?: boolean;
     /** Only the commits this task recorded: unrelated repository history stays off the list. */
     taskCommitsOnly?: boolean;
+    projectHistory?: boolean;
   } = {},
 ): Promise<WorkspaceChangesResponse> {
   let commit = validateCommit(opts.commit);
@@ -315,7 +317,7 @@ export async function listWorkspaceChanges(
   const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || opts.fallbackBranch || null;
   const base = await findBaseRef(resolvedRoot, branch);
 
-  let logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...(base ? [`${base}..HEAD`, "-20"] : ["-20"])])) ?? "";
+  let logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...(opts.projectHistory ? ["--all", "-100"] : base ? [`${base}..HEAD`, "-20"] : ["-20"])])) ?? "";
   if (!logRaw.trim() && base) {
     // Branch has no commits ahead of base (e.g. just merged or freshly branched): still expose recent branch history.
     logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", "-20"])) ?? "";
@@ -626,7 +628,9 @@ export async function resolveLocalWorkspace(
           eq(agents.ownerUserId, opts.viewerId), eq(agentTasks.ownerUserId, opts.viewerId), isNotNull(agentTasks.worktree)))
         .orderBy(desc(agentTasks.updatedAt)).all();
       for (const { dir } of own) {
-        if (dir && (opts.chat || opts.worktree === dir) && await isGitRepo(dir)) return path.resolve(dir);
+        if (!dir || !(opts.chat || opts.worktree === dir) || !(await isGitRepo(dir))) continue;
+        const key = opts.repository ? repositoryKey(opts.repository) : null;
+        if (!opts.chat || !key || await repoMatchesKey(dir, key)) return path.resolve(dir);
       }
       return null;
     }
@@ -662,7 +666,7 @@ export async function resolveLocalWorkspace(
     }
   }
 
-  if (opts.chat) return null;
+  if (opts.chat || opts.repository) return null;
 
   if (opts.projectId) {
     const recent = app.db

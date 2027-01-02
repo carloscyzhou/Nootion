@@ -33,16 +33,16 @@ const STATUS_META: Record<WorkspaceChangedFile["status"], { code: string; tone: 
 };
 
 /** Whose workspace: that of a task or a conversation; of one not begun yet ("new"), that of its project. */
-export type FileScope = { kind: "task"; id: string } | { kind: "chat"; id: string; projectId?: string | null };
+export type FileScope = { kind: "task"; id: string } | { kind: "chat"; id: string; projectId?: string | null; repository?: string; projectHistory?: boolean };
 
 const pathIn = (spaceId: string, scope: FileScope, what: string, query: Record<string, string | null | undefined> = {}) => {
-  const all = Object.entries({ ...query, ...(scope.kind === "chat" && scope.id === "new" ? { projectId: scope.projectId } : {}) }).filter(([, v]) => v) as [
+  const all = Object.entries({ ...query, ...(scope.kind === "chat" && scope.id === "new" ? { projectId: scope.projectId, repository: scope.repository, history: scope.projectHistory ? "1" : undefined } : {}) }).filter(([, v]) => v) as [
     string,
     string,
   ][];
   return spacePath(spaceId, `/${scope.kind}s/${scope.id}/${what}${all.length ? `?${new URLSearchParams(all)}` : ""}`);
 };
-const scopeKey = (scope: FileScope) => `${scope.kind}:${scope.id}:${(scope.kind === "chat" && scope.projectId) || ""}`;
+const scopeKey = (scope: FileScope) => `${scope.kind}:${scope.id}:${(scope.kind === "chat" && scope.projectId) || ""}:${(scope.kind === "chat" && scope.repository) || ""}:${scope.kind === "chat" && !!scope.projectHistory}`;
 
 /** All files of the workspace. */
 export const useWorkspaceTree = (spaceId: string, scope: FileScope, enabled = true) =>
@@ -201,6 +201,7 @@ export function WorkspaceFilesDrawer({
   onSelectTarget,
   onClose,
   onQuote,
+  repositoryPicker,
 }: {
   spaceId: string;
   scope: FileScope;
@@ -210,6 +211,7 @@ export function WorkspaceFilesDrawer({
   onClose: () => void;
   /** Puts the file, or the lines selected in it, into the message being written. */
   onQuote?: (text: string) => void;
+  repositoryPicker?: ReactNode;
 }) {
   const shown = useShown();
   const [viewport, setViewport] = useState(() => globalThis.innerWidth || 1024);
@@ -322,6 +324,7 @@ export function WorkspaceFilesDrawer({
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-card px-3">
           <FolderTree size={16} className="shrink-0 text-dim" aria-hidden />
           <h2 className="min-w-0 truncate text-sm font-semibold text-ink">{t("agents.files.workspace")}</h2>
+          {repositoryPicker}
           {changesQuery.data?.branch && (
             <Badge className="hidden shrink-0 font-mono @xl:inline-flex">
               <GitBranch size={12} className="mr-1" aria-hidden />

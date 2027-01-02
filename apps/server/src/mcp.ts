@@ -2758,7 +2758,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         name: res.agent.name,
         space: res.space,
         ...(res.resumed ? { resumed: true, openTasks: res.openTasks.map((x) => ({ task_id: x.id, title: x.title, status: x.status })) } : {}),
-        project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, pageIds: res.project.pageIds },
+        project: res.project && { id: res.project.id, name: res.project.name, repository: res.project.repository, repositories: res.project.repositories, pageIds: res.project.pageIds },
         rules: res.rules,
         team: res.team.map((a) => ({ agent_id: a.id, name: a.name, scope: a.scope, kind: a.kind, duty: a.duty, status: a.status })),
         next: "Pass as_agent in every tool that takes it: what you change is kept under your name. First read the shared memory: memory_list with scope user, then with the project_id or space_id you work in; write back with memory_write as you learn. Whenever your person gives you a task directly in this conversation, look up an existing card first (task_list): resume a paused one, rework a done one whose original requirements failed, continue a finished one for new follow-up, or steer one that is still open. Only when none fits, call task_create with start_now: true so it appears as in-progress on the Nootion board, call task_update_progress as you work, and task_submit when done (or delegate subtasks to the team with task_create). Otherwise, or once done, call agent_wait to listen for new work.",
@@ -2910,6 +2910,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         name: z.string().min(1).max(120),
         page_ids: z.array(z.string()).max(100).optional().describe("Pages every task of the project is about."),
         rules: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("How its tasks are done (Markdown), in the person's words. Not from a global agent."),
+        repositories: z.array(z.string().max(500)).max(20).optional().describe("All project repositories, with the default first."),
         repository: z.string().max(500).optional().describe('The repository its tasks are done in: "owner/name" or git URL. Not from a global agent.'),
         assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Default assignee agent ids for tasks in this project."),
         reviewer_agent_id: z.string().nullable().optional().describe("Default reviewer agent id for tasks in this project."),
@@ -2917,7 +2918,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       },
       annotations: write,
     },
-    async ({ name, page_ids, rules, repository, assignee_agent_ids, reviewer_agent_id, space_id }) => {
+    async ({ name, page_ids, rules, repository, repositories, assignee_agent_ids, reviewer_agent_id, space_id }) => {
       const sid = await resolveAgentSpace(space_id);
       return json(
         await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/projects`, {
@@ -2925,6 +2926,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(page_ids ? { pageIds: page_ids } : {}),
           ...(rules !== undefined ? { rules } : {}),
           ...(repository !== undefined ? { repository } : {}),
+          ...(repositories !== undefined ? { repositories } : {}),
           ...(assignee_agent_ids ? { assigneeAgentIds: assignee_agent_ids } : {}),
           ...(reviewer_agent_id !== undefined ? { reviewerAgentId: reviewer_agent_id } : {}),
         }),
@@ -2943,6 +2945,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         name: z.string().min(1).max(120).optional(),
         page_ids: z.array(z.string()).max(100).optional().describe("All the pages every task of the project is about."),
         rules: z.string().max(AGENT_MAX_BODY_CHARS).optional().describe("All of its rules (Markdown)."),
+        repositories: z.array(z.string().max(500)).max(20).optional().describe("All project repositories, with the default first."),
         repository: z.string().max(500).optional().describe('"owner/name", git URL, or empty for none.'),
         assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Default assignee agent ids for tasks in this project."),
         reviewer_agent_id: z.string().nullable().optional().describe("Default reviewer agent id for tasks in this project; null clears it."),
@@ -2951,7 +2954,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       },
       annotations: { ...write, idempotentHint: true },
     },
-    async ({ project_id, name, page_ids, rules, repository, assignee_agent_ids, reviewer_agent_id, archived, space_id }) => {
+    async ({ project_id, name, page_ids, rules, repository, repositories, assignee_agent_ids, reviewer_agent_id, archived, space_id }) => {
       const sid = await resolveAgentSpace(space_id);
       return json(
         await call("PATCH", `/spaces/${encodeURIComponent(sid)}/agents/projects/${encodeURIComponent(project_id)}`, {
@@ -2959,6 +2962,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(page_ids !== undefined ? { pageIds: page_ids } : {}),
           ...(rules !== undefined ? { rules } : {}),
           ...(repository !== undefined ? { repository } : {}),
+          ...(repositories !== undefined ? { repositories } : {}),
           ...(assignee_agent_ids !== undefined ? { assigneeAgentIds: assignee_agent_ids } : {}),
           ...(reviewer_agent_id !== undefined ? { reviewerAgentId: reviewer_agent_id } : {}),
           ...(archived !== undefined ? { archived } : {}),
@@ -3019,6 +3023,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         required_capabilities: z.array(z.string()).max(30).optional().describe("Capability tags required for this task."),
         file_ids: fileIdsParam,
         parent_task_id: z.string().nullable().optional(),
+        repository: z.string().max(500).optional().describe("A repository address from the project’s repositories list."),
         project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
         start_now: z.boolean().optional().describe("Set true when reporting work you are starting right now yourself: assigns the task to you and immediately claims it as in_progress on the board."),
         space_id: spaceParam,
@@ -3052,6 +3057,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
         ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
         ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
+        ...(args.repository !== undefined ? { repository: args.repository } : {}),
         ...(args.file_ids ? { fileIds: args.file_ids } : {}),
         ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
       });
@@ -3090,6 +3096,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         required_capabilities: z.array(z.string()).max(30).optional(),
         file_ids: fileIdsParam,
         parent_task_id: z.string().nullable().optional(),
+        repository: z.string().max(500).optional().describe("A repository address from the project’s repositories list."),
         project_id: z.string().nullable().optional().describe("The project it belongs to (see project_list): its pages, rules, repository and agents apply. A subtask is in its parent's unless said otherwise."),
         space_id: spaceParam,
         idempotency_key: idempotencyParam,
@@ -3117,6 +3124,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.required_capabilities ? { requiredCapabilities: args.required_capabilities } : {}),
           ...(args.parent_task_id !== undefined ? { parentTaskId: args.parent_task_id } : {}),
           ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
+        ...(args.repository !== undefined ? { repository: args.repository } : {}),
           ...(args.file_ids ? { fileIds: args.file_ids } : {}),
           ...(args.idempotency_key ? { idempotencyKey: args.idempotency_key } : {}),
         }),
@@ -3540,6 +3548,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         assignee_agent_id: z.string().nullable().optional(),
         assignee_agent_ids: z.array(z.string()).max(20).optional().describe("Several agents the task is given to: any of them may claim it."),
         reviewer_agent_id: z.string().nullable().optional(),
+        repository: z.string().max(500).optional().describe("Selects a configured repository before the task starts."),
         project_id: z.string().nullable().optional().describe("Moves the task to this project; null takes it out."),
         priority: z.enum(AGENT_TASK_PRIORITIES).optional(),
         title: z.string().min(1).max(300).optional(),
@@ -3569,6 +3578,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.assignee_agent_ids ? { assigneeAgentIds: args.assignee_agent_ids } : {}),
           ...(args.reviewer_agent_id !== undefined ? { reviewerAgentId: args.reviewer_agent_id } : {}),
           ...(args.project_id !== undefined ? { projectId: args.project_id } : {}),
+          ...(args.repository !== undefined ? { repository: args.repository } : {}),
           ...(args.priority !== undefined ? { priority: args.priority } : {}),
           ...(args.title !== undefined ? { title: args.title } : {}),
           ...(args.description !== undefined ? { description: args.description } : {}),

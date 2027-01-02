@@ -1337,6 +1337,31 @@ describe("conversations", () => {
     for (let n = 1; n <= 12; n++) expect((await call("project_create", { as_agent, name: `P${n}` })).error).toBe(false);
   });
 
+  it("keeps each project task and conversation on its selected repository", async () => {
+    const { call } = await talks(admin);
+    const { id: agentId, token } = await globalAgent(admin, "Runner");
+    const { project } = (await call("project_create", { as_agent: "me", name: "Code", repository: "acme/site" })).json();
+    expect(project.repositories).toEqual(["acme/site"]);
+    const repositories = ["acme/site", "acme/api"];
+    expect((await call("project_update", { as_agent: "me", project_id: project.id, repositories })).json().project.repositories).toEqual(repositories);
+
+    const saved = await call("task_create", {
+      as_agent: "me", project_id: project.id, repository: "acme/api", title: "API", acceptance_criteria: "- ok",
+    });
+    expect(saved.json().task.project.repository).toBe("acme/api");
+    expect((await call("task_create", {
+      as_agent: "me", project_id: project.id, repository: "acme/unlinked", title: "Other", acceptance_criteria: "- ok",
+    })).text).toContain("unknown_repository");
+
+    const { chat } = (await admin.post(url("/chats"), { agentId, projectId: project.id, repository: "acme/api" })).json();
+    expect(chat.repository).toBe("acme/api");
+    expect((await admin.post(url("/chats"), { agentId, projectId: project.id, repository: "acme/unlinked" })).statusCode).toBe(400);
+    await call("project_update", { as_agent: "me", project_id: project.id, repositories: ["acme/next", ...repositories] });
+    expect((await taskOf(saved.json().task.id)).project?.repository).toBe("acme/api");
+    const context = await app.inject({ url: url(`/chats/${chat.id}/context`), headers: { authorization: `Bearer ${token}` } });
+    expect(context.json().context.projectRepository).toBe("acme/api");
+  });
+
   it("are changed by the person themself through MCP: their own, and any of them as an owner of the space", async () => {
     const [{ call }, hers] = [await talks(admin), await talks(lea)];
     // Made by the person, with its rules and repository, which used to be left out without a word.
