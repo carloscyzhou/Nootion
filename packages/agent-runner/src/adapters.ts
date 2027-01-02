@@ -11,7 +11,10 @@ import {
   MEMORY_RULES,
   SKILL_RULES,
   PROGRESS_RULES,
+  choiceOptionLabels,
   formatRequestedSkills,
+  readAgentChoices,
+  type AgentChoiceQuestion,
   type AgentContextPack,
   type AgentKind,
   type AgentPlan,
@@ -104,6 +107,7 @@ export interface CliQuestion {
   options?: string[];
   recommended?: string;
   defaultAction?: string;
+  questions?: AgentChoiceQuestion[];
 }
 
 export type AgentExecutor = (input: CliExecutionInput) => Promise<CliExecutionResult>;
@@ -167,7 +171,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
     "You are run by Nootion's runner, for this one task, and already are a registered agent: never call agent_register or agent_wait. The runner claims and submits the task.",
     input.mode === "review"
       ? `You are acting as an INDEPENDENT REVIEWER for Task "${task.title}" (${task.id}). Inspect the implementation and acceptance criteria, then output a JSON block {"verdict":"approve"|"request_changes","comment":"..."} at the end.`
-      : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
+      : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block. One question: {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Several: {"questions":[{"id":"q1","question":"...","options":[{"label":"...","description":"...","recommended":true}],"multiSelect":false,"allowCustom":true}],"default_action":"..."}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     DESIGN_RULES,
     ...(input.mode === "implement" ? [PROGRESS_RULES, EFFICIENCY_RULES] : []),
     ...(input.contextPack.rules ? ["", "## Rules (this person's global rules, then the project's)", input.contextPack.rules] : []),
@@ -355,25 +359,17 @@ export const testsIn = (text: string): string | undefined => /^[\s>*#_-]*(?:test
 
 /** The question a command line ended with, when it can't go on. */
 export function parseQuestion(text: string): CliQuestion | undefined {
-  const start = text.search(/\{\s*"question"\s*:/);
-  if (start < 0) return undefined;
-  for (let end = text.indexOf("}", start); end >= 0; end = text.indexOf("}", end + 1)) {
-    try {
-      const q = JSON.parse(text.slice(start, end + 1)) as { question?: unknown; options?: unknown; recommended?: unknown; default_action?: unknown };
-      if (typeof q.question !== "string" || !q.question.trim()) return undefined;
-      const said = (v: unknown, max: number) => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : undefined);
-      const options = Array.isArray(q.options) ? q.options.flatMap((o) => said(o, 300) ?? []).slice(0, 8) : [];
-      return {
-        body: q.question.trim().slice(0, 8000),
-        ...(options.length ? { options } : {}),
-        recommended: said(q.recommended, 300),
-        defaultAction: said(q.default_action, 500),
-      };
-    } catch {
-      // A brace inside it: on to the next one.
-    }
-  }
-  return undefined;
+  const parsed = readAgentChoices(text);
+  if (!parsed) return undefined;
+  const first = parsed.questions[0]!;
+  const options = choiceOptionLabels(parsed.questions);
+  return {
+    body: (parsed.questions.length === 1 ? first.question : parsed.questions.map((question, index) => `${index + 1}. ${question.question}`).join("\n")).slice(0, 8000),
+    ...(options.length ? { options } : {}),
+    recommended: parsed.recommended ?? first.options.find((option) => option.recommended)?.label,
+    defaultAction: parsed.defaultAction,
+    questions: parsed.questions,
+  };
 }
 
 /** Parses token, context window, and cost usage from CLI JSON/text output when available (§7.9). */

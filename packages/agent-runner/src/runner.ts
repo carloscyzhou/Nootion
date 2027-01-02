@@ -1875,8 +1875,8 @@ export class AgentRunner {
     const boundary = ctx.messages.find((m) => pending.has(m.id))?.seq ?? firstSeq;
     let before = ctx.messages.filter((m) => !pending.has(m.id) && !ids.has(m.id) && (m.seq < now.seq || (m.fromType !== "human" && !m.id.startsWith(CHAT_WAKEUP_PREFIX))));
     const compact = now.body.trim() === CHAT_COMPACT;
-    const reply = (body: string, fileIds: string[] = []) =>
-      this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}` });
+    const reply = (body: string, fileIds: string[] = [], questions?: AgentMessageInfo["choices"]) =>
+      this.api<{ message?: AgentMessageInfo }>("POST", `${url}/messages`, { replyToId: message.id, body: body.slice(0, 19_000) || say("收到。", "Got it."), fileIds, idempotencyKey: `answer-${message.id}`, ...(questions?.length ? { questions } : {}) });
     const effectiveChatLimit = resolveTrustedLimit(ctx.chat.contextLimit, tune.model);
     const autoCompactEval = evaluateChatAutoCompact({
       mode: ctx.chat.autoCompactMode,
@@ -2018,7 +2018,7 @@ export class AgentRunner {
     // Pictures and files it names by their place on this computer are shown in Nootion too.
     const shown = await sendLinked(said, cwd, AGENT_MAX_FILES, (file) => this.upload(spaceId, file), (file, err) => this.log("warn", `Couldn't send "${path.basename(file)}": ${err.message}`));
     signal.throwIfAborted();
-    const sent = await reply(shown.text, shown.fileIds);
+    const sent = await reply(shown.text, shown.fileIds, answer.questions);
     // It ended by itself: the step it was at is done, those it never came to stay open.
     const plan = liveTools.findIndex((u) => u.id === PLAN_TOOL_ID);
     if (plan >= 0) {

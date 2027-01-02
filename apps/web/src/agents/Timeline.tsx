@@ -8,6 +8,7 @@ import {
   intlLocale,
   isMessageKey,
   t,
+  visibleChoiceBody,
   type AgentEventInfo,
   type AgentFile,
   type AgentMessageInfo,
@@ -915,7 +916,7 @@ function MessageItem({ message: m, since, talk, showTask, onReply }: { message: 
           <>
             <div className="mt-2">
               <Clamp max={openQuestion ? 320 : 110}>
-                <RichText text={isRounds(m.body) ? t("agents.question.rounds") : m.body} className="text-sm" />
+                <RichText text={isRounds(m.body) ? t("agents.question.rounds") : visibleChoiceBody(m.body)} className="text-sm" />
               </Clamp>
             </div>
             <FileList files={m.files} className="mt-2" />

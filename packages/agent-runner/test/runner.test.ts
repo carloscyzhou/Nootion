@@ -702,8 +702,15 @@ describe("@nootion/agent-runner security, CLI adapters, and git worktree isolati
         options: ["a", "b"],
         recommended: "a",
         defaultAction: "Take a",
+        questions: [{ id: "q1", question: "Use {a} or {b}?", options: [{ label: "a", recommended: true }, { label: "b" }], allowCustom: true }],
       },
     );
+    expect(parseQuestion('Need two picks.\n```json\n{"questions":[{"id":"curve","question":"Which curve?","options":[{"label":"Token","recommended":true},"Quota"]},{"id":"heat","question":"Which chart?","options":["Heat","Scatter"],"multiSelect":true}]}\n```')).toMatchObject({
+      body: "1. Which curve?\n2. Which chart?",
+      options: ["Token", "Quota"],
+      recommended: "Token",
+      questions: [{ id: "curve" }, { id: "heat", multiSelect: true }],
+    });
     expect(parseQuestion("No question here")).toBeUndefined();
   });
 });

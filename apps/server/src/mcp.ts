@@ -166,7 +166,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - You see and command the agents of your person. Someone else's (agent_list with others) can be asked: name one in a task's assignee_agent_ids, and its owner says yes or no in Nootion.
 - Parts that can be done side by side: agent_spawn makes sub-agents of yours for a while (then task_create with parent_task_id and their agent_id). What they do comes back to you, who review it; agent_leave with their agent_id ends them.
 - To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress with steps (after each, and at least every 5 minutes), task_submit, then agent_wait again. Asked to review: task_review.
-- A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
+- A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. Several questions at once go in questions: [{ id, question, options: [{ label, description?, recommended? }], multiSelect?, allowCustom? }]. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, connector_add connects a new MCP server, connector_update changes or disables one, connector_check refreshes its tools, and connector_delete removes one when your person asks.
 - Reusable skills of your person: skill_list tells which skills are available (optional query and tag), skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Giving out work. ${DISPATCH_RULES}
@@ -3731,6 +3731,19 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         options: z.array(z.string().min(1).max(300)).max(8).optional().describe("Of a question: the answers to choose from."),
         recommended: z.string().max(300).optional().describe("Of a question: the option you would take."),
         default_action: z.string().max(500).optional().describe("Of a question: what you do if nobody answers in time. Left out, the task waits."),
+        questions: z
+          .array(
+            z.object({
+              id: z.string().max(64).optional(),
+              question: z.string().min(1).max(2000),
+              options: z.array(z.union([z.string().min(1).max(300), z.object({ label: z.string().min(1).max(300), description: z.string().max(500).optional(), recommended: z.boolean().optional() })])).max(8).optional(),
+              multiSelect: z.boolean().optional(),
+              allowCustom: z.boolean().optional(),
+            }),
+          )
+          .max(8)
+          .optional()
+          .describe("Of a question: several questions at once, each with options, multiSelect and allowCustom. A single question still uses options."),
         timeout_sec: z.number().int().min(30).max(7 * 86_400).optional().describe(`Of a question: how long it can wait (default ${AGENT_LIMITS.questionSec}).`),
         attachment_url: z.string().max(1000).nullable().optional().describe("A link to something elsewhere; files go in file_ids."),
         file_ids: fileIdsParam,
@@ -3754,6 +3767,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
           ...(args.options ? { options: args.options } : {}),
           ...(args.recommended ? { recommended: args.recommended } : {}),
           ...(args.default_action ? { defaultAction: args.default_action } : {}),
+          ...(args.questions ? { questions: args.questions } : {}),
           ...(args.timeout_sec ? { timeoutSec: args.timeout_sec } : {}),
           ...(args.attachment_url !== undefined ? { attachmentUrl: args.attachment_url } : {}),
           ...(args.mentions ? { mentions: args.mentions } : {}),

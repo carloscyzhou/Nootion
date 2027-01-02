@@ -134,6 +134,11 @@ describe("what was said in a conversation", () => {
   it("an answer is told apart from what it asks to be made", () => {
     const block = '```json\n{"tasks":[{"title":"Build","agents":["B"]}]}\n```';
     expect(readChatAnswer(`Fine.\n\n${block}`, "m1")).toMatchObject({ text: "Fine.", actions: { messageId: "m1", tasks: [{ title: "Build", agents: ["B"], priority: "medium", after: [] }], taskUpdates: [], memory: [] } });
+    expect(readChatAnswer('Pick one.\n```json\n{"questions":[{"id":"q1","question":"Curve?","options":[{"label":"Token","recommended":true},"Quota"]}]}\n```', "m3")).toMatchObject({
+      text: "Pick one.",
+      actions: null,
+      questions: [{ id: "q1", question: "Curve?", options: [{ label: "Token", recommended: true }, { label: "Quota" }], allowCustom: true }],
+    });
     expect(readChatAnswer("Fine.\n{\"memory\":[{\"kind\":\"habit\",\"title\":\"T\",\"body\":\"B\"}]}", "m1").actions!.memory).toHaveLength(1);
     const updateBlock = '```json\n{"taskUpdates":[{"taskId":"t-done-1","appendDescription":"Add export","appendAcceptance":"- [ ] Export works","message":"Continue on this","reopen":true}]}\n```';
     expect(readChatAnswer(`Continuing existing task.\n\n${updateBlock}`, "m2")).toMatchObject({
@@ -147,7 +152,7 @@ describe("what was said in a conversation", () => {
     });
     // Shown as it is, rather than lost: broken, of another kind, or in the middle of what is explained.
     for (const text of ['Fine.\n```json\n{"tasks":[{"title":\n```', 'Like this:\n```json\n{"a":1}\n```', `${block}\nThat is how it looks.`]) {
-      expect(readChatAnswer(text, "m1")).toEqual({ text, actions: null });
+      expect(readChatAnswer(text, "m1")).toEqual({ text, actions: null, questions: null });
     }
   });
 });

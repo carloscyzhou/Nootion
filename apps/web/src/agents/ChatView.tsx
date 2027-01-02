@@ -1,5 +1,6 @@
 import { fillIn, haveAlready } from "./chatPoll";
 import { ChatOutputs, chatOutputs } from "./ChatOutputs";
+import { ChoiceCard } from "./ChoiceCard";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -54,6 +55,8 @@ import {
   t,
   unanswered,
   chatTurnOf,
+  pendingChoices,
+  visibleChoiceBody,
   type AgentChatActivity,
   type AgentChatBranchInfo,
   type AgentChatInfo,
@@ -1414,6 +1417,7 @@ function Conversation({
   }, []);
   /** The message said over again, with its words while they are changed. */
   const [rewindTarget, setRewindTarget] = useState<AgentMessageInfo | null>(null);
+  const [dismissedChoice, setDismissedChoice] = useState<string | null>(null);
   const rewindPrevDraft = useRef<{ text: string; quotes: ChatQuote[] } | null>(null);
   useEffect(() => {
     setRewindTarget(null);
@@ -1736,6 +1740,8 @@ function Conversation({
     });
   }, [messages]);
   const waiting = !!answered;
+  const pendingChoice = canEdit && !waiting ? pendingChoices(messages) : null;
+  const showChoice = !!pendingChoice && dismissedChoice !== pendingChoice.message.id;
   const hasActiveTurn = chatSendModeVisible(answered, chat?.agentId, liveReplyToId, optimisticById.get(answered?.id ?? "")?.status === "failed");
   /** Remembered default send mode across sessions without interrupting with a modal. */
   const [mode, setMode] = useKept<"queue" | "interrupt">("nootion-chat-send-mode", "queue");
@@ -2024,6 +2030,21 @@ function Conversation({
     updateBottomDistance(0);
     setOptimistic((prev) => [...prev, opt]);
     submitOptimistic(opt, hasActiveTurn && sendMode === "interrupt");
+  };
+  /** Sends the card answers as the next chat message, so the agent can go on. */
+  const sendChoice = (text: string) => {
+    if (!text.trim() || !chat) return;
+    const opt: OptimisticMessage = {
+      tempId: `opt-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      body: text,
+      files: [],
+      mode: "queue",
+      createdAt: new Date().toISOString(),
+      status: "sending",
+    };
+    updateBottomDistance(0);
+    setOptimistic((prev) => [...prev, opt]);
+    submitOptimistic(opt, false);
   };
 
   const retryOptimistic = (opt: OptimisticMessage) => {
@@ -2753,6 +2774,15 @@ function Conversation({
                     setQueueNotice(null);
                   }}
                 />
+                {showChoice && pendingChoice && (
+                  <ChoiceCard
+                    key={pendingChoice.message.id}
+                    questions={pendingChoice.questions}
+                    busy={say.isPending}
+                    onSubmit={sendChoice}
+                    onDismiss={() => setDismissedChoice(pendingChoice.message.id)}
+                  />
+                )}
                 {chat && queuedPeople.length > 0 && (
                   <PendingQueueBar
                     items={queuedPeople}
@@ -3744,7 +3774,7 @@ export const Said = memo(function Said({
     }
     const receipt = isReceipt(m);
     if (receipt) return <ReceiptCard message={m} tasks={tasks} />;
-    const markdown = withoutAsides(m.body, m.activity);
+    const markdown = withoutAsides(visibleChoiceBody(m.body), m.activity);
     return (
       <li className="ag-chat-item group space-y-2" data-chat-message="agent">
         <div className="flex h-6 items-center gap-2 text-xs text-dim">
