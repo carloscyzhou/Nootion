@@ -42,7 +42,7 @@ import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
-import { api } from "../lib/api";
+import { api, LIVE_TIMEOUT_MS } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
@@ -139,26 +139,26 @@ export function AgentsPage() {
   const agents = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id],
-      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1&others=1")),
+      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1&others=1"), { timeoutMs: LIVE_TIMEOUT_MS }),
     })),
   });
   const tasks = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "tasks"],
-      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"))).tasks,
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"), { timeoutMs: LIVE_TIMEOUT_MS })).tasks,
       placeholderData: keepPreviousData,
     })),
   });
   const projects = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "projects"],
-      queryFn: async () => (await api<{ projects: AgentProject[] }>(spacePath(w.id, "/projects"))).projects,
+      queryFn: async () => (await api<{ projects: AgentProject[] }>(spacePath(w.id, "/projects"), { timeoutMs: LIVE_TIMEOUT_MS })).projects,
     })),
   });
   const chats = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "chats"],
-      queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(w.id, "/chats"))).chats,
+      queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(w.id, "/chats"), { timeoutMs: LIVE_TIMEOUT_MS })).chats,
     })),
   });
   const selected = params.get("task");

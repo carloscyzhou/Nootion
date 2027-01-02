@@ -39,7 +39,13 @@ export const useOnline = () => useSyncExternalStore(subscribe, isOnline);
 /** Status codes of a reverse proxy whose server is down: same as being offline. */
 const GATEWAY_ERRORS = new Set([502, 503, 504]);
 
-export async function api<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
+/**
+ * For what is asked again and again: a phone that slept or changed network can leave a request without an answer for
+ * good, and every later refresh of the same thing waits for it.
+ */
+export const LIVE_TIMEOUT_MS = 15_000;
+
+export async function api<T>(path: string, init: { method?: string; body?: unknown; timeoutMs?: number } = {}): Promise<T> {
   return (await request<T>(path, init)).data as T;
 }
 
@@ -51,7 +57,7 @@ export function apiIfChanged<T>(path: string, etag: string | null | undefined) {
   return request<T>(path, { etag });
 }
 
-async function request<T>(path: string, init: { method?: string; body?: unknown; etag?: string | null }): Promise<{ data: T | null; etag: string | null }> {
+async function request<T>(path: string, init: { method?: string; body?: unknown; etag?: string | null; timeoutMs?: number }): Promise<{ data: T | null; etag: string | null }> {
   let res: Response;
   const headers: Record<string, string> = {};
   if (init.body !== undefined) headers["content-type"] = "application/json";
@@ -62,6 +68,7 @@ async function request<T>(path: string, init: { method?: string; body?: unknown;
       credentials: "same-origin",
       headers,
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+      ...(init.timeoutMs ? { signal: AbortSignal.timeout(init.timeoutMs) } : {}),
     });
   } catch {
     setReachable(false);

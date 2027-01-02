@@ -69,7 +69,7 @@ import {
 import { Avatar } from "../components/Avatar";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { Popover } from "../database/Popover";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, LIVE_TIMEOUT_MS } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
 import { usePaneSearchParams, useShown } from "../lib/shown";
@@ -1367,7 +1367,7 @@ function Conversation({
     queryKey: ["agents", spaceId, "chat", chat?.id],
     queryFn: async () => {
       const prev = qc.getQueryData<Read>(["agents", spaceId, "chat", chat!.id]);
-      const latest = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`));
+      const latest = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`), { timeoutMs: LIVE_TIMEOUT_MS });
       if (!prev || prev.latestSeq == null) return latest;
       const bridge: AgentMessageInfo[] = [];
       const bridgeTasks: Record<string, AgentTaskInfo[]> = {};
@@ -1375,7 +1375,7 @@ function Conversation({
       if (latest.oldestSeq != null && latest.oldestSeq > prev.latestSeq) {
         let cursor = prev.latestSeq;
         for (let step = 0; step < 20; step++) {
-          const page = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${cursor}`));
+          const page = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${cursor}`), { timeoutMs: LIVE_TIMEOUT_MS });
           if (!page.messages.length) break;
           bridge.push(...page.messages);
           Object.assign(bridgeTasks, page.tasks);
@@ -1389,13 +1389,13 @@ function Conversation({
       return { ...latest, ...reconciled };
     },
     enabled: !!chat,
-    // News come by themselves; this only makes up for a lost one.
+    // News come by themselves; this makes up for a lost one, and for an old offline copy answered while the network was away.
     refetchOnWindowFocus: true,
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return false;
       if (data.chat.waiting || optimistic.some((opt) => opt.status === "sending")) return 1000;
-      return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
+      return 10_000;
     },
   });
   const chatStamp = chat

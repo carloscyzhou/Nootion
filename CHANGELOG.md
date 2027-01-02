@@ -36,6 +36,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: a conversation keeps itself up to date after a phone slept or changed network. A request left without an
+  answer held back every later refresh until the page was reloaded.
+- AI agents, on a phone: the end of a task can be scrolled to. The spring at the bottom no longer brings the header back.
 - AI agents: conversations and tasks show every progress line of Claude Code again, not only the first. It sends most of
   them as marked thinking blocks, which the runner dropped; private reasoning stays out.
 - AI agents: a rule said in plain words goes into the global or project rules when asked ("no paging! Put that in the global

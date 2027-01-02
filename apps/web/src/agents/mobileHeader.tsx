@@ -191,11 +191,15 @@ export function MobileHeaderProvider({ resetKey, children }: { resetKey: string;
     lastClientHeightRef.current = 0;
   }, []);
 
-  const reportScroll = useCallback((scrollTop: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number; upThreshold?: number }) => {
+  const reportScroll = useCallback((reported: number, opts?: { programmatic?: boolean; scrollHeight?: number; clientHeight?: number; upThreshold?: number }) => {
     if (typeof window !== "undefined" && window.innerWidth >= 768) {
       if (compactRef.current) setCompact(false);
       return;
     }
+    // iOS scrolls past both ends and springs back. At the bottom that looked like a swipe up, and the header came back over the last lines.
+    const scrollTop = opts?.scrollHeight != null && opts.clientHeight != null
+      ? Math.max(0, Math.min(reported, opts.scrollHeight - opts.clientHeight))
+      : reported;
     // Height changes from collapsing the header would otherwise look like a scroll and eat the next swipe.
     // A real swipe that happens together with that resize is still applied.
     if (opts?.clientHeight != null) {
