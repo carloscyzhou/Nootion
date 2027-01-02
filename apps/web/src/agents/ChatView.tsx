@@ -2808,7 +2808,7 @@ function Conversation({
                   onSend={send}
                   head={
                     rewindTarget || quotes.length > 0 ? (
-                      <div className="space-y-1.5 px-3 pt-2.5">
+                      <div className="space-y-1.5 px-3 pt-2.5 pb-1">
                         {rewindTarget && (
                           <div
                             className="flex h-7 items-center gap-2 rounded-lg border border-line bg-fill px-2.5 text-xs text-dim"
@@ -2940,18 +2940,6 @@ function Conversation({
                   }
                   actions={
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {rewindTarget && (
-                        <button
-                          type="button"
-                          onClick={cancelRewind}
-                          title={t("agents.chat.undoRewind")}
-                          className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-line bg-card px-2.5 text-xs font-medium whitespace-nowrap text-ink transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-                          data-chat-rewind-undo=""
-                        >
-                          <Undo2 size={14} className="shrink-0 text-dim" aria-hidden />
-                          <span>{t("agents.chat.undoRewind")}</span>
-                        </button>
-                      )}
                       {asr.enabled && <VoiceInputButton state={voice.state} onClick={voice.toggle} data-chat-voice="" />}
                       <SendButton label={t("agents.message.send")} disabled={!ready} onClick={send} data-chat-send="" />
                     </div>

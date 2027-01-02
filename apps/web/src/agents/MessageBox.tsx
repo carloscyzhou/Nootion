@@ -50,7 +50,7 @@ export function MessageBox({
 }) {
   const { value, ranges } = mentions.draft;
   const mirror = useRef<HTMLDivElement>(null);
-  const fieldStyle = `${compact ? TEXT_COMPACT : TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length || files.lastRemoved ? "pt-1.5" : compact ? "pt-2" : "pt-3"}`;
+  const fieldStyle = `${compact ? TEXT_COMPACT : TEXT} whitespace-pre-wrap [overflow-wrap:break-word] ${head || files.items.length || files.lastRemoved ? "pt-2.5" : "pt-3"}`;
   const textEditedSinceRemove = useRef(false);
   const prevBody = useRef(body);
   const composingRef = useRef(false);
@@ -152,7 +152,7 @@ export function MessageBox({
             />
           </div>
         </div>
-        <div className={`flex items-center gap-1.5 px-3 ${compact ? "h-10 pb-1.5" : "h-11 pb-2"}`}>
+        <div className="flex h-12 items-center gap-1.5 px-3">
           <AttachButton files={files} />
           <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto px-0.5 py-1 [scrollbar-width:none]">{tools}</div>
           {actions}

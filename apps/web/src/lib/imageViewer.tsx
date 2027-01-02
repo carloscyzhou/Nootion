@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ChevronLeft, ChevronRight, ExternalLink, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, X } from "lucide-react";
 import { t } from "@nootion/shared";
 import { useClosing } from "../components/ui";
 import { leaveEditor } from "./focus";
@@ -8,20 +8,38 @@ import { NO_ZOOM, zoomAt, type Point, type Zoom } from "../editor/imageZoom";
 
 export type ViewerImage = { src: string; alt: string };
 
+function imgToPngBlob(el: HTMLImageElement): Promise<Blob> {
+  const width = el.naturalWidth || el.width;
+  const height = el.naturalHeight || el.height;
+  if (!width || !height) return Promise.reject(new Error("empty image"));
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  canvas.getContext("2d")!.drawImage(el, 0, 0, width, height);
+  return new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("png"))), "image/png"));
+}
+
 /**
  * Puts the image itself on the clipboard (as PNG, the type every app pastes), for pasting into other apps.
- * The blob is handed over as a promise so the click still counts as the user's gesture (Safari, WebKit webviews).
+ * The blob is handed over as a promise so the click/shortcut still counts as the user's gesture (Safari, WebKit webviews).
  */
-export function copyImage(src: string): Promise<void> {
+export function copyImage(src: string, imgEl?: HTMLImageElement | null): Promise<void> {
   const png = (async () => {
-    const blob = await (await fetch(src, { credentials: "include" })).blob();
-    if (blob.type === "image/png") return blob;
-    const bitmap = await createImageBitmap(blob);
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
-    return new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("png"))), "image/png"));
+    try {
+      const res = await fetch(src, { credentials: "include" });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const blob = await res.blob();
+      if (blob.type === "image/png") return blob;
+      const bitmap = await createImageBitmap(blob);
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+      return await new Promise<Blob>((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("png"))), "image/png"));
+    } catch (err) {
+      if (imgEl?.complete && imgEl.naturalWidth > 0) return imgToPngBlob(imgEl);
+      throw err;
+    }
   })();
   return navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 }
@@ -56,6 +74,9 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
   // Full size: the image at its own size, to scroll around in (when it is bigger than the screen).
   const [full, setFull] = useState(false);
   const [bigger, setBigger] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copiedTimer = useRef<number | null>(null);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const img = useRef<HTMLImageElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const image = images[index]!;
@@ -81,8 +102,28 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
     return () => window.removeEventListener("resize", measure);
   }, [index, measure]);
 
-  // The page behind loses the caret, and the phone its keyboard (#111).
-  useEffect(() => leaveEditor(), []);
+  const handleCopy = useCallback(() => {
+    void copyImage(image.src, img.current)
+      .then(() => {
+        setCopied(true);
+        if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
+        copiedTimer.current = window.setTimeout(() => setCopied(false), 1800);
+      })
+      .catch(() => undefined);
+  }, [image.src]);
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
+    };
+  }, []);
+
+  // The page behind loses the caret, selection, and the phone its keyboard (#111).
+  useEffect(() => {
+    leaveEditor();
+    window.getSelection()?.removeAllRanges();
+    dialogRef.current?.focus();
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -90,8 +131,7 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
       else if (e.key === "ArrowLeft" && many) go(-1);
       else if (e.key === "ArrowRight" && many) go(1);
       else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
-        if (window.getSelection()?.toString()) return;
-        void copyImage(image.src).catch(() => undefined);
+        handleCopy();
       } else return;
       e.preventDefault();
       e.stopPropagation();
@@ -104,7 +144,7 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
       window.removeEventListener("keydown", onKey, true);
       document.body.style.overflow = overflow;
     };
-  }, [close, go, image.src, many]);
+  }, [close, go, handleCopy, many]);
 
   // Full size: starts on the middle of the image.
   useLayoutEffect(() => {
@@ -226,6 +266,8 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
   const button = "flex h-10 w-10 items-center justify-center rounded-full bg-black/40 text-white/85 transition hover:bg-black/70 hover:text-white";
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label={image.alt || t("imageViewer.close")}
@@ -281,6 +323,9 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
         )}
         {image.alt && <span className="min-w-0 truncate text-sm text-white/70">{image.alt}</span>}
         <div className="pointer-events-auto ml-auto flex gap-2">
+          <button type="button" className={button} onClick={handleCopy} title={t("common.copy")} aria-label={t("common.copy")}>
+            {copied ? <Check size={18} /> : <Copy size={18} />}
+          </button>
           <a className={button} href={image.src} target="_blank" rel="noopener noreferrer" title={t("imageViewer.open")} aria-label={t("imageViewer.open")}>
             <ExternalLink size={18} />
           </a>
