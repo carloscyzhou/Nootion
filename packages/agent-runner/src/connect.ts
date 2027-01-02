@@ -140,15 +140,8 @@ export async function prepareMcp(c: SavedConnection, home: string, cliConfigDir?
   if (settings) {
     try {
       const text = textOf(settings.file);
-      if (cliConfigDir) {
-        const next = settings.change(text);
-        if (next !== text) writePrivate(settings.file, next);
-      } else if (!text.includes(c.token)) {
-        return say(
-          `${settings.file} 里没有这个 Agent 的 ${MCP_NAME}：请在 Nootion 里重新复制连接命令运行，或把它登录为独立账号`,
-          `${settings.file} has no ${MCP_NAME} of this agent: run the connect command of Nootion again, or sign it in as an account of its own`,
-        );
-      }
+      const next = settings.change(text);
+      if (next !== text) writePrivate(settings.file, next);
     } catch (err) {
       // Of a file that can't be parsed, never what is in it.
       const why = err instanceof SyntaxError ? say("不是有效的 JSON", "it isn't valid JSON") : (err as NodeJS.ErrnoException).code;
