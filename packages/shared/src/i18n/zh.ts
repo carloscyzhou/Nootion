@@ -4635,4 +4635,7 @@ export const zh: Catalogue = {
   "latex.outline": "文档大纲",
   "latex.outlineEmpty": "当前文件暂无章节标题",
   "latex.resizeOutline": "调整文档大纲高度",
+  "latex.recompile": "重新编译",
+  "latex.staleBanner": "当前 PDF 已过期，请重新编译",
+  "latex.staleBannerFrom": "当前 PDF 已过期（来自 {file}），请重新编译",
 };

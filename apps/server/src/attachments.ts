@@ -1,12 +1,13 @@
 import type { FastifyReply } from "fastify";
 import * as Y from "yjs";
 import type { Db } from "./db/index.js";
-import { agentFiles, attachments } from "./db/schema.js";
+import { agentFiles, attachments, latexProjects } from "./db/schema.js";
 import { attachmentIdFromUrl, t } from "@nootion/shared";
 import type { ProseMirrorNode } from "./collab.js";
 import { fileStore, isFileBusy } from "./files.js";
 import { removeThumbnails } from "./thumbnails.js";
 import { latexFileIds } from "./latex.js";
+import { cleanOrphanLatexCaches } from "./latex-engine.js";
 
 export type AttachmentRow = typeof attachments.$inferSelect;
 
@@ -140,9 +141,11 @@ export function cleanOrphanFiles(db: Db, dataDir: string): Promise<number> {
     const store = fileStore(dataDir);
     const ids: string[] = [];
     for await (const f of store.list()) ids.push(f.id);
-    if (!ids.length) return 0;
     // A file whose writing just ended gets its row in the same turn: let that turn finish, then read the rows.
     await new Promise((r) => setImmediate(r));
+    const liveLatexPages = new Set(db.select({ id: latexProjects.pageId }).from(latexProjects).all().map((r) => r.id));
+    await cleanOrphanLatexCaches(dataDir, liveLatexPages);
+    if (!ids.length) return 0;
     const known = new Set(
       [...db.select({ id: attachments.id }).from(attachments).all(), ...db.select({ id: agentFiles.id }).from(agentFiles).all(), ...latexFileIds(db)].map((r) => r.id),
     );

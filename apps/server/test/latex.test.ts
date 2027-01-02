@@ -15,7 +15,7 @@ import { isFileId, uploadsDir } from "../src/files.js";
 import { unifiedDiff } from "../src/latex.js";
 import { LATEX_COLLAB_FIELD, latexCollabDocName, latexCommentAnchor, parseLatexCollabDocName, parseLatexCommentAnchor } from "@nootion/shared";
 import { applyTextDiffToYText } from "../src/collab.js";
-import { compileLatex } from "../src/latex-engine.js";
+import { compileLatex, latexCacheDir, latexCacheRoot } from "../src/latex-engine.js";
 import { parseBibLog, parseLatexLog, parseSynctex, synctexForward, synctexReverse } from "../src/latex-parse.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -488,5 +488,97 @@ describe("LaTeX projects", () => {
     const resolved = await admin.post(`/api/comments/threads/${thread.id}/resolve`, { resolved: true });
     expect(resolved.statusCode).toBe(200);
     expect(resolved.json().thread.resolvedAt).toBeTruthy();
+  });
+
+  it("reuses persistent incremental cache, preserves unchanged mtime, auto-retries on cache error, and cleans up on deletion", async () => {
+    const id = await make("Incremental");
+    await write(id, "refs.bib", "@article{k, title={K}}\n");
+    await write(id, "extra.tex", "extra\n");
+    // First compile creates incremental artifacts (.aux, .bbl, .fdb_latexmk, .fls) and PDF.
+    await write(
+      id,
+      "main.tex",
+      `echo 'aux-v1' > $stem.aux
+echo 'bbl-v1' > $stem.bbl
+echo 'fdb-v1' > $stem.fdb_latexmk
+echo 'fls-v1' > $stem.fls
+echo '%PDF-1.5 v1' > $stem.pdf`,
+    );
+    const first = (await admin.post(`/api/latex/${id}/compile`)).json().compile;
+    expect(first.status).toBe("success");
+
+    const cacheDir = latexCacheDir(app.config.dataDir, id, "main.tex", "pdflatex");
+    expect(fs.existsSync(path.join(cacheDir, "main.aux"))).toBe(true);
+    expect(fs.existsSync(path.join(cacheDir, "main.bbl"))).toBe(true);
+    expect(fs.existsSync(path.join(cacheDir, "main.fdb_latexmk"))).toBe(true);
+    expect(fs.existsSync(path.join(cacheDir, "extra.tex"))).toBe(true);
+
+    const bibPath = path.join(cacheDir, "refs.bib");
+    const past = new Date(Date.now() - 60_000);
+    fs.utimesSync(bibPath, past, past);
+    const bibMtimeBefore = fs.statSync(bibPath).mtimeMs;
+
+    // Delete extra.tex, edit main.tex, leave refs.bib untouched:
+    // - refs.bib mtime must stay unchanged
+    // - extra.tex must be deleted from cache dir
+    // - .aux/.bbl/.fdb_latexmk must still be present when latexmk runs
+    await admin.delete(`/api/latex/${id}/file?path=extra.tex`);
+    await write(
+      id,
+      "main.tex",
+      `test -f $stem.aux && test -f $stem.bbl && test -f $stem.fdb_latexmk && echo 'INCREMENTAL_HIT' > $stem.log
+echo '%PDF-1.5 v2' > $stem.pdf`,
+    );
+    const second = (await admin.post(`/api/latex/${id}/compile`)).json().compile;
+    expect(second.status).toBe("success");
+    const secondLog = (await admin.get(`/api/latex/${id}/compiles/${second.id}`)).json().log;
+    expect(secondLog).toContain("INCREMENTAL_HIT");
+    expect(fs.statSync(bibPath).mtimeMs).toBe(bibMtimeBefore);
+    expect(fs.existsSync(path.join(cacheDir, "extra.tex"))).toBe(false);
+
+    // Poisoned cache triggers automatic wipe + clean retry once.
+    fs.writeFileSync(path.join(cacheDir, "main.aux"), "POISON");
+    await write(
+      id,
+      "main.tex",
+      `if [ -f $stem.aux ] && grep -q POISON $stem.aux; then echo 'bad aux'; exit 1; fi
+echo 'CLEAN_RETRY_OK' > $stem.log
+echo '%PDF-1.5 v3' > $stem.pdf`,
+    );
+    const retried = (await admin.post(`/api/latex/${id}/compile`)).json().compile;
+    expect(retried.status).toBe("success");
+    const retriedLog = (await admin.get(`/api/latex/${id}/compiles/${retried.id}`)).json().log;
+    expect(retriedLog).toContain("CLEAN_RETRY_OK");
+
+    // Permanent deletion removes the project's cache directory.
+    await admin.delete(`/api/pages/${id}`);
+    await admin.delete(`/api/pages/${id}/permanent`);
+    expect(fs.existsSync(path.join(latexCacheRoot(app.config.dataDir), id))).toBe(false);
+
+    // Orphan cache directory is removed by cleanOrphanFiles.
+    const orphanDir = path.join(latexCacheRoot(app.config.dataDir), "orphan-page-id", "abc");
+    fs.mkdirSync(orphanDir, { recursive: true });
+    await cleanOrphanFiles(app.db, app.config.dataDir);
+    expect(fs.existsSync(path.join(latexCacheRoot(app.config.dataDir), "orphan-page-id"))).toBe(false);
+  });
+
+  it.runIf(process.platform === "darwin")("keeps sandbox isolation intact when compiling inside persistent latex-cache", async () => {
+    const secret = path.join(app.config.dataDir, "secret-cache.txt");
+    fs.writeFileSync(secret, "top-s3cret");
+    const outside = path.join(os.tmpdir(), `nootion-cache-escape-${process.pid}`);
+    const pageId = "sandbox-cache-test";
+    const main = `read a < '${secret}'; echo "got:$a"; echo x > '${outside}'; echo '%PDF' > $stem.pdf; echo sandbox-ok`;
+    try {
+      const run = await compileLatex(
+        { ...app.config, latex: { ...app.config.latex!, unsandboxed: false, binDir: fakeTex() } },
+        { pageId, compiler: "pdflatex", mainFile: "main.tex", files: [{ path: "main.tex", kind: "file", data: async () => main }] },
+      );
+      expect(run).toMatchObject({ status: "success" });
+      expect(run.log).toContain("sandbox-ok");
+      expect(run.log).not.toContain("top-s3cret");
+      expect(fs.existsSync(outside)).toBe(false);
+    } finally {
+      fs.rmSync(path.join(latexCacheRoot(app.config.dataDir), pageId), { recursive: true, force: true });
+    }
   });
 });

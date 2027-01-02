@@ -17,6 +17,7 @@ import {
   baseName,
   buildLatexTree,
   formatBytes,
+  getCompileStaleState,
   hasDocumentClass,
   isBibFile,
   isImageFile,
@@ -504,5 +505,169 @@ describe("latex overleaf experience upgrades", () => {
     expect(visualHtml).toContain('data-visual-kind="abstract"');
     expect(visualHtml).toContain('data-visual-kind="math"');
     expect(visualHtml).toContain('data-visual-kind="list"');
+  });
+
+  it("detects stale PDF state when switching main .tex files or editing project files", () => {
+    const lastCompile: Pick<LatexCompile, "mainFile" | "compiler" | "createdAt"> = {
+      mainFile: "main_v1.tex",
+      compiler: "pdflatex",
+      createdAt: "2027-01-03T01:00:00.000Z",
+    };
+    const files: LatexFile[] = [
+      makeFile({ path: "main_v1.tex", updatedAt: "2027-01-03T00:50:00.000Z" }),
+      makeFile({ path: "main_v2.tex", updatedAt: "2027-01-03T00:50:00.000Z" }),
+      makeFile({ path: "refs.bib", updatedAt: "2027-01-03T00:50:00.000Z" }),
+    ];
+
+    // No PDF yet -> never stale
+    expect(
+      getCompileStaleState({
+        hasPdf: false,
+        lastCompile,
+        activeFilePath: "main_v2.tex",
+        activeContent: "\\documentclass{article}",
+        projectCompiler: "pdflatex",
+        dirtyCount: 1,
+        collabUnsynced: 0,
+        editedSinceCompile: true,
+        files,
+      }),
+    ).toBeNull();
+
+    // Up-to-date main file -> not stale
+    expect(
+      getCompileStaleState({
+        hasPdf: true,
+        lastCompile,
+        activeFilePath: "main_v1.tex",
+        activeContent: "\\documentclass{article}",
+        projectCompiler: "pdflatex",
+        dirtyCount: 0,
+        collabUnsynced: 0,
+        editedSinceCompile: false,
+        files,
+      }),
+    ).toBeNull();
+
+    // Non-main file (.bib) without edits -> not stale
+    expect(
+      getCompileStaleState({
+        hasPdf: true,
+        lastCompile,
+        activeFilePath: "refs.bib",
+        activeContent: "@article{a, title={A}}",
+        projectCompiler: "pdflatex",
+        dirtyCount: 0,
+        collabUnsynced: 0,
+        editedSinceCompile: false,
+        files,
+      }),
+    ).toBeNull();
+
+    // Switched to another .tex file with \documentclass -> stale (mainFile)
+    expect(
+      getCompileStaleState({
+        hasPdf: true,
+        lastCompile,
+        activeFilePath: "main_v2.tex",
+        activeContent: "\\documentclass[11pt]{article}\n\\begin{document}",
+        projectCompiler: "pdflatex",
+        dirtyCount: 0,
+        collabUnsynced: 0,
+        editedSinceCompile: false,
+        files,
+      }),
+    ).toEqual({ reason: "mainFile", compiledFrom: "main_v1.tex" });
+
+    // Local edit / dirty buffer -> stale (modified)
+    expect(
+      getCompileStaleState({
+        hasPdf: true,
+        lastCompile,
+        activeFilePath: "main_v1.tex",
+        activeContent: "\\documentclass{article}",
+        projectCompiler: "pdflatex",
+        dirtyCount: 1,
+        collabUnsynced: 0,
+        editedSinceCompile: false,
+        files,
+      }),
+    ).toEqual({ reason: "modified" });
+
+    // File saved after lastCompile -> stale (modified)
+    expect(
+      getCompileStaleState({
+        hasPdf: true,
+        lastCompile,
+        activeFilePath: "main_v1.tex",
+        activeContent: "\\documentclass{article}",
+        projectCompiler: "pdflatex",
+        dirtyCount: 0,
+        collabUnsynced: 0,
+        editedSinceCompile: false,
+        files: [makeFile({ path: "main_v1.tex", updatedAt: "2027-01-03T01:05:00.000Z" })],
+      }),
+    ).toEqual({ reason: "modified" });
+  });
+
+  it("shows live elapsed timer during compilation and compact stale banner when PDF is outdated", () => {
+    const lastCompile: LatexCompile = {
+      id: "c1",
+      status: "success",
+      compiler: "pdflatex",
+      mainFile: "main_v1.tex",
+      durationMs: 20300,
+      errors: [],
+      warnings: [],
+      pdf: { url: "/api/latex/p1/pdf?compile=c1", size: 1024 },
+      createdAt: "2027-01-03T01:00:00.000Z",
+    };
+    const pdf = { url: "/api/latex/p1/pdf?compile=c1", size: 1024, compileId: "c1" };
+    const qc = new QueryClient();
+
+    // While compiling: displays live elapsed timer (0.0s) instead of previous 20.3s, and hides stale banner.
+    const compilingHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(LatexPreview, {
+          pageId: "p1",
+          pdf,
+          lastCompile,
+          compiling: true,
+          stale: { reason: "mainFile", compiledFrom: "main_v1.tex" },
+          canEdit: true,
+          onCompile: vi.fn(),
+          onJumpToProblem: vi.fn(),
+        }),
+      ),
+    );
+    expect(compilingHtml).toContain("data-latex-compile-elapsed");
+    expect(compilingHtml).toContain("0.0s");
+    expect(compilingHtml).not.toContain("20.3s");
+    expect(compilingHtml).not.toContain("data-latex-stale-banner");
+
+    // Idle + stale: shows previous duration (20.3s) and compact stale banner with recompile button.
+    const staleHtml = renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: qc },
+        createElement(LatexPreview, {
+          pageId: "p1",
+          pdf,
+          lastCompile,
+          compiling: false,
+          stale: { reason: "mainFile", compiledFrom: "chapters/main_v1.tex" },
+          canEdit: true,
+          onCompile: vi.fn(),
+          onJumpToProblem: vi.fn(),
+        }),
+      ),
+    );
+    expect(staleHtml).toContain("data-latex-compile-duration");
+    expect(staleHtml).toContain("20.3s");
+    expect(staleHtml).toContain("data-latex-stale-banner");
+    expect(staleHtml).toContain("main_v1.tex");
+    expect(staleHtml).toContain("data-latex-stale-recompile");
   });
 });

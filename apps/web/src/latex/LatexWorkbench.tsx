@@ -63,7 +63,7 @@ import { LatexFileTree } from "./LatexFileTree";
 import { LatexHistoryDialog } from "./LatexHistoryDialog";
 import { LatexOutline } from "./LatexOutline";
 import { LatexPreview, type LatexPreviewHandle, type PdfSyncTarget } from "./LatexPreview";
-import { isTexFile, joinLatexPath, resolveCompileTarget, resolveProblemFile } from "./tree";
+import { getCompileStaleState, isTexFile, joinLatexPath, resolveCompileTarget, resolveProblemFile } from "./tree";
 
 const TREE_WIDTH_KEY = "nootion.latex.treeWidth";
 const PREVIEW_RATIO_KEY = "nootion.latex.previewRatio";
@@ -115,6 +115,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   const [cursorLine, setCursorLine] = useState(1);
   const [saving, setSaving] = useState(false);
   const [compiling, setCompiling] = useState(false);
+  const [editedSinceCompile, setEditedSinceCompile] = useState(false);
   const [bannerError, setBannerError] = useState<string | null>(null);
   const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
   const [mobileTab, setMobileTab] = useState<MobileTab>("editor");
@@ -279,6 +280,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
         files: data?.files ?? [],
       });
       const result: LatexCompile = await compileLatexProject(page.id, targetMain ? { mainFile: targetMain } : undefined);
+      setEditedSinceCompile(false);
       qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) => {
         if (!prev) return prev;
         return {
@@ -326,6 +328,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     setBannerError(null);
     try {
       const created = await saveLatexFile(page.id, filePath, "", 0);
+      setEditedSinceCompile(true);
       qc.setQueryData(latexKeys.file(page.id, filePath), { ...created, content: "" });
       await refreshProject();
       setSelectedPath(filePath);
@@ -350,6 +353,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     try {
       if (drafts[from] !== undefined) await flushDrafts();
       const res = await moveLatexFile(page.id, from, to);
+      setEditedSinceCompile(true);
       qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
         prev ? { ...prev, project: res.project, files: res.files } : prev,
       );
@@ -364,6 +368,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     setBannerError(null);
     try {
       await deleteLatexFile(page.id, targetPath);
+      setEditedSinceCompile(true);
       setDrafts((prev) => {
         const next = { ...prev };
         for (const k of Object.keys(next)) {
@@ -388,6 +393,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
       }
       await refreshProject();
       if (lastUploaded) {
+        setEditedSinceCompile(true);
         setSelectedPath(lastUploaded);
         setMobileTab("editor");
       }
@@ -400,6 +406,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     setBannerError(null);
     try {
       const res = await importLatexZip(page.id, zipFile, replace);
+      setEditedSinceCompile(true);
       setDrafts({});
       qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
         prev ? { ...prev, project: res.project, files: res.files } : prev,
@@ -583,6 +590,36 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
 
   const errorCount = data?.lastCompile?.errors.length ?? 0;
   const isCompiling = compiling || !!data?.compiling;
+  const staleState = useMemo(
+    () =>
+      getCompileStaleState({
+        hasPdf: !!data?.pdf,
+        lastCompile: data?.lastCompile,
+        activeFilePath: activeFile?.kind === "text" ? activeFile.path : null,
+        activeContent: effectiveActiveContent,
+        projectCompiler: data?.project.compiler,
+        dirtyCount: dirtyPaths.size,
+        collabUnsynced,
+        editedSinceCompile,
+        files: data?.files ?? [],
+      }),
+    [
+      activeFile,
+      collabUnsynced,
+      data?.files,
+      data?.lastCompile,
+      data?.pdf,
+      data?.project.compiler,
+      dirtyPaths.size,
+      editedSinceCompile,
+      effectiveActiveContent,
+    ],
+  );
+  const compileButtonLabel = isCompiling
+    ? t("latex.compiling")
+    : staleState
+      ? t("latex.recompile")
+      : t("latex.compile");
 
   if (projectQuery.isLoading) {
     return (
@@ -682,13 +719,15 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           <Button
             size="sm"
             variant="primary"
+            className="w-32"
             disabled={!canEdit || isCompiling}
             onClick={() => void handleCompile()}
-            title={`${t("latex.compile")} (${shortcutHint})`}
+            title={`${staleState ? t("latex.recompile") : t("latex.compile")} (${shortcutHint})`}
             data-latex-compile
+            data-latex-stale={staleState ? "true" : "false"}
           >
             {isCompiling ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
-            <span>{isCompiling ? t("latex.compiling") : t("latex.compile")}</span>
+            <span className="truncate">{compileButtonLabel}</span>
           </Button>
 
           <button
@@ -953,6 +992,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             jumpTarget={jumpTarget}
             onChange={(val, collaborative) => {
               if (!activeFile) return;
+              setEditedSinceCompile(true);
               if (!collaborative) {
                 setDrafts((prev) => ({ ...prev, [activeFile.path]: val }));
               }
@@ -1027,6 +1067,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
             pdf={data.pdf}
             lastCompile={data.lastCompile}
             compiling={isCompiling}
+            stale={staleState}
             canEdit={canEdit}
             syncTarget={pdfSyncTarget}
             onCompile={() => void handleCompile()}
@@ -1060,6 +1101,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           pageTitle={pageTitle(page.title)}
           canEdit={canEdit}
           onRestored={async () => {
+            setEditedSinceCompile(true);
             setDrafts({});
             await Promise.all([
               refreshProject(),

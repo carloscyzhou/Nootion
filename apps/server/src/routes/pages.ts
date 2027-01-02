@@ -71,6 +71,7 @@ import { fromAutomation, rowSnapshot } from "../automations.js";
 import { checkContent, parseMarkdown } from "../markdown-in.js";
 import { assertUnlocked, lockedError } from "../locks.js";
 import { createLatexProject } from "../latex.js";
+import { removeLatexCache } from "../latex-engine.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
 import { audit, personTarget } from "../audit.js";
@@ -535,6 +536,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
     if (!page.deletedAt) throw new HttpError(400, "not_trashed", t("error.trashFirst"));
     const ids = [page.id, ...listDescendants(db, page.id, { includeTrashed: true }).map((p) => p.id)];
     db.delete(pages).where(inArray(pages.id, ids)).run();
+    await removeLatexCache(app.config.dataDir, ids);
     audit(db, req, { action: "page.deleted", target: { type: "page", id: page.id, label: page.title }, details: { pages: ids.length } });
     return { ok: true };
   });

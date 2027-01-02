@@ -1,4 +1,4 @@
-import type { LatexFile } from "@nootion/shared";
+import type { LatexCompile, LatexCompiler, LatexFile } from "@nootion/shared";
 
 export interface LatexTreeNode {
   /** Full path within the project, e.g. "chapters/intro.tex". */
@@ -57,6 +57,71 @@ export function resolveCompileTarget(opts: {
   if (hasTex(lastCompileMainFile)) return lastCompileMainFile;
   if (hasTex(projectMainFile)) return projectMainFile;
   return undefined;
+}
+
+export type LatexStaleState =
+  | { reason: "mainFile"; compiledFrom: string }
+  | { reason: "modified" }
+  | null;
+
+/**
+ * Determines whether the currently displayed PDF is stale relative to the active file or recent edits.
+ * Returns null if no PDF / compilation exists yet, or if the PDF is up to date.
+ */
+export function getCompileStaleState(opts: {
+  hasPdf: boolean;
+  lastCompile: Pick<LatexCompile, "mainFile" | "compiler" | "createdAt"> | null | undefined;
+  activeFilePath: string | null;
+  activeContent: string | null;
+  projectCompiler: LatexCompiler | null | undefined;
+  dirtyCount: number;
+  collabUnsynced: number;
+  editedSinceCompile: boolean;
+  files: Pick<LatexFile, "kind" | "updatedAt">[];
+}): LatexStaleState {
+  const {
+    hasPdf,
+    lastCompile,
+    activeFilePath,
+    activeContent,
+    projectCompiler,
+    dirtyCount,
+    collabUnsynced,
+    editedSinceCompile,
+    files,
+  } = opts;
+  if (!hasPdf || !lastCompile) return null;
+
+  if (
+    activeFilePath &&
+    isTexFile(activeFilePath) &&
+    hasDocumentClass(activeContent) &&
+    lastCompile.mainFile &&
+    activeFilePath !== lastCompile.mainFile
+  ) {
+    return { reason: "mainFile", compiledFrom: lastCompile.mainFile };
+  }
+
+  if (dirtyCount > 0 || collabUnsynced > 0 || editedSinceCompile) {
+    return { reason: "modified" };
+  }
+
+  if (projectCompiler && lastCompile.compiler && projectCompiler !== lastCompile.compiler) {
+    return { reason: "modified" };
+  }
+
+  const compiledAt = Date.parse(lastCompile.createdAt);
+  if (Number.isFinite(compiledAt)) {
+    for (const f of files) {
+      if (f.kind === "folder") continue;
+      const updatedAt = Date.parse(f.updatedAt);
+      if (Number.isFinite(updatedAt) && updatedAt > compiledAt) {
+        return { reason: "modified" };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function parentDir(path: string): string {

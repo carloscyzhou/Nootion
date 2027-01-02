@@ -23,6 +23,7 @@ import { Empty } from "../ui/empty";
 import { openPdf, type PDFDocumentProxy } from "../pdf/pdfjs";
 import { PdfPage } from "../pdf/PdfPage";
 import { latexPdfDownloadUrl, latexPdfUrl, useLatexCompileLog } from "./api";
+import { baseName, type LatexStaleState } from "./tree";
 
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 2.5;
@@ -43,6 +44,7 @@ interface LatexPreviewProps {
   pdf: { url: string; size: number; compileId: string } | null;
   lastCompile: LatexCompile | null;
   compiling: boolean;
+  stale?: LatexStaleState;
   canEdit: boolean;
   syncTarget?: PdfSyncTarget | null;
   onCompile: () => void;
@@ -56,6 +58,7 @@ export function LatexPreview({
   pdf,
   lastCompile,
   compiling,
+  stale = null,
   canEdit,
   syncTarget,
   onCompile,
@@ -74,6 +77,21 @@ export function LatexPreview({
   const [logsOpen, setLogsOpen] = useState(false);
   const [logTab, setLogTab] = useState<"problems" | "log">("problems");
   const [activeSyncPlaces, setActiveSyncPlaces] = useState<LatexPdfPlace[]>([]);
+  const [elapsedMs, setElapsedMs] = useState(0);
+
+  // Live elapsed timer during active compilation (updates every 100ms).
+  useEffect(() => {
+    if (!compiling) {
+      setElapsedMs(0);
+      return;
+    }
+    const startedAt = Date.now();
+    setElapsedMs(0);
+    const timer = window.setInterval(() => {
+      setElapsedMs(Date.now() - startedAt);
+    }, 100);
+    return () => window.clearInterval(timer);
+  }, [compiling]);
 
   const compileId = pdf?.compileId ?? null;
   const pdfSrc = useMemo(
@@ -239,6 +257,11 @@ export function LatexPreview({
   const errors = lastCompile?.errors ?? [];
   const warnings = lastCompile?.warnings ?? [];
   const problemCount = errors.length + warnings.length;
+  const staleMessage = stale
+    ? stale.reason === "mainFile"
+      ? t("latex.staleBannerFrom", { file: baseName(stale.compiledFrom) })
+      : t("latex.staleBanner")
+    : null;
 
   const toolBtn =
     "inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-dim transition-colors hover:bg-fill hover:text-ink disabled:opacity-40";
@@ -335,6 +358,31 @@ export function LatexPreview({
         </div>
       </div>
 
+      {pdf && staleMessage && !compiling && (
+        <div
+          className="flex h-8 shrink-0 items-center justify-between gap-2 border-b border-line bg-fill px-3 text-xs"
+          data-latex-stale-banner
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <AlertTriangle className="size-3.5 shrink-0 text-warn" />
+            <span className="truncate text-ink" title={staleMessage}>
+              {staleMessage}
+            </span>
+          </div>
+          {canEdit && (
+            <button
+              type="button"
+              onClick={onCompile}
+              className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-line bg-card px-2 text-xs font-medium whitespace-nowrap text-ink transition-colors hover:bg-canvas"
+              data-latex-stale-recompile
+            >
+              <RefreshCw className="size-3 shrink-0" />
+              <span>{t("latex.recompile")}</span>
+            </button>
+          )}
+        </div>
+      )}
+
       <div
         ref={viewportRef}
         onScroll={handleViewportScroll}
@@ -419,10 +467,16 @@ export function LatexPreview({
                       ? t("latex.statusTimeout")
                       : t("latex.statusError")}
             </span>
-            {lastCompile && (
-              <span className="shrink-0 text-dim tabular-nums">
-                {(lastCompile.durationMs / 1000).toFixed(1)}s
+            {compiling ? (
+              <span className="shrink-0 text-dim tabular-nums" data-latex-compile-elapsed>
+                {(elapsedMs / 1000).toFixed(1)}s
               </span>
+            ) : (
+              lastCompile && (
+                <span className="shrink-0 text-dim tabular-nums" data-latex-compile-duration>
+                  {(lastCompile.durationMs / 1000).toFixed(1)}s
+                </span>
+              )
             )}
           </div>
 

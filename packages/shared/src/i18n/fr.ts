@@ -4726,4 +4726,7 @@ export const fr: Messages = {
   "latex.outline": "Plan du fichier",
   "latex.outlineEmpty": "Aucune section trouvée dans ce fichier.",
   "latex.resizeOutline": "Redimensionner le plan",
+  "latex.recompile": "Recompiler",
+  "latex.staleBanner": "Le PDF est obsolète. Veuillez recompiler.",
+  "latex.staleBannerFrom": "Le PDF est obsolète (depuis {file}). Veuillez recompiler.",
 };
