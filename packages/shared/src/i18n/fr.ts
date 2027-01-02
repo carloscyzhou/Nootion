@@ -4186,6 +4186,7 @@ export const fr: Messages = {
   "agents.chat.outputs": "Résultats",
   "agents.chat.outputsRetry": "Échec du chargement. Réessayer",
   "agents.chat.tasksPanel": "Tâches du chat",
+  "agents.chat.tasksUnfinished": "Tâches en cours",
   "agents.chat.tasksEmpty": "Aucune tâche lancée depuis ce chat",
   "agents.chat.tasksCollapse": "Masquer le panneau des tâches",
   "agents.chat.tasksExpand": "Afficher le panneau des tâches",

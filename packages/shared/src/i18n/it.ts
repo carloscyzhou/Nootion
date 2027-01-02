@@ -4182,6 +4182,7 @@ export const it: Catalogue = {
   "agents.chat.outputs": "Risultati",
   "agents.chat.outputsRetry": "Caricamento non riuscito. Riprova",
   "agents.chat.tasksPanel": "Attività della chat",
+  "agents.chat.tasksUnfinished": "Attività aperte",
   "agents.chat.tasksEmpty": "Nessuna attività avviata da questa chat",
   "agents.chat.tasksCollapse": "Comprimi pannello attività",
   "agents.chat.tasksExpand": "Mostra pannello attività",

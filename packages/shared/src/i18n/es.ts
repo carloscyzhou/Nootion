@@ -4183,6 +4183,7 @@ export const es: Catalogue = {
   "agents.chat.outputs": "Resultados",
   "agents.chat.outputsRetry": "Error al cargar. Reintentar",
   "agents.chat.tasksPanel": "Tareas del chat",
+  "agents.chat.tasksUnfinished": "Tareas pendientes",
   "agents.chat.tasksEmpty": "Sin tareas enviadas desde este chat",
   "agents.chat.tasksCollapse": "Ocultar panel de tareas",
   "agents.chat.tasksExpand": "Mostrar panel de tareas",

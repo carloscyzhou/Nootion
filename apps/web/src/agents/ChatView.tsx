@@ -1636,9 +1636,9 @@ function Conversation({
     [olderPages?.talks, read.data?.talks],
   );
   const convTasks = useMemo(() => chatTaskList(mergedTasks, liveTasks, read.data?.allTasks), [mergedTasks, liveTasks, read.data?.allTasks]);
-  const tasksActive = convTasks.some((task) => task.status !== "done" && task.status !== "cancelled");
+  const { open: unfinishedTasks } = splitChatTasks(convTasks);
   // By itself only beside the messages: where there is no room for both it would cover them.
-  const tasksOpen = tasksPref === "open" || (tasksPref === null && tasksActive && wide);
+  const tasksOpen = tasksPref === "open" || (tasksPref === null && unfinishedTasks.length > 0 && wide);
   const showTasksDesktop = Boolean(chat && !memory && tasksOpen);
   const showTasksMobile = Boolean(chat && !memory && tasksOpen);
   const toggleTasksPanel = () => {
@@ -2128,7 +2128,6 @@ function Conversation({
     }
   }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
   const outputs = useMemo(() => read.data?.outputs ?? chatOutputs(rawServerMessages, convTasks, chat?.id), [read.data?.outputs, rawServerMessages, convTasks, chat?.id]);
-  const outputPanel = chat && <ChatOutputs key={chat.id} chatId={chat.id} items={outputs} />;
 
   useEffect(() => {
     const el = scroller.current;
@@ -2388,11 +2387,31 @@ function Conversation({
         )}
         {showTasksMobile && (
           <div className="min-h-0 flex-1 @5xl:hidden">
-            <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref("closed")} />
+            <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref("closed")} />
           </div>
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
+          {chat && (unfinishedTasks.length > 0 || outputs.length > 0) && (
+            <div key={chat.id} className="flex max-h-48 shrink-0 flex-wrap content-start items-start gap-2 overflow-y-auto border-b border-line px-3 py-2" data-chat-floating-list="">
+              {unfinishedTasks.length > 0 && (
+                <details className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-overlay="">
+                  <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-3 text-xs font-medium hover:bg-fill">
+                    <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate">{t("agents.chat.tasksUnfinished")}</span>
+                    <span className="shrink-0 text-dim tabular-nums">{unfinishedTasks.length}</span>
+                    <ChevronRight size={16} className="shrink-0 text-dim transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden />
+                  </summary>
+                  <ChatTaskRows tasks={unfinishedTasks} className="max-h-32 border-t border-line" />
+                </details>
+              )}
+              {outputs.length > 0 && (
+                <div className="min-w-0 flex-1 basis-48">
+                  <ChatOutputs chatId={chat.id} items={outputs} />
+                </div>
+              )}
+            </div>
+          )}
           <div
             ref={scroller}
             data-chat-scroller=""
@@ -2745,7 +2764,7 @@ function Conversation({
       )}
       {showTasksDesktop && (
         <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-card @max-5xl:hidden" data-chat-tasks-panel="">
-          <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref("closed")} />
+          <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref("closed")} />
         </aside>
       )}
       {canEdit && (annotating || selection) && (
@@ -3792,12 +3811,8 @@ export const Said = memo(function Said({
   Boolean(a.onRetryOptimistic) === Boolean(b.onRetryOptimistic) &&
   Boolean(a.onRefillOptimistic) === Boolean(b.onRefillOptimistic));
 
-/** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
-function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode; tasks: AgentTaskInfo[]; onClose: () => void }) {
+function ChatTaskRows({ tasks, className }: { tasks: AgentTaskInfo[]; className: string }) {
   const { openTask, allAgents } = useAgentSpace();
-  const { open, done } = splitChatTasks(tasks);
-  const [showDone, setShowDone] = useState(false);
-  /** One conversation task row: title, holder, and progress, fixed height so the overlay can show 3–4 items. */
   const row = (x: AgentTaskInfo) => {
     const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
     const reportedAt = lastSign(x);
@@ -3836,48 +3851,31 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
     );
   };
   return (
+    <ul className={`ag-scroll min-h-0 divide-y divide-line overflow-y-auto overscroll-contain ${className}`} data-chat-tasks-list="">
+      {tasks.map(row)}
+    </ul>
+  );
+}
+
+/** Complete task list for the current conversation. */
+function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: () => void }) {
+  return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={HEAD}>
         <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("agents.chat.tasksPanel")}</h2>
-        <span className="shrink-0 text-xs text-dim tabular-nums">{open.length}</span>
+        <span className="shrink-0 text-xs text-dim tabular-nums">{tasks.length}</span>
         <IconButton label={t("agents.chat.tasksCollapse")} onClick={onClose} className="size-8 rounded-lg" data-chat-tasks-close="">
           <PanelRightClose size={16} />
         </IconButton>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
+      <div className="flex min-h-0 flex-1 flex-col p-2">
         {tasks.length === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-dim">{t("agents.chat.tasksEmpty")}</p>
         ) : (
-          <>
-            {open.length > 0 && (
-              <ul className="ag-scroll max-h-64 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-line bg-card" data-chat-tasks-list="" data-chat-tasks-open={open.length}>
-                {open.map(row)}
-              </ul>
-            )}
-            {done.length > 0 && (
-              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-done={done.length}>
-                <button
-                  type="button"
-                  aria-expanded={showDone}
-                  onClick={() => setShowDone(!showDone)}
-                  className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs font-medium outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-                >
-                  <span className="min-w-0 flex-1 truncate text-left">{t("agents.status.done")}</span>
-                  <span className="shrink-0 text-dim tabular-nums">{done.length}</span>
-                  <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${showDone ? "rotate-90" : ""}`} aria-hidden />
-                </button>
-                {showDone && (
-                  <ul className="ag-scroll max-h-48 min-h-0 overflow-y-auto overscroll-contain border-t border-line" data-chat-tasks-done-list="">
-                    {done.map(row)}
-                  </ul>
-                )}
-              </div>
-            )}
-          </>
+          <ChatTaskRows tasks={tasks} className="rounded-xl border border-line bg-card" />
         )}
       </div>
-      {outputs}
     </div>
   );
 }

@@ -4187,6 +4187,7 @@ export const de: Catalogue = {
   "agents.chat.outputs": "Ausgaben",
   "agents.chat.outputsRetry": "Laden fehlgeschlagen. Erneut versuchen",
   "agents.chat.tasksPanel": "Chat-Aufgaben",
+  "agents.chat.tasksUnfinished": "Offene Aufgaben",
   "agents.chat.tasksEmpty": "Keine Aufgaben aus diesem Chat",
   "agents.chat.tasksCollapse": "Aufgabenbereich einklappen",
   "agents.chat.tasksExpand": "Aufgabenbereich anzeigen",

@@ -4095,6 +4095,7 @@ export const zh: Catalogue = {
   "agents.chat.outputs": "输出",
   "agents.chat.outputsRetry": "加载失败，点击重试",
   "agents.chat.tasksPanel": "本对话任务",
+  "agents.chat.tasksUnfinished": "未完任务",
   "agents.chat.tasksEmpty": "本对话暂无派出的任务",
   "agents.chat.tasksCollapse": "收起任务面板",
   "agents.chat.tasksExpand": "展开任务面板",

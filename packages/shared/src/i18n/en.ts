@@ -4158,6 +4158,7 @@ export const en = {
   "agents.chat.outputs": "Outputs",
   "agents.chat.outputsRetry": "Loading failed. Retry",
   "agents.chat.tasksPanel": "Chat tasks",
+  "agents.chat.tasksUnfinished": "Unfinished tasks",
   "agents.chat.tasksEmpty": "No tasks dispatched from this chat",
   "agents.chat.tasksCollapse": "Collapse tasks panel",
   "agents.chat.tasksExpand": "Show tasks panel",
