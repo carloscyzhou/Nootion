@@ -2439,7 +2439,7 @@ function Conversation({
               {unfinishedTasks.length > 0 && (
                 <details
                   open
-                  className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card md:pointer-events-auto md:w-full md:flex-none md:basis-auto md:shadow-sm"
+                  className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card md:pointer-events-auto md:w-full md:flex-none md:basis-auto"
                   data-chat-tasks-overlay=""
                 >
                   <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-3 text-xs font-medium hover:bg-fill">
@@ -2452,7 +2452,7 @@ function Conversation({
                 </details>
               )}
               {outputs.length > 0 && (
-                <div className="min-w-0 flex-1 basis-48 md:pointer-events-auto md:w-full md:flex-none md:basis-auto md:shadow-sm">
+                <div className="min-w-0 flex-1 basis-48 md:pointer-events-auto md:w-full md:flex-none md:basis-auto">
                   <ChatOutputs chatId={chat.id} items={outputs} />
                 </div>
               )}

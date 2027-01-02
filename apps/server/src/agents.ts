@@ -7373,6 +7373,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const latestTask = db.select().from(agentTasks).where(and(eq(agentTasks.id, effectiveTaskId), eq(agentTasks.spaceId, spaceId))).get();
         if (latestTask && !["done", "cancelled"].includes(latestTask.status)) {
           extendTaskBudgetForFollowUp(latestTask, { userId: caller.userId }, "human_message", now);
+          if (latestTask.status === "blocked" && (!row.toAgentId || row.toAgentId === latestTask.assigneeAgentId)) {
+            letGoOn(latestTask, `Unblocked by ${caller.userName}: ${input.body.slice(0, 300)}`, now);
+          }
         }
       }
 

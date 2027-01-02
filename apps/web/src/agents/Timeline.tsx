@@ -1014,7 +1014,7 @@ export function TaskComposer({
   const ready = (!!body.trim() || (!sendBack && files.ids.length > 0)) && !files.pending && !send.isPending;
 
   const installedSkills = useInstalledSkills().data?.skills ?? [];
-  const mentions = useMentions({ agents, skills: installedSkills, body, setBody: (next) => setBody(() => next), box });
+  const mentions = useMentions({ agents, skills: installedSkills, body, setBody: (next) => setBody(() => next), box, above: true });
   useEffect(() => {
     if (replyTo || sendBack) box.current?.focus();
   }, [replyTo, sendBack]);
