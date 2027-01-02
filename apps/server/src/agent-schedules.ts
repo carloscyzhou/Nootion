@@ -627,6 +627,29 @@ export function createAgentSchedules(app: FastifyInstance) {
     return toInfo(updated);
   }
 
+  /**
+   * Deletes a schedule owned by the caller. Related runs are removed by ON DELETE CASCADE.
+   * @param caller Authenticated space caller.
+   * @param spaceId Space that owns the schedule.
+   * @param scheduleId Schedule to delete.
+   * @param now Clock used for the activity event.
+   */
+  function remove(caller: AgentCaller, spaceId: string, scheduleId: string, now = new Date()): { ok: true } {
+    requireWrite(caller);
+    const row = getRow(spaceId, scheduleId);
+    requireOwner(caller, row);
+    db.delete(agentSchedules).where(eq(agentSchedules.id, row.id)).run();
+    collab.logEvent(spaceId, "schedule_deleted", {
+      agentId: caller.type === "agent" ? caller.agentId : null,
+      actorUserId: caller.type === "human" ? caller.userId : null,
+      taskId: row.targetTaskId,
+      payload: { scheduleId: row.id, title: row.title },
+      now,
+    });
+    app.liveEvents?.notifyAgentsChanged(spaceId);
+    return { ok: true };
+  }
+
   // --- Execution Engine ---
 
   type TargetCheck =
@@ -1106,6 +1129,7 @@ export function createAgentSchedules(app: FastifyInstance) {
     pause,
     resume,
     cancel,
+    remove,
     tick,
     recoverOnStartup,
     onAgentAvailable,

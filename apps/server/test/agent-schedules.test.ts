@@ -694,4 +694,56 @@ describe("Server-persisted scheduled wakeups (Web API + MCP + scheduler edge cas
       fs.rmSync(repoDir, { recursive: true, force: true });
     }
   });
+
+  it("deletes a schedule and its runs for the owner, and refuses other users or read-only tokens", async () => {
+    const created = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "Delete me",
+        kind: "once",
+        runAt: new Date(Date.now() + 60_000).toISOString(),
+        timeZone: "UTC",
+        targetType: "self",
+      })
+    ).json().schedule as AgentScheduleInfo;
+    app.agentSchedules.tick(new Date(Date.parse(created.runAt!) + 5_000));
+    expect(app.db.select().from(agentScheduleRuns).where(eq(agentScheduleRuns.scheduleId, created.id)).all().length).toBeGreaterThan(0);
+
+    const bobDenied = await bob.delete(url(spaceS, `/schedules/${created.id}`));
+    expect(bobDenied.statusCode).toBe(403);
+
+    const roToken = (await alice.post("/api/tokens", { name: "ReadOnlyDelete", workspaceIds: [spaceS], readOnly: true, expiresInDays: null })).json().token as string;
+    const roDelete = await app.inject({
+      method: "DELETE",
+      url: url(spaceS, `/schedules/${created.id}`),
+      headers: { authorization: `Bearer ${roToken}` },
+    });
+    expect(roDelete.statusCode).toBe(403);
+
+    const deleted = await alice.delete(url(spaceS, `/schedules/${created.id}`));
+    expect(deleted.statusCode).toBe(200);
+    expect(deleted.json()).toEqual({ ok: true });
+    expect((await alice.get(url(spaceS, `/schedules/${created.id}`))).statusCode).toBe(404);
+    expect(app.db.select().from(agentSchedules).where(eq(agentSchedules.id, created.id)).all()).toHaveLength(0);
+    expect(app.db.select().from(agentScheduleRuns).where(eq(agentScheduleRuns.scheduleId, created.id)).all()).toHaveLength(0);
+
+    const again = (
+      await alice.post(url(spaceS, "/schedules"), {
+        title: "MCP delete",
+        kind: "recurring",
+        frequency: "daily",
+        time: "09:00",
+        timeZone: "UTC",
+        targetType: "self",
+      })
+    ).json().schedule as AgentScheduleInfo;
+    const agent = await makeAgent(alice, spaceS, "sched-del");
+    const mcp = await connectMcp(agent.token, "?tools=schedules");
+    try {
+      const gone = await callTool(mcp, "schedule_delete", { schedule_id: again.id, space_id: spaceS });
+      expect(gone.error, gone.text).toBe(false);
+      expect((await alice.get(url(spaceS, `/schedules/${again.id}`))).statusCode).toBe(404);
+    } finally {
+      await mcp.close();
+    }
+  });
 });

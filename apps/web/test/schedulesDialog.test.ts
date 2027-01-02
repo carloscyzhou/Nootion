@@ -11,6 +11,7 @@ import {
   mergeRunsPages,
   mergeSchedulesPages,
   nextRunsPageParam,
+  normalizeScheduleFilter,
   parseDateTimeInputInTimeZone,
   RUNS_PAGE_SIZE,
   SCHEDULES_PAGE_SIZE,
@@ -131,13 +132,13 @@ describe("SchedulesDialog pagination and filter preservation", () => {
     expect(mergedAll).toHaveLength(155);
     expect(mergedAll.some((s) => s.id === "s1-134")).toBe(true);
 
-    // Closed filter keeps completed/cancelled across all loaded pages; failed stays in progress
+    // Closed filter keeps completed/cancelled across all loaded pages; failed stays out of ended
     const mergedClosed = mergeSchedulesPages([page1, page2], "closed");
     expect(mergedClosed.length).toBe(45);
     expect(mergedClosed.every((s) => s.status === "cancelled")).toBe(true);
-    const mergedOpen = mergeSchedulesPages([page1, page2], "open");
-    expect(mergedOpen.every((s) => s.status === "active" || s.status === "paused" || s.status === "failed")).toBe(true);
-    expect(mergedOpen).toHaveLength(110);
+    const mergedActive = mergeSchedulesPages([page1, page2], "active");
+    expect(mergedActive.every((s) => s.status === "active")).toBe(true);
+    expect(mergedActive).toHaveLength(65);
 
     // Active/paused filters forward ?status= to the server
     const pausedCalls: string[] = [];
@@ -179,19 +180,21 @@ describe("SchedulesDialog pagination and filter preservation", () => {
     expect(takeKept<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER)).toBe("paused");
   });
 
-  it("defaults to in-progress schedules and keeps failed out of the ended filter", () => {
-    expect(DEFAULT_SCHEDULE_FILTER).toBe("open");
-    expect(matchesScheduleFilter({ status: "active" }, "open")).toBe(true);
-    expect(matchesScheduleFilter({ status: "paused" }, "open")).toBe(true);
-    expect(matchesScheduleFilter({ status: "failed" }, "open")).toBe(true);
+  it("defaults to enabled schedules and keeps failed out of the ended filter", () => {
+    expect(DEFAULT_SCHEDULE_FILTER).toBe("active");
+    expect(normalizeScheduleFilter("open")).toBe("active");
+    expect(normalizeScheduleFilter("paused")).toBe("paused");
+    expect(matchesScheduleFilter({ status: "active" }, "active")).toBe(true);
+    expect(matchesScheduleFilter({ status: "paused" }, "active")).toBe(false);
+    expect(matchesScheduleFilter({ status: "failed" }, "all")).toBe(true);
     expect(matchesScheduleFilter({ status: "failed" }, "closed")).toBe(false);
     expect(matchesScheduleFilter({ status: "completed" }, "closed")).toBe(true);
     expect(matchesScheduleFilter({ status: "cancelled" }, "closed")).toBe(true);
-    expect(matchesScheduleFilter({ status: "completed" }, "open")).toBe(false);
+    expect(matchesScheduleFilter({ status: "completed" }, "active")).toBe(false);
     const failed = makeSchedule("fail-1", "space-1", "failed", 0);
     const done = makeSchedule("done-1", "space-1", "completed", 1);
     const page = { schedules: [failed, done], nextOffsets: { "space-1": -1 }, hasMore: false };
-    expect(mergeSchedulesPages([page], "open").map((s) => s.id)).toEqual(["fail-1"]);
+    expect(mergeSchedulesPages([page], "all").map((s) => s.id)).toEqual(["fail-1", "done-1"]);
     expect(mergeSchedulesPages([page], "closed").map((s) => s.id)).toEqual(["done-1"]);
   });
 
@@ -243,8 +246,11 @@ describe("SchedulesDialog pagination and filter preservation", () => {
     expect(src).toContain("data-schedule-subrow");
     expect(src).toContain("data-schedule-copy");
     expect(src).toContain("data-schedule-runs-list");
-    expect(src).toContain('useKept<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER)');
-    expect(src).toContain('value: "open"');
+    expect(src).toContain('useKept<string>("schedules:filter", DEFAULT_SCHEDULE_FILTER)');
+    expect(src).toContain('value: "active"');
+    expect(src).not.toContain('value: "open"');
+    expect(src).toContain("data-schedule-delete");
+    expect(src).toContain("overflow-y-auto");
     expect(src).toContain("size-9 shrink-0");
     expect(src).toContain("grid-cols-2");
     expect(src).toContain("sm:grid-cols-3");

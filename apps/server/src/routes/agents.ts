@@ -1247,6 +1247,11 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { schedule: app.agentSchedules.cancel(caller, req.params.spaceId, req.params.scheduleId) };
   });
 
+  app.delete<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId", async (req) => {
+    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
+    return app.agentSchedules.remove(caller, req.params.spaceId, req.params.scheduleId);
+  });
+
   app.get<{ Params: { spaceId: string; scheduleId: string } }>("/spaces/:spaceId/agents/schedules/:scheduleId/runs", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
     const query = parseBody(agentScheduleRunsQuery, req.query ?? {});

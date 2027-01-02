@@ -268,6 +268,7 @@ export function sentence(e: AgentEventInfo, nameOf: (agentId: string) => string 
     case "schedule_paused":
     case "schedule_resumed":
     case "schedule_cancelled":
+    case "schedule_deleted":
     case "schedule_triggered":
     case "schedule_deferred":
     case "schedule_failed":
