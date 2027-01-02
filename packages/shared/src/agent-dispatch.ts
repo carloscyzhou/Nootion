@@ -13,10 +13,24 @@ export function leftOf(w: AgentPlanWindow, now = new Date()): { percent: number 
   return { begun, percent: begun || w.usedPercent === null ? null : Math.round(Math.min(100, Math.max(0, 100 - w.usedPercent))) };
 }
 
-/** What is left of the limit that is reached first, in percent; null when nothing is known. */
+/** What is left of the limit that is reached first, in percent; null when nothing is known.
+ * When a CLI has independent model pools (e.g. Antigravity's Gemini vs Claude/GPT pools),
+ * one exhausted pool does not zero out the whole agent as long as another pool still has quota.
+ */
 export function leastLeft({ plan }: Pick<AgentInfo, "plan">, now = new Date()): number | null {
-  const known = (plan?.windows ?? []).flatMap((w) => leftOf(w, now).percent ?? []);
-  return known.length ? Math.min(...known) : null;
+  const pools = new Map<string, number[]>();
+  for (const w of plan?.windows ?? []) {
+    if (/^pay-as-you-go$/i.test(w.name.trim())) continue;
+    const pct = leftOf(w, now).percent;
+    if (pct === null) continue;
+    const pool = w.name.trim().toLowerCase().replace(/\s*\([^)]*\)\s*$/, "") || "default";
+    const list = pools.get(pool) ?? [];
+    list.push(pct);
+    pools.set(pool, list);
+  }
+  if (!pools.size) return null;
+  const poolMins = [...pools.values()].map((list) => Math.min(...list));
+  return Math.max(...poolMins);
 }
 
 /** What is left of the five hours an agent works in, in percent; null when that isn't known, or it has begun anew. */

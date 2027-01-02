@@ -369,8 +369,22 @@ export function ToolLog({ task, defaultOpen, currentIdx = -1 }: { task: AgentTas
 
   const rawTools = query.data?.tools ?? task.activity?.tools ?? [];
   const [filter, setFilter] = useState("all");
-  const visible = rawTools.filter((u) => u.id !== PLAN_TOOL_ID && !isInternalThought(u));
-  const category = (u: AgentToolUse) => u.name === "Thinking" ? "thinking" : u.name === "Plan" ? "steps" : "tools";
+  // Show only the current assignee's latest run in Execution Process after a handoff; prior agents' runs live in Collaboration.
+  const currentRunTools = (() => {
+    const assigneeId = task.assigneeAgentId;
+    if (!assigneeId || !rawTools.length) return rawTools;
+    const hasAssignee = rawTools.some((u) => u.agentId === assigneeId);
+    if (!hasAssignee) return rawTools;
+    let start = rawTools.length;
+    for (let i = rawTools.length - 1; i >= 0; i--) {
+      const aid = rawTools[i]!.agentId;
+      if (aid && aid !== assigneeId) break;
+      start = i;
+    }
+    return rawTools.slice(start);
+  })();
+  const visible = currentRunTools.filter((u) => u.id !== PLAN_TOOL_ID && u.name !== "Plan" && !isInternalThought(u));
+  const category = (u: AgentToolUse) => (u.name === "Thinking" ? "thinking" : "tools");
   const tools = filter === "all" ? visible : visible.filter((u) => category(u) === filter);
   const hasRunning = active && tools.some((u) => toolOutcome(u, active) === "running");
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -429,7 +443,6 @@ export function ToolLog({ task, defaultOpen, currentIdx = -1 }: { task: AgentTas
     ["all", t("agents.activity.all")],
     ["thinking", t("agents.chat.thinking")],
     ["tools", t("agents.tools.title")],
-    ["steps", t("agents.tools.plans")],
   ] as const;
   const bursts = groupProcessBursts(tools);
   const stepPlan = (task.steps ?? []).map((step, i) => ({ title: step.title, status: (step.done ? "done" : i === currentIdx ? "running" : "pending") as AgentPlanStep["status"] }));

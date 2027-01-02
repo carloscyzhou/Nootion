@@ -2191,7 +2191,7 @@ function Conversation({
                 const title = e.target.value.trim();
                 if (title && title !== chat.title) act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { title } });
               }}
-              className="h-8 min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 text-sm font-semibold outline-none hover:bg-fill focus:bg-fill focus:ring-2 focus:ring-accent"
+              className="h-8 min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 text-sm font-semibold outline-none hover:bg-fill focus:bg-fill focus:ring-2 focus:ring-accent @max-3xl:hidden"
               data-chat-title
             />
           ) : (

@@ -898,9 +898,10 @@ describe("real-time activity flush throttling and serialization", () => {
     expect(parseCliUsageAndOutput(agyStream)).toMatchObject({
       text: "ok",
       model: "gemini-3.5-pro",
-      contextTokens: 34_500,
       contextLimit: 1_000_000,
+      cumulativeUsageOnly: true,
     });
+    expect(parseCliUsageAndOutput(agyStream).contextTokens).toBeUndefined();
 
     // 2b. Antigravity stream-json without step_update usage: result.usage alone is not full cached context occupancy
     const agyResultOnly = asOneAnswer(

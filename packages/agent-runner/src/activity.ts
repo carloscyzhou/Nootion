@@ -1176,7 +1176,6 @@ export function asOneAnswer(stdout: string): string {
       return JSON.stringify(events.map((e) => (e === end ? { ...e, result: answer, ...(hadToolCalls ? { cumulativeUsageOnly: true } : {}) } : e)));
     }
   }
-  const hasStepUsage = events.some((ev) => ev.event === "step_update" && Boolean(record(ev.step_update).usage));
   return JSON.stringify(
     events.map((e) => {
       if (e.event !== "result") return e;
@@ -1193,8 +1192,9 @@ export function asOneAnswer(stdout: string): string {
         session_id: r.conversation_id,
         ...(typeof r.model === "string" && r.model ? { model: r.model } : {}),
         ...(contextWindow ? { contextWindow } : {}),
-        // Antigravity's result.usage alone does not include full cached context occupancy; hide window occupancy unless explicit context_tokens or step_update usage is reported.
-        ...(explicitCtx > 0 ? { contextTokens: explicitCtx } : hasStepUsage ? {} : { cumulativeUsageOnly: true }),
+        // Antigravity's result.usage and step_update.usage report incremental non-cached input_tokens rather than full context occupancy;
+        // only trust explicit context_tokens/contextTokens, otherwise mark cumulativeUsageOnly so the UI hides the ring.
+        ...(explicitCtx > 0 ? { contextTokens: explicitCtx } : { cumulativeUsageOnly: true }),
       };
     }),
   );
