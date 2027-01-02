@@ -1306,10 +1306,10 @@ export function RunnerAccountBlock({
                   <RotateCw size={16} />
                 </IconButton>
               ) : (
-                <span className="size-8" aria-hidden />
+                <span className="size-9 shrink-0" aria-hidden />
               )}
               {r.account.deletedAt || (r.account.enabled && (r.account.state === "online" || r.account.state === "busy" || (!r.shown?.paused && (r.shown?.status === "online" || r.shown?.status === "busy")))) ? (
-                <span className="size-8" aria-hidden />
+                <span className="size-9 shrink-0" aria-hidden />
               ) : (
                 <IconButton
                   label={t("agents.accounts.delete")}
