@@ -2379,6 +2379,16 @@ export function createAgentChats(app: FastifyInstance) {
           }
           updated.push(latest);
         }
+        for (const rev of input.taskReviews) {
+          const reviewed = collab.reviewTask(
+            caller,
+            spaceId,
+            rev.taskId,
+            { verdict: rev.verdict, comment: rev.comment, fileIds: [], syncToPage: false },
+            new Date(),
+          );
+          updated.push(reviewed);
+        }
         return { made: tasks, updatedTasks: updated };
       });
       let memory = 0;

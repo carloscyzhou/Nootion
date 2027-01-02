@@ -551,6 +551,17 @@ export const agentChatActionsInput = z.object({
     )
     .max(12)
     .default([]),
+  /** Review an in_review task directly from the conversation reply (recorded as the conversation's agent). */
+  taskReviews: z
+    .array(
+      z.object({
+        taskId: id,
+        verdict: z.enum(["approve", "request_changes"]),
+        comment: z.string().trim().min(1).max(10_000),
+      }),
+    )
+    .max(12)
+    .default([]),
   memory: z
     .array(z.object({ kind: z.enum(["progress", "decision", "habit"]), title: z.string().trim().min(1).max(200), body: z.string().trim().min(1).max(4000) }))
     .max(5)
