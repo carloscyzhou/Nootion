@@ -63,6 +63,31 @@ export const runnerAccountProxyInput = z
 
 export type RunnerAccountProxyInput = z.infer<typeof runnerAccountProxyInput>;
 
+/** Owner update of an existing account proxy. `null` or protocol `none` clears it. */
+export const runnerAccountProxyUpdateInput = z.object({
+  proxy: z.union([
+    z.null(),
+    z.object({
+      protocol: z.enum(["none", ...RUNNER_ACCOUNT_PROXY_PROTOCOLS]),
+      host: z.string().trim().max(253).optional(),
+      port: z.number().int().min(1).max(65535).optional(),
+      username: z.string().trim().max(120).optional(),
+      password: z.string().max(200).optional(),
+    }),
+  ]),
+}).refine(
+  (value) =>
+    value.proxy == null ||
+    value.proxy.protocol === "none" ||
+    (Boolean(value.proxy.host && isRunnerAccountProxyHost(value.proxy.host)) &&
+      typeof value.proxy.port === "number" &&
+      value.proxy.port >= 1 &&
+      value.proxy.port <= 65535),
+  { message: "Proxy host and port (1-65535) are required." },
+);
+
+export type RunnerAccountProxyUpdateInput = z.infer<typeof runnerAccountProxyUpdateInput>;
+
 /**
  * Normalizes login/form proxy input. Returns null when no proxy should be used.
  * @param raw Untrusted proxy payload.

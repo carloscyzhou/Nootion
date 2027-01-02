@@ -959,5 +959,34 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(row?.proxy).toEqual({ protocol: "socks5", hostPort: "127.0.0.1:1080", hasAuth: true });
     expect(JSON.stringify(listed.json())).not.toContain("proxy-secret-xyz");
     expect(JSON.stringify(listed.json())).not.toContain("alice");
+
+    const accountId = (listed.json().accounts as { id: string; accountId: string }[]).find((item) => item.accountId === "claude-code-proxy")!.id;
+    expect(
+      (
+        await teammate.put(`/api/spaces/${sharedSpaceId}/agents/runner-accounts/${accountId}/proxy`, {
+          proxy: { protocol: "http", host: "proxy.lan", port: 8080 },
+        })
+      ).statusCode,
+    ).toBe(403);
+    expect(
+      (
+        await owner.put(`/api/spaces/${sharedSpaceId}/agents/runner-accounts/${accountId}/proxy`, {
+          proxy: { protocol: "http", host: "bad host", port: 8080 },
+        })
+      ).statusCode,
+    ).toBe(400);
+
+    const kept = await owner.put(`/api/spaces/${sharedSpaceId}/agents/runner-accounts/${accountId}/proxy`, {
+      proxy: { protocol: "http", host: "proxy.lan", port: 8080 },
+    });
+    expect(kept.statusCode).toBe(200);
+    expect(kept.json().account.proxy).toEqual({ protocol: "http", hostPort: "proxy.lan:8080", hasAuth: true });
+    expect(JSON.stringify(kept.json())).not.toContain("proxy-secret-xyz");
+
+    const cleared = await owner.put(`/api/spaces/${sharedSpaceId}/agents/runner-accounts/${accountId}/proxy`, {
+      proxy: { protocol: "none" },
+    });
+    expect(cleared.statusCode).toBe(200);
+    expect(cleared.json().account.proxy).toBeNull();
   });
 });

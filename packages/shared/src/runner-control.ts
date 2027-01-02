@@ -32,6 +32,7 @@ export const RUNNER_COMMAND_TYPES = [
   "account_stop",
   "account_restart",
   "account_delete",
+  "account_proxy",
   "runner_restart",
   "runner_update",
   "runner_unbind",
@@ -381,6 +382,11 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     type: z.literal("account_delete"),
     accountId: safeAccountId,
     clearLocalConfig: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("account_proxy"),
+    accountId: safeAccountId,
+    proxy: runnerAccountProxyInput,
   }),
   z.object({
     type: z.literal("runner_restart"),

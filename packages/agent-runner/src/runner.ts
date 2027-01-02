@@ -41,7 +41,7 @@ import {
   type RunnerAccountDesiredAction,
 } from "@nootion/shared";
 import { readCodexSessionContext, type PlanUsage } from "./account.js";
-import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
+import { applyServerAccountProxy, toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
 import { compactCodex } from "./native-compact.js";
 import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, withFileIds, type ChatSession } from "./chat.js";
@@ -964,7 +964,11 @@ export class AgentRunner {
     const state = res.agent.paused ? "paused" : sent.length ? "busy" : "online";
     if (this.config.managedAccount) {
       try {
-        const synced = await this.api<{ desiredAction?: RunnerAccountDesiredAction | null; clearLocalConfig?: boolean }>(
+        const synced = await this.api<{
+          desiredAction?: RunnerAccountDesiredAction | null;
+          clearLocalConfig?: boolean;
+          runnerProxy?: LocalRunnerAccount["proxy"];
+        }>(
           "POST",
           "/agents/runner-accounts/sync",
           toSanitizedSyncPayload(this.config.managedAccount, {
@@ -975,6 +979,10 @@ export class AgentRunner {
             lastHeartbeatAt: new Date().toISOString(),
           }),
         );
+        if ("runnerProxy" in synced) {
+          const changed = applyServerAccountProxy(os.homedir(), this.config.managedAccount.accountId, synced.runnerProxy ?? null);
+          if (changed) await this.config.onAccountAction?.("restart", { clearLocalConfig: false });
+        }
         if (synced.desiredAction) {
           await this.config.onAccountAction?.(synced.desiredAction, { clearLocalConfig: synced.clearLocalConfig });
         }
@@ -983,7 +991,11 @@ export class AgentRunner {
       }
     } else if (this.config.kind) {
       try {
-        const synced = await this.api<{ desiredAction?: RunnerAccountDesiredAction | null; clearLocalConfig?: boolean }>(
+        const synced = await this.api<{
+          desiredAction?: RunnerAccountDesiredAction | null;
+          clearLocalConfig?: boolean;
+          runnerProxy?: LocalRunnerAccount["proxy"];
+        }>(
           "POST",
           "/agents/runner-accounts/sync",
           {
@@ -1002,6 +1014,9 @@ export class AgentRunner {
             lastHeartbeatAt: new Date().toISOString(),
           },
         );
+        if ("runnerProxy" in synced) {
+          applyServerAccountProxy(os.homedir(), `host-${this.config.kind}`, synced.runnerProxy ?? null);
+        }
         if (synced.desiredAction) {
           await this.config.onAccountAction?.(synced.desiredAction, { clearLocalConfig: false });
         }

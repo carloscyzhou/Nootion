@@ -7,6 +7,7 @@ import {
   parseLoopbackCallbackUrl,
   parseRunnerAccountProxy,
   publicRunnerAccountProxy,
+  type RunnerAccountProxyConfig,
   redactSecrets,
   RUNNER_CONTROL_TOKEN_PREFIX,
   type PersonalRunnerInfo,
@@ -26,7 +27,7 @@ import {
 import { hashToken } from "./auth/tokens.js";
 import { agentIdentities, agents, personalRunners, runnerAccounts, runnerCommands, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
-import { encryptSecret, secretKey } from "./secrets.js";
+import { decryptSecret, encryptSecret, secretKey } from "./secrets.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
 const BIND_TTL_MS = 15 * 60_000;
@@ -157,6 +158,28 @@ export function createRunnerControl(app: FastifyInstance) {
       })
       .where(eq(runnerAccounts.id, accountRowId))
       .run();
+  }
+
+  /**
+   * Full proxy for the owning runner, including the decrypted password. Never returned to the web UI or MCP.
+   * @param row Stored runner account proxy columns.
+   */
+  function runnerProxyOf(row: {
+    proxyProtocol: string | null;
+    proxyHost: string | null;
+    proxyPort: number | null;
+    proxyUsername: string | null;
+    proxyPassword: string | null;
+  }): RunnerAccountProxyConfig | null {
+    if (!row.proxyProtocol || !row.proxyHost || !row.proxyPort) return null;
+    const password = row.proxyPassword ? decryptSecret(proxyKey, row.proxyPassword) : null;
+    return {
+      protocol: row.proxyProtocol as RunnerAccountProxyConfig["protocol"],
+      host: row.proxyHost,
+      port: row.proxyPort,
+      ...(row.proxyUsername ? { username: row.proxyUsername } : {}),
+      ...(password ? { password } : {}),
+    };
   }
   const binds = new Map<string, PendingBind>();
   const waiters = new Map<string, Set<() => void>>();
@@ -1053,6 +1076,29 @@ export function createRunnerControl(app: FastifyInstance) {
     return enqueueCommand(userId, target.id, cmdInput, now);
   }
 
+  /**
+   * Pushes the latest account proxy to the owner's online runner so a running account can pick it up.
+   * @param proxy Full proxy including password, or null to clear.
+   */
+  function dispatchAccountProxyIfOnline(
+    userId: string,
+    machine: string,
+    accountId: string,
+    proxy: RunnerAccountProxyConfig | null,
+    now = Date.now(),
+  ): RunnerCommandInfo | null {
+    const candidates = db
+      .select()
+      .from(personalRunners)
+      .where(and(eq(personalRunners.ownerUserId, userId), isNull(personalRunners.revokedAt)))
+      .all();
+    const target =
+      candidates.find((r) => machine && r.machine === machine && toRunnerInfo(r, now).status === "online") ??
+      (candidates.length === 1 && toRunnerInfo(candidates[0]!, now).status === "online" ? candidates[0]! : null);
+    if (!target) return null;
+    return enqueueCommand(userId, target.id, { type: "account_proxy", accountId, proxy: proxy ?? { protocol: "none" } }, now);
+  }
+
   function stop() {
     stopped = true;
     for (const set of waiters.values()) {
@@ -1079,6 +1125,9 @@ export function createRunnerControl(app: FastifyInstance) {
     renameRunner,
     unbindRunner,
     dispatchAccountLifecycleIfOnline,
+    persistAccountProxy,
+    runnerProxyOf,
+    dispatchAccountProxyIfOnline,
     stop,
   };
 }

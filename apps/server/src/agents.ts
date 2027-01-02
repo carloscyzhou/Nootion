@@ -27,6 +27,7 @@ import {
   isApiKeyAccountLabel,
   isQuotaThresholdReached,
   planWithoutApiKeyWindows,
+  parseRunnerAccountProxy,
   sanitizeRunnerAccountProxy,
   quotaLow,
   quotaOut,
@@ -57,6 +58,7 @@ import {
   type RunnerAccountDesiredAction,
   type RunnerAccountInfo,
   type RunnerAccountSyncInput,
+  type RunnerAccountProxyUpdateInput,
   type RunnerAccountThresholdInput,
   type AgentProfileInput,
   type AgentProject,
@@ -8787,7 +8789,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
     caller: AgentCaller,
     input: RunnerAccountSyncInput,
     now = new Date(),
-  ): { account: RunnerAccountInfo; desiredAction: RunnerAccountDesiredAction | null; clearLocalConfig?: boolean } {
+  ): {
+    account: RunnerAccountInfo;
+    desiredAction: RunnerAccountDesiredAction | null;
+    clearLocalConfig?: boolean;
+    runnerProxy?: ReturnType<typeof app.runnerControl.runnerProxyOf>;
+  } {
     const ownerUserId = caller.userId;
     const machine = input.machine.trim();
     const environment = input.environment ?? (input.accountId.startsWith("host-") ? "host" : "isolated");
@@ -8850,7 +8857,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .where(eq(runnerAccounts.id, existing.id))
             .run();
           const fresh = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
-          return { account: toRunnerAccountInfo(fresh), desiredAction: "delete", clearLocalConfig: Boolean(fresh.clearOnDelete) };
+          return {
+            account: toRunnerAccountInfo(fresh),
+            desiredAction: "delete",
+            clearLocalConfig: Boolean(fresh.clearOnDelete),
+            ...(caller.type === "agent" ? { runnerProxy: app.runnerControl.runnerProxyOf(fresh) } : {}),
+          };
         }
         nextDesired = null;
       }
@@ -8886,6 +8898,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         account: toRunnerAccountInfo(updated),
         desiredAction: updated.desiredAction ?? null,
         clearLocalConfig: Boolean(updated.clearOnDelete),
+        ...(caller.type === "agent" ? { runnerProxy: app.runnerControl.runnerProxyOf(updated) } : {}),
       };
     }
 
@@ -8925,7 +8938,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
         now,
       });
     }
-    return { account: toRunnerAccountInfo(created), desiredAction: null, clearLocalConfig: false };
+    return {
+      account: toRunnerAccountInfo(created),
+      desiredAction: null,
+      clearLocalConfig: false,
+      ...(caller.type === "agent" ? { runnerProxy: app.runnerControl.runnerProxyOf(created) } : {}),
+    };
   }
 
   /**
@@ -9489,6 +9507,33 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return { account: toRunnerAccountInfo(updated) };
   }
 
+  /**
+   * Updates or clears the proxy of an existing runner account. Owner only.
+   * Empty password keeps the saved encrypted password; protocol `none` clears proxy and password.
+   */
+  function setRunnerAccountProxy(
+    spaceId: string,
+    actorUserId: string,
+    accountRowId: string,
+    input: RunnerAccountProxyUpdateInput,
+    now = new Date(),
+  ): { account: RunnerAccountInfo } {
+    if (!getWorkspaceRole(db, actorUserId, spaceId)) throw new HttpError(403, "forbidden", "Space membership required.");
+    const row = db.select().from(runnerAccounts).where(and(eq(runnerAccounts.id, accountRowId), isNull(runnerAccounts.deletedAt))).get();
+    if (!row) throw notFound();
+    if (row.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can update the proxy.");
+    const raw = input.proxy;
+    if (raw && raw.protocol !== "none" && !parseRunnerAccountProxy(raw)) {
+      throw new HttpError(400, "bad_proxy", "Proxy host and port (1-65535) are required.");
+    }
+    app.runnerControl.persistAccountProxy(row.id, raw ?? { protocol: "none" }, row);
+    db.update(runnerAccounts).set({ updatedAt: now }).where(eq(runnerAccounts.id, row.id)).run();
+    const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;
+    app.runnerControl.dispatchAccountProxyIfOnline(actorUserId, updated.machine, updated.accountId, app.runnerControl.runnerProxyOf(updated), now.getTime());
+    notifySpaceUi(spaceId);
+    return { account: toRunnerAccountInfo(updated) };
+  }
+
   function stop() {
     if (watchdogTimer) {
       clearInterval(watchdogTimer);
@@ -9614,6 +9659,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     listRunnerAccounts,
     actOnRunnerAccount,
     setRunnerAccountThreshold,
+    setRunnerAccountProxy,
     listAgents,
     whoami,
     createTask,

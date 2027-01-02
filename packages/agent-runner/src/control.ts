@@ -21,6 +21,7 @@ import {
 } from "@nootion/shared";
 import { accountSummary } from "./account.js";
 import {
+  applyServerAccountProxy,
   cliEnvForAccount,
   createAccount,
   deleteAccount,
@@ -786,6 +787,23 @@ export class PersonalRunnerControl {
       }
       await this.updateCommand(loginCommandId, { status: "canceled", progress: "Login canceled" });
       await this.updateCommand(cmd.id, { status: "succeeded", progress: "Canceled" });
+      return;
+    }
+
+    if (cmd.type === "account_proxy") {
+      const accountId = String(payload.accountId ?? "");
+      if (!accountId) {
+        await this.updateCommand(cmd.id, { status: "failed", error: "Missing accountId." });
+        return;
+      }
+      await this.updateCommand(cmd.id, { status: "running", progress: `Updating proxy for ${accountId}...` });
+      const changed = applyServerAccountProxy(this.opts.home, accountId, payload.proxy ?? null);
+      const account = getAccount(this.opts.home, accountId);
+      if (changed && account?.enabled) {
+        (this.opts.stopAccountFn ?? stopAccount)(this.opts.home, accountId);
+        (this.opts.startAccountFn ?? startAccount)(this.opts.home, accountId);
+      }
+      await this.updateCommand(cmd.id, { status: "succeeded", progress: "account_proxy completed", result: { accountId } });
       return;
     }
 
