@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { downsampleToPcm16 } from "./useVoiceInput";
+import { applyNoiseGate, downsampleToPcm16 } from "./useVoiceInput";
 
 describe("downsampleToPcm16", () => {
   it("returns empty buffer for empty input", () => {
@@ -20,5 +20,33 @@ describe("downsampleToPcm16", () => {
     expect(pcm.length).toBe(160);
     expect(pcm[0]).toBe(16384);
     expect(pcm[159]).toBe(16384);
+  });
+});
+
+describe("applyNoiseGate", () => {
+  it("mutes low-energy background noise to silence when hangover is 0", () => {
+    const state = { hangover: 0 };
+    const noise = new Int16Array(160).fill(100); // ~0.003 RMS
+    const out = applyNoiseGate(noise, state);
+    expect(out.every((v) => v === 0)).toBe(true);
+    expect(state.hangover).toBe(0);
+  });
+
+  it("passes speech chunks and keeps gate open during hangover", () => {
+    const state = { hangover: 0 };
+    const speech = new Int16Array(160).fill(3000); // ~0.09 RMS
+    const quiet = new Int16Array(160).fill(100);
+
+    expect(applyNoiseGate(speech, state, 0.015, 2)[0]).toBe(3000);
+    expect(state.hangover).toBe(2);
+
+    // Hangover chunk 1 & 2 pass through
+    expect(applyNoiseGate(quiet, state, 0.015, 2)[0]).toBe(100);
+    expect(state.hangover).toBe(1);
+    expect(applyNoiseGate(quiet, state, 0.015, 2)[0]).toBe(100);
+    expect(state.hangover).toBe(0);
+
+    // Hangover expired -> muted
+    expect(applyNoiseGate(quiet, state, 0.015, 2)[0]).toBe(0);
   });
 });

@@ -68,6 +68,9 @@ function buildRunTask(taskId: string, model: AsrModel) {
       parameters: {
         format: "pcm",
         sample_rate: 16000,
+        disfluency_removal_enabled: true,
+        semantic_punctuation_enabled: false,
+        max_sentence_silence: 500,
       },
       input: {},
     },

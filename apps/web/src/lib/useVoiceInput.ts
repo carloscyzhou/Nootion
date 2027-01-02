@@ -5,7 +5,46 @@ import { api } from "./api";
 
 export const ASR_STATUS_KEY = ["asr", "status"] as const;
 const TARGET_SAMPLE_RATE = 16000;
+/** 100 ms of 16 kHz mono PCM16 (1600 samples = 3200 bytes), matching DashScope's recommended frame size. */
+export const PCM_CHUNK_SAMPLES = 1600;
+/** RMS threshold (~ -36 dBFS) below which background noise is muted to digital silence. */
+export const NOISE_GATE_RMS_THRESHOLD = 0.015;
+/** Keep gate open for 3 chunks (300 ms) after speech drops below threshold to preserve trailing syllables. */
+export const NOISE_GATE_HANGOVER_CHUNKS = 3;
 const STOP_TIMEOUT_MS = 3000;
+
+export interface NoiseGateState {
+  hangover: number;
+}
+
+/**
+ * Applies an RMS energy noise gate with hangover to a 16-bit PCM chunk.
+ * Returns a zeroed silence buffer when the chunk is below threshold and hangover has expired,
+ * preventing ambient noise from being hallucinated as speech while preserving stream timing.
+ */
+export function applyNoiseGate(
+  pcm: Int16Array,
+  state: NoiseGateState,
+  threshold = NOISE_GATE_RMS_THRESHOLD,
+  hangoverChunks = NOISE_GATE_HANGOVER_CHUNKS,
+): Int16Array {
+  if (pcm.length === 0) return pcm;
+  let sumSq = 0;
+  for (let i = 0; i < pcm.length; i++) {
+    const norm = pcm[i]! / 32768;
+    sumSq += norm * norm;
+  }
+  const rms = Math.sqrt(sumSq / pcm.length);
+  if (rms >= threshold) {
+    state.hangover = hangoverChunks;
+    return pcm;
+  }
+  if (state.hangover > 0) {
+    state.hangover -= 1;
+    return pcm;
+  }
+  return new Int16Array(pcm.length);
+}
 
 /** Reads whether server-side speech recognition is enabled for signed-in users. */
 export function useAsrStatus() {
@@ -83,8 +122,49 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<AudioNode | null>(null);
   const stopTimerRef = useRef<number | null>(null);
+  const pcmQueueRef = useRef<Int16Array[]>([]);
+  const pcmQueuedSamplesRef = useRef(0);
+  const gateStateRef = useRef<NoiseGateState>({ hangover: 0 });
   const stateRef = useRef<VoiceInputState>("idle");
   stateRef.current = state;
+
+  const flushPcmBuffer = useCallback((force = false) => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) {
+      pcmQueueRef.current = [];
+      pcmQueuedSamplesRef.current = 0;
+      return;
+    }
+    const minSamples = force ? 1 : PCM_CHUNK_SAMPLES;
+    if (pcmQueuedSamplesRef.current < minSamples) return;
+
+    const merged = new Int16Array(pcmQueuedSamplesRef.current);
+    let offset = 0;
+    for (const part of pcmQueueRef.current) {
+      merged.set(part, offset);
+      offset += part.length;
+    }
+    pcmQueueRef.current = [];
+    pcmQueuedSamplesRef.current = 0;
+
+    let pos = 0;
+    while (pos + PCM_CHUNK_SAMPLES <= merged.length) {
+      const slice = merged.subarray(pos, pos + PCM_CHUNK_SAMPLES);
+      const gated = applyNoiseGate(slice, gateStateRef.current);
+      ws.send(new Int16Array(gated).buffer);
+      pos += PCM_CHUNK_SAMPLES;
+    }
+    if (pos < merged.length) {
+      const tail = merged.slice(pos);
+      if (force) {
+        const gated = applyNoiseGate(tail, gateStateRef.current);
+        ws.send(new Int16Array(gated).buffer);
+      } else {
+        pcmQueueRef.current.push(tail);
+        pcmQueuedSamplesRef.current = tail.length;
+      }
+    }
+  }, []);
 
   const stopAudio = useCallback(() => {
     try {
@@ -153,7 +233,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
           channelCount: 1,
           echoCancellation: true,
           noiseSuppression: true,
-          autoGainControl: true,
+          autoGainControl: false,
         },
       });
     } catch {
@@ -166,10 +246,20 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
     ws.binaryType = "arraybuffer";
     wsRef.current = ws;
 
+    pcmQueueRef.current = [];
+    pcmQueuedSamplesRef.current = 0;
+    gateStateRef.current = { hangover: 0 };
+
     const sendFloatChunk = (samples: Float32Array, sampleRate: number) => {
       if (wsRef.current?.readyState !== WebSocket.OPEN) return;
-      const pcm = downsampleToPcm16(samples, sampleRate, TARGET_SAMPLE_RATE);
-      if (pcm.byteLength > 0) wsRef.current.send(pcm);
+      const pcmBuf = downsampleToPcm16(samples, sampleRate, TARGET_SAMPLE_RATE);
+      if (pcmBuf.byteLength === 0) return;
+      const pcm = new Int16Array(pcmBuf);
+      pcmQueueRef.current.push(pcm);
+      pcmQueuedSamplesRef.current += pcm.length;
+      if (pcmQueuedSamplesRef.current >= PCM_CHUNK_SAMPLES) {
+        flushPcmBuffer(false);
+      }
     };
 
     const setupAudio = async () => {
@@ -202,7 +292,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
       }
 
       if (!workletNode) {
-        const scriptNode = ctx.createScriptProcessor(4096, 1, 1);
+        const scriptNode = ctx.createScriptProcessor(2048, 1, 1);
         scriptNode.onaudioprocess = (ev) => {
           sendFloatChunk(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
         };
@@ -251,10 +341,11 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
         reportError(ev.reason || t("asr.error.connectionFailed"));
       }
     };
-  }, [cleanup, reportError]);
+  }, [cleanup, flushPcmBuffer, reportError]);
 
   const stop = useCallback(() => {
     if (stateRef.current === "idle" || stateRef.current === "stopping") return;
+    flushPcmBuffer(true);
     stopAudio();
     const ws = wsRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) {
@@ -269,7 +360,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
       return;
     }
     stopTimerRef.current = window.setTimeout(() => cleanup(true), STOP_TIMEOUT_MS);
-  }, [cleanup, stopAudio]);
+  }, [cleanup, flushPcmBuffer, stopAudio]);
 
   const toggle = useCallback(() => {
     if (stateRef.current === "idle") void start();
