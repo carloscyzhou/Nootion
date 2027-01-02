@@ -68,7 +68,7 @@ export function ClientUpdateBanner() {
       data-client-update-banner
       role="status"
     >
-      <div className="pointer-events-auto mx-auto flex h-11 max-w-xl min-w-0 items-center gap-2.5 overflow-hidden rounded-xl border border-accent bg-card px-3.5 shadow-lg ring-2 ring-accent/20">
+      <div className="pointer-events-auto mx-auto flex h-10 max-w-xl min-w-0 items-center gap-2.5 overflow-hidden rounded-xl border border-accent bg-card px-3.5 shadow-lg ring-2 ring-accent/20">
         <RefreshCw size={15} className="shrink-0 text-accent" aria-hidden />
         <p className="shrink-0 text-sm font-semibold whitespace-nowrap text-ink">{t("update.clientStale")}</p>
         <p className="min-w-0 flex-1 truncate text-xs text-dim" title={t("update.clientRefreshWarn")}>
