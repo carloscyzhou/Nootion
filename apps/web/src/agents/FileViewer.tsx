@@ -1,5 +1,5 @@
 import { createContext, Fragment, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { AlertCircle, ChevronRight, FileDiff, FileText, FolderTree, GitBranch, GitCommitHorizontal, Search, TextQuote, X } from "lucide-react";
 import { t, type WorkspaceChangedFile, type WorkspaceChangesResponse, type WorkspaceFileDetail, type WorkspaceTreeResponse } from "@nootion/shared";
 import { SkeletonLines } from "../components/Skeleton";
@@ -33,16 +33,16 @@ const STATUS_META: Record<WorkspaceChangedFile["status"], { code: string; tone: 
 };
 
 /** Whose workspace: that of a task or a conversation; of one not begun yet ("new"), that of its project. */
-export type FileScope = { kind: "task"; id: string } | { kind: "chat"; id: string; projectId?: string | null };
+export type FileScope = { kind: "task"; id: string } | { kind: "chat"; id: string; projectId?: string | null; repository?: string; projectHistory?: boolean };
 
 const pathIn = (spaceId: string, scope: FileScope, what: string, query: Record<string, string | null | undefined> = {}) => {
-  const all = Object.entries({ ...query, ...(scope.kind === "chat" && scope.id === "new" ? { projectId: scope.projectId } : {}) }).filter(([, v]) => v) as [
+  const all = Object.entries({ ...query, ...(scope.kind === "chat" && scope.id === "new" ? { projectId: scope.projectId, repository: scope.repository, history: scope.projectHistory ? "1" : undefined } : {}) }).filter(([, v]) => v) as [
     string,
     string,
   ][];
   return spacePath(spaceId, `/${scope.kind}s/${scope.id}/${what}${all.length ? `?${new URLSearchParams(all)}` : ""}`);
 };
-const scopeKey = (scope: FileScope) => `${scope.kind}:${scope.id}:${(scope.kind === "chat" && scope.projectId) || ""}`;
+const scopeKey = (scope: FileScope) => `${scope.kind}:${scope.id}:${(scope.kind === "chat" && scope.projectId) || ""}:${(scope.kind === "chat" && scope.repository) || ""}:${scope.kind === "chat" && !!scope.projectHistory}`;
 
 /** All files of the workspace. */
 export const useWorkspaceTree = (spaceId: string, scope: FileScope, enabled = true) =>
@@ -201,6 +201,7 @@ export function WorkspaceFilesDrawer({
   onSelectTarget,
   onClose,
   onQuote,
+  repositoryPicker,
 }: {
   spaceId: string;
   scope: FileScope;
@@ -210,6 +211,7 @@ export function WorkspaceFilesDrawer({
   onClose: () => void;
   /** Puts the file, or the lines selected in it, into the message being written. */
   onQuote?: (text: string) => void;
+  repositoryPicker?: ReactNode;
 }) {
   const shown = useShown();
   const [viewport, setViewport] = useState(() => globalThis.innerWidth || 1024);
@@ -238,17 +240,41 @@ export function WorkspaceFilesDrawer({
     setListed(null);
   }, [currentScopeKey]);
 
-  const changesQuery = useQuery({
+  const projectHistory = scope.kind === "chat" && scope.projectHistory;
+  const history = useInfiniteQuery({
+    queryKey: ["agents", spaceId, "workspace-history", currentScopeKey],
+    queryFn: ({ pageParam }) => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { historyOffset: String(pageParam) })),
+    initialPageParam: 0,
+    getNextPageParam: (page) => page.nextHistoryOffset,
+    enabled: open && !!projectHistory,
+  });
+  const selectedChanges = useQuery({
     queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-files", currentScopeKey, commit],
     queryFn: () => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { commit })),
-    enabled: open,
+    enabled: open && (!projectHistory || !!commit),
   });
+  const changesQuery = projectHistory && !commit
+    ? { ...history, data: history.data?.pages[0], error: history.isFetchNextPageError ? null : history.error }
+    : selectedChanges;
+  const historyPicker = {
+    // Always there for a history: without it the picker goes back to its own short window, and the scroll position is lost.
+    onReachEnd: projectHistory
+      ? () => {
+          if (history.hasNextPage && !history.isFetching && !history.isFetchNextPageError) void history.fetchNextPage({ cancelRefetch: false });
+        }
+      : undefined,
+    endStatus: history.isFetchNextPageError
+      ? <Button onClick={() => void history.fetchNextPage()}>{t("agents.chat.outputsRetry")}</Button>
+      : history.isFetchingNextPage ? <div role="status" className="flex h-8 items-center px-2.5 text-xs text-dim">{t("common.loading")}</div> : undefined,
+  };
   const treeQuery = useWorkspaceTree(spaceId, scope, open);
   const tree = treeQuery.data?.files ?? NO_FILES;
 
   const files = changesQuery.data?.files ?? [];
   const changed = useMemo(() => new Map((changesQuery.data?.files ?? []).map((f) => [f.path, f])), [changesQuery.data]);
-  const commits = changesQuery.data?.commits ?? [];
+  const commits = projectHistory
+    ? [...new Map(history.data?.pages.flatMap((page) => page.commits.map((item) => [item.id, item] as const))).values()]
+    : changesQuery.data?.commits ?? [];
   const diffMode = changesQuery.data?.diffMode;
   const resolvedCommit = changesQuery.data?.resolvedCommit ?? null;
   const hasUncommitted = changesQuery.data?.hasUncommitted;
@@ -322,6 +348,7 @@ export function WorkspaceFilesDrawer({
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-card px-3">
           <FolderTree size={16} className="shrink-0 text-dim" aria-hidden />
           <h2 className="min-w-0 truncate text-sm font-semibold text-ink">{t("agents.files.workspace")}</h2>
+          {repositoryPicker}
           {changesQuery.data?.branch && (
             <Badge className="hidden shrink-0 font-mono @xl:inline-flex">
               <GitBranch size={12} className="mr-1" aria-hidden />
@@ -336,6 +363,7 @@ export function WorkspaceFilesDrawer({
                 className="mx-0 h-8 max-w-full min-w-0"
                 label={defaultCommitLabel}
                 options={commitOptions}
+                {...historyPicker}
                 value={commit}
                 onChange={([v = ""]) => {
                   setCommit(v);
@@ -370,6 +398,7 @@ export function WorkspaceFilesDrawer({
               className="mx-0 h-8 w-full min-w-0"
               label={defaultCommitLabel}
               options={commitOptions}
+              {...historyPicker}
               value={commit}
               onChange={([v = ""]) => {
                 setCommit(v);

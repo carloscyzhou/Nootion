@@ -1378,6 +1378,10 @@ export function createAgentChats(app: FastifyInstance) {
 
     create(caller: AgentCaller, spaceId: string, input: z.output<typeof agentChatInput>, now = new Date()): AgentChatInfo {
       requireProject(spaceId, input.projectId);
+      const project = input.projectId ? app.agentCollab.listProjects(spaceId, caller.userId).find((p) => p.id === input.projectId) : undefined;
+      if (input.repository !== undefined && !project?.repositories?.includes(input.repository)) {
+        throw new HttpError(400, "unknown_repository", "Choose a repository configured in the project.");
+      }
       requireAgent(caller.userId, spaceId, input.agentId);
       const mode: ChatBackupMode =
         input.backupMode === "auto"
@@ -1399,6 +1403,7 @@ export function createAgentChats(app: FastifyInstance) {
           .insert(agentChats)
           .values({
             ...input,
+            repository: input.repository ?? (project?.repository || null),
             ...backup,
             ...compactCfg,
             contextLimit: initialLimit,
@@ -1749,7 +1754,10 @@ export function createAgentChats(app: FastifyInstance) {
       };
     },
 
-    projectOf: (caller: AgentCaller, spaceId: string, id: string) => own(caller, spaceId, id).projectId,
+    workspaceOf: (caller: AgentCaller, spaceId: string, id: string) => {
+      const { projectId, repository } = own(caller, spaceId, id);
+      return { projectId, repository };
+    },
 
     /** Commits produced by tasks linked to this conversation, newest first. */
     commitsOf(caller: AgentCaller, spaceId: string, id: string): { id: string; title: string }[] {
@@ -2106,7 +2114,7 @@ export function createAgentChats(app: FastifyInstance) {
               .orderBy(asc(pages.id)).all()
           : [],
         projectName: project?.name ?? null,
-        projectRepository: project?.repository ?? null,
+        projectRepository: chat.repository ?? project?.repository ?? null,
         rules: [rules, project?.rules].filter(Boolean).join("\n\n"),
         // Keep IDs for dispatch. An interrupt needs no queued text, even on an older Runner.
         messages: said.map((m) => ({

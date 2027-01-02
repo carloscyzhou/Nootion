@@ -359,11 +359,45 @@ function RetryButton({ name, onClick }: { name: string; onClick: () => void }) {
   );
 }
 
+export function RemovedFileBar({ files }: { files: Pick<Files, "lastRemoved" | "undoRemove" | "dismissUndo"> }) {
+  if (!files.lastRemoved) return null;
+  return (
+    <div
+      role="status"
+      className="absolute right-0 bottom-full left-0 z-10 mb-1.5 flex h-8 items-center justify-between gap-2 rounded-xl bg-card px-3 text-xs text-dim ring-1 ring-line"
+      data-files-undo-bar=""
+    >
+      <span className="min-w-0 truncate" title={files.lastRemoved.name}>
+        {t("agents.files.removed", { name: files.lastRemoved.name })}
+      </span>
+      <span className="flex shrink-0 items-center gap-1">
+        <button
+          type="button"
+          onClick={() => files.undoRemove()}
+          className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-medium whitespace-nowrap text-link transition-colors outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+          data-files-undo=""
+        >
+          <RotateCcw size={12} aria-hidden />
+          {t("agents.files.undo")}
+        </button>
+        <button
+          type="button"
+          onClick={() => files.dismissUndo()}
+          aria-label={t("common.close")}
+          className="flex size-5 items-center justify-center rounded-md text-dim transition-colors outline-none hover:bg-fill hover:text-ink focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <X size={12} />
+        </button>
+      </span>
+    </div>
+  );
+}
+
 /**
  * What goes with it so far: inside a message box, fixed-size rounded thumbnails with a corner remove button and compact
  * file pills; with `preview`, larger cards inside a task description.
  */
-export function ChosenFiles({ files, preview, className = "" }: { files: Files; preview?: boolean; className?: string }) {
+export function ChosenFiles({ files, preview, fixedStrip, className = "" }: { files: Files; preview?: boolean; fixedStrip?: boolean; className?: string }) {
   if (!files.items.length) return null;
   const pictures = files.items.filter((x) => isPicture(x.mimeType));
   const open = (x: Chosen) =>
@@ -373,7 +407,7 @@ export function ChosenFiles({ files, preview, className = "" }: { files: Files; 
     );
   return (
     <>
-      <ul className={`flex flex-wrap items-center gap-2 ${className}`} data-chosen-files>
+      <ul className={`flex ${fixedStrip ? "flex-nowrap" : "flex-wrap"} items-center gap-2 ${className}`} data-chosen-files>
         {files.items.map((x) => {
           const picture = isPicture(x.mimeType);
           const Icon = iconOf(x.mimeType);
@@ -440,7 +474,7 @@ export function ChosenFiles({ files, preview, className = "" }: { files: Files; 
           return (
             <li
               key={x.key}
-              className={`flex h-10 max-w-60 min-w-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
+              className={`flex h-10 max-w-60 min-w-0 shrink-0 items-center gap-2 rounded-xl border bg-fill pr-1.5 pl-3 ${x.error ? "border-bad ring-1 ring-bad" : "border-line"}`}
               title={says}
               data-chosen-kind="file"
             >
