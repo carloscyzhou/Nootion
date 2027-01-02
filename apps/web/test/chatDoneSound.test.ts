@@ -26,11 +26,13 @@ describe("chat done sound playback", () => {
     vi.stubGlobal(
       "Audio",
       class {
+        muted = false;
         volume = 1;
-        play = play;
-        constructor(src: string) {
-          playedSrc = src;
+        currentTime = 0;
+        set src(v: string) {
+          playedSrc = v;
         }
+        play = play;
       },
     );
     await expect(playChatDoneSound({ chatDoneSound: "chime", chatDoneSoundUrl: null })).resolves.toBeUndefined();

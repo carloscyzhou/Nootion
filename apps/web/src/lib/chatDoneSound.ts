@@ -28,6 +28,58 @@ const PRESET_NOTES: Record<ChatDoneSoundPreset, ToneNote[]> = {
 
 const SAMPLE_RATE = 22050;
 const presetUrls = new Map<ChatDoneSoundPreset, string>();
+/** Tiny 20ms silent 16-bit mono WAV used to unlock a shared Audio element on user gesture (required by iOS WebKit). */
+const SILENT_WAV_URL = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAESsAACJWAAACABAAZGF0YQAAAAA=";
+let sharedPlayer: HTMLAudioElement | null = null;
+
+function getPlayer(): HTMLAudioElement {
+  if (!sharedPlayer || !(sharedPlayer instanceof Audio)) sharedPlayer = new Audio();
+  return sharedPlayer;
+}
+
+/**
+ * Unlocks the shared audio element inside a user gesture (e.g. clicking Send)
+ * so subsequent async playback when an agent finishes replying is allowed on iOS.
+ */
+export function unlockChatDoneSound(): void {
+  try {
+    if (typeof Audio === "undefined") return;
+    const audio = getPlayer();
+    if (audio.dataset?.unlocked === "1") return;
+    audio.muted = true;
+    audio.src = SILENT_WAV_URL;
+    const p = audio.play();
+    if (p && typeof p.then === "function") {
+      void p
+        .then(() => {
+          audio.pause();
+          audio.currentTime = 0;
+          audio.muted = false;
+          if (audio.dataset) audio.dataset.unlocked = "1";
+        })
+        .catch(() => {
+          audio.muted = false;
+        });
+    } else {
+      audio.muted = false;
+    }
+  } catch {
+    /* Ignore environments without full HTMLAudioElement support. */
+  }
+}
+
+async function playUrl(url: string): Promise<void> {
+  const audio = getPlayer();
+  audio.muted = false;
+  audio.volume = 1;
+  audio.src = url;
+  try {
+    audio.currentTime = 0;
+  } catch {
+    /* Ignore when media has not loaded yet. */
+  }
+  await audio.play();
+}
 
 /** Synthesizes a short 16-bit mono PCM WAV data URL so playback uses the media channel (works even under iOS silent switch). */
 function presetWavUrl(preset: ChatDoneSoundPreset): string {
@@ -83,9 +135,7 @@ function presetWavUrl(preset: ChatDoneSoundPreset): string {
 /** Plays a built-in tone via HTMLAudioElement (media channel, reliable on iOS & desktop). Autoplay refusal is swallowed. */
 export async function playChatDonePreset(preset: ChatDoneSoundPreset): Promise<void> {
   try {
-    const audio = new Audio(presetWavUrl(preset));
-    audio.volume = 1;
-    await audio.play();
+    await playUrl(presetWavUrl(preset));
   } catch (err) {
     if (!isAutoplayBlock(err)) throw err;
   }
@@ -94,9 +144,7 @@ export async function playChatDonePreset(preset: ChatDoneSoundPreset): Promise<v
 /** Plays the uploaded custom clip from the signed-in user's URL. */
 export async function playChatDoneCustom(url: string): Promise<void> {
   try {
-    const audio = new Audio(url);
-    audio.volume = 1;
-    await audio.play();
+    await playUrl(url);
   } catch (err) {
     if (!isAutoplayBlock(err)) throw err;
   }

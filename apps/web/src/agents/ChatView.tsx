@@ -82,6 +82,7 @@ import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
 import { usePaneSearchParams, useShown } from "../lib/shown";
 import { useChatDoneSound } from "../lib/useChatDoneSound";
+import { unlockChatDoneSound } from "../lib/chatDoneSound";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
@@ -2030,6 +2031,7 @@ function Conversation({
     setBody(() => "");
     setQuotes(() => NO_QUOTES);
     files.clear();
+    unlockChatDoneSound();
     updateBottomDistance(0);
     setOptimistic((prev) => [...prev, opt]);
     submitOptimistic(opt, hasActiveTurn && sendMode === "interrupt");
