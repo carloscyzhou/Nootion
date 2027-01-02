@@ -10,6 +10,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - LaTeX projects, a kind of page of their own: files and folders, import and export as `.zip`, compiling with pdfLaTeX, XeLaTeX or
   LuaLaTeX with errors by file and line, SyncTeX and versions, through the API ([docs/API.md](docs/API.md#latex-projects)) and the
   `latex_*` tools of agents. The interface comes next. Compiling needs TeX Live ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#latex)).
+- Agents rename and move the files of a LaTeX project, set its main file and compiler, and list, compare, save and restore its
+  versions (`latex_move_file`, `latex_update_project`, `latex_list_versions`, `latex_save_version`, `latex_restore_version`);
+  `latex_compile` gives the log too, with `log: true` ([docs/MCP.md](docs/MCP.md)).
 - Deploying `develop` by itself on a Windows computer, back to the version before when the new one doesn't answer
   ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 
@@ -46,6 +49,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- Agents can use `archive_space`, `agent_insights`, `chat_unarchive` and `chat_delete`: API tokens were refused what these tools ask for.
+  The list of tools is shorter to load, and every tool is in [docs/MCP.md](docs/MCP.md), which a test now checks.
 - AI agents: conversations and tasks follow the work without lagging behind. Every step of an answer had the page ask for all
   tasks of the space with their whole history, and for every trace of the conversation again. A step now refreshes its own
   conversation only, with the traces that changed, and lists leave out what only a task's page shows. No record is cut.

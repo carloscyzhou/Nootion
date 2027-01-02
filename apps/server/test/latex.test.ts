@@ -415,9 +415,30 @@ describe("LaTeX projects", () => {
     expect(compiled).toMatchObject({ success: true, errors: [] });
     const url = /"(http[^"]+)"/.exec(compiled.pdf.command)![1]!.replace(/^https?:\/\/[^/]+/, base);
     expect(await (await fetch(url)).text()).toContain("%PDF");
+    expect((await call("latex_write_file", { pageId: id, path: "fig/a.png", base64: "iVBORw==", baseVersion: 1 })).error).toBe(true);
     expect((await call("latex_delete_file", { pageId: id, path: "fig" })).error).toBe(false);
     expect((await call("latex_read_file", { pageId: id, path: "../x" })).error).toBe(true);
     expect((await admin.get(`/api/latex/${id}/history`)).json().versions[0]).toMatchObject({ agent: "Robot", change: "delete" });
+    // Moved, set up, compiled with its log, and put back.
+    const saved = JSON.parse((await call("latex_save_version", { pageId: id })).text);
+    expect(saved).toMatchObject({ agent: "Robot", change: "manual" });
+    expect(JSON.parse((await call("latex_move_file", { pageId: id, from: "main.tex", to: "src/paper.tex" })).text)).toMatchObject({ mainFile: "src/paper.tex" });
+    await call("latex_write_file", { pageId: id, path: "other.tex", content: "echo hello-log; echo '%PDF' > $stem.pdf\n" });
+    expect(JSON.parse((await call("latex_update_project", { pageId: id, compiler: "xelatex" })).text)).toEqual({ mainFile: "src/paper.tex", compiler: "xelatex" });
+    expect((await call("latex_update_project", { pageId: id, mainFile: "gone.tex" })).error).toBe(true);
+    expect((await call("latex_update_project", { pageId: id })).error).toBe(true);
+    const again = JSON.parse((await call("latex_compile", { pageId: id, mainFile: "other.tex", compiler: "lualatex", log: true })).text);
+    expect(again).toMatchObject({ success: true, mainFile: "other.tex" });
+    expect(again.log).toContain("hello-log");
+    expect(JSON.parse((await call("latex_list_files", { pageId: id })).text)).toMatchObject({ mainFile: "other.tex", compiler: "xelatex" });
+    expect(JSON.parse((await call("latex_list_versions", { pageId: id })).text).map((v: { id: string }) => v.id)).toContain(saved.id);
+    expect(JSON.parse((await call("latex_list_versions", { pageId: id, versionId: saved.id })).text).map((f: { path: string; status: string }) => [f.path, f.status])).toEqual([
+      ["main.tex", "deleted"],
+      ["other.tex", "added"],
+      ["src/paper.tex", "added"],
+    ]);
+    expect(JSON.parse((await call("latex_list_versions", { pageId: id, versionId: saved.id, path: "other.tex" })).text)).toHaveLength(1);
+    expect(JSON.parse((await call("latex_restore_version", { pageId: id, versionId: saved.id })).text)).toMatchObject({ mainFile: "main.tex", files: 1 });
     const made = JSON.parse((await call("create_page", { spaceId: space, title: "By an agent", latex: true })).text);
     expect((await call("read_page", { pageId: made.id })).text).toContain("latex_list_files");
     await client.close();
@@ -426,6 +447,8 @@ describe("LaTeX projects", () => {
     const reader = await connect(true);
     const names = (await reader.client.listTools()).tools.map((x) => x.name);
     expect(names).toContain("latex_read_file");
+    expect((await reader.call("latex_list_versions", { pageId: id })).error).toBe(false);
+    expect(names.filter((n) => n.startsWith("latex_")).sort()).toEqual(["latex_list_files", "latex_list_versions", "latex_read_file"]);
     for (const name of ["latex_write_file", "latex_delete_file", "latex_compile"]) expect((await reader.call(name, { pageId: id, path: "main.tex", content: "x" })).error).toBe(true);
     await reader.client.close();
   });
