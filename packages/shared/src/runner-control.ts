@@ -321,6 +321,8 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     label: z.string().trim().max(60).optional(),
     spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
     newSpaces: z.boolean().optional(),
+    /** A disconnected or removed agent this login brings back, with its history. */
+    restoreIdentityId: z.string().trim().min(1).max(64).optional(),
   }),
   z.object({
     type: z.literal("account_login_callback"),
@@ -346,6 +348,8 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     label: z.string().trim().max(60).optional(),
     spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
     newSpaces: z.boolean().optional(),
+    /** A disconnected or removed agent this login brings back, with its history. */
+    restoreIdentityId: z.string().trim().min(1).max(64).optional(),
   }),
   z.object({
     type: z.literal("account_login_key"),
@@ -354,6 +358,8 @@ export const runnerCommandCreateInput = z.discriminatedUnion("type", [
     label: z.string().trim().max(60).optional(),
     spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
     newSpaces: z.boolean().optional(),
+    /** A disconnected or removed agent this login brings back, with its history. */
+    restoreIdentityId: z.string().trim().min(1).max(64).optional(),
   }),
   z.object({
     type: z.literal("account_start"),
@@ -419,6 +425,8 @@ export const runnerAccountConnectInput = z.object({
   previousTokens: z.array(z.string().max(200)).max(10).default([]),
   spaceIds: z.array(z.string().trim().min(1).max(64)).max(50).optional(),
   newSpaces: z.boolean().optional(),
+  /** The login command this account comes from: the server reads from it which agent to bring back. */
+  loginCommandId: z.string().trim().min(1).max(64).optional(),
 });
 export type RunnerAccountConnectInput = z.infer<typeof runnerAccountConnectInput>;
 

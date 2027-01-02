@@ -285,6 +285,45 @@ describe("Personal Runner Control Plane security, isolation & lifecycle", () => 
     expect(afterHb.statusCode).toBe(401);
   });
 
+  it("brings a disconnected agent back through a login, never someone else's or over a live account", async () => {
+    const { runnerId, runnerToken } = await bindOwnerRunner();
+    const make = async (who: Client, name: string) => {
+      const made = (await who.post(`/api/spaces/${sharedSpaceId}/agents/tokens`, { name, kind: "antigravity" })).json().agent as { id: string; identityId: string };
+      expect((await who.delete(`/api/spaces/${sharedSpaceId}/agents/${made.id}/token`)).statusCode).toBe(200);
+      return made;
+    };
+    const login = (restoreIdentityId: string, kind = "antigravity") =>
+      owner.post(`/api/runner-control/runners/${runnerId}/commands`, { type: "account_login_start", kind, restoreIdentityId });
+    const connect = async (loginCommandId: string, accountId: string, fingerprint: string) => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/api/runner/accounts/connect",
+        headers: { authorization: `Bearer ${runnerToken}` },
+        payload: { kind: "antigravity", accountId, label: accountId, fingerprint, maskedHandle: `antigravity · ${accountId}`, loginCommandId },
+      });
+      expect(res.statusCode).toBe(200);
+      return res.json().agent as { id: string; name: string; paused: boolean };
+    };
+
+    const old = await make(owner, "agy-old");
+    const second = await make(owner, "agy-second");
+    const foreign = await make(teammate, "agy-mate");
+    expect((await login(foreign.identityId)).statusCode).toBe(404);
+    expect((await login(old.identityId, "codex")).statusCode).toBe(404);
+
+    const first = await login(old.identityId);
+    expect(first.statusCode).toBe(200);
+    expect(await connect(first.json().command.id, "agy-a", "fpagy00000000001")).toMatchObject({ id: old.id, name: "agy-old", paused: false });
+    // Already back: there is nothing left to restore.
+    expect((await login(old.identityId)).statusCode).toBe(404);
+
+    // The account that signs in belongs to a live agent: that one stays itself.
+    const again = await login(second.identityId);
+    expect((await connect(again.json().command.id, "agy-a", "fpagy00000000001")).id).toBe(old.id);
+    const rows = (await owner.get(`/api/spaces/${sharedSpaceId}/agents/runner-accounts`)).json().accounts as { agentId: string; deletedAt: string | null }[];
+    expect(rows.filter((row) => row.agentId === old.id)).toEqual([expect.objectContaining({ deletedAt: null })]);
+  });
+
   it("auto-claims personal runner via existing agentToken with idempotency and strict owner isolation", async () => {
     const ownerAgentRes = await owner.post(`/api/spaces/${sharedSpaceId}/agents/tokens`, { name: "owner-claude", kind: "claude-code" });
     expect(ownerAgentRes.statusCode).toBe(200);

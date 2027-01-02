@@ -1964,6 +1964,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       newSpaces?: boolean;
       computerId?: string;
       accountFingerprint?: string;
+      /** A revoked agent of this owner to bring back, already checked by the caller. */
+      restoreIdentityId?: string;
     },
     now = new Date(),
   ): { token: string; memberships: AgentInfo[] } {
@@ -2010,8 +2012,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
             .orderBy(asc(agentIdentities.createdAt))
             .all()
         : byToken;
+      const toRestore = input.restoreIdentityId
+        ? db.select().from(agentIdentities).where(eq(agentIdentities.id, input.restoreIdentityId)).all()
+        : [];
       const merged = new Map<string, typeof agentIdentities.$inferSelect>();
-      for (const row of [...byFingerprint, ...byTokenIncludingRevoked]) merged.set(row.id, row);
+      for (const row of [...toRestore, ...byFingerprint, ...byTokenIncludingRevoked]) merged.set(row.id, row);
       const [previous, ...others] = [...merged.values()].sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime());
       const identity = previous
         ? db
@@ -8876,8 +8881,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   }
 
+  /** Whether an agent ever had a task or a conversation: one that did is worth bringing back. */
+  function hasWorked(identityId: string): boolean {
+    const ids = db.select({ id: agents.id }).from(agents).where(eq(agents.identityId, identityId)).all().map((row) => row.id);
+    if (!ids.length) return false;
+    return Boolean(
+      db.select({ id: agentTasks.id }).from(agentTasks).where(inArray(agentTasks.assigneeAgentId, ids)).limit(1).get() ??
+        db.select({ id: agentChats.id }).from(agentChats).where(inArray(agentChats.agentId, ids)).limit(1).get(),
+    );
+  }
+
   function listRunnerAccounts(userId: string): RunnerAccountInfo[] {
     mergeOwnerCliAccounts(userId);
+    const workedAgent = (agentId: string | null) => {
+      const row = agentId ? db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, agentId)).get() : undefined;
+      return !!row && hasWorked(row.identityId);
+    };
     const rows = db
       .select()
       .from(runnerAccounts)
@@ -8886,9 +8905,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .all()
       // Old runners synced failed, unpaired logins as stopped accounts. Allow later sync to fill them in.
       .filter((row) => {
-        // Removed records without a signed-in account are not kept: later logins all report an account.
+        // Removed records without a signed-in account are kept only when their agent worked.
         if (row.purgedAt) return false;
-        if (row.deletedAt && !row.maskedHandle && !row.plan?.account?.label) return false;
+        if (row.deletedAt && !row.maskedHandle && !row.plan?.account?.label && !workedAgent(row.agentId)) return false;
         return Boolean(row.deletedAt || row.environment === "host" || row.state !== "stopped" || row.agentId || row.fingerprint || row.maskedHandle);
       });
 
@@ -8936,13 +8955,17 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const conflict = linked?.paused && linked.pausedReason === "account_conflict" ? "account_conflict" : null;
       const resolvedRunnerId = row.runnerId ?? ident?.runnerId ?? (row.machine ? (runnerIdByMachine.get(row.machine) ?? null) : null);
       const dispatchQuotaThreshold = thresholdRecord(ident ?? row);
-      return toRunnerAccountInfo(row, {
+      const info = toRunnerAccountInfo(row, {
         identityId: linked?.identityId ?? null,
         agentName: linked?.name ?? null,
         conflictReason: conflict,
         runnerId: resolvedRunnerId,
         dispatchQuotaThreshold,
       });
+      // Its agent was disconnected, the account itself not deleted: its runner can't sync it any more.
+      return ident?.revokedAt && !row.deletedAt
+        ? { ...info, enabled: false, state: "stopped" as const, desiredAction: null, deletedAt: ident.revokedAt.toISOString() }
+        : info;
     });
 
     const collapsed: RunnerAccountInfo[] = [];
@@ -8965,8 +8988,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (nextBeat >= prevBeat) collapsed[at] = { ...row, identityId: row.identityId ?? prev.identityId, agentId: row.agentId ?? prev.agentId, agentName: row.agentName ?? prev.agentName };
     }
     const liveFingerprints = new Set(collapsed.filter((row) => !row.deletedAt && row.fingerprint).map((row) => `${row.kind}:${row.fingerprint}`));
+    const liveIdentities = new Set(collapsed.filter((row) => !row.deletedAt && row.identityId).map((row) => row.identityId));
     results.length = 0;
-    results.push(...collapsed.filter((row) => !row.deletedAt || !row.fingerprint || !liveFingerprints.has(`${row.kind}:${row.fingerprint}`)));
+    results.push(
+      ...collapsed.filter(
+        (row) => !row.deletedAt || !(liveIdentities.has(row.identityId) || (row.fingerprint && liveFingerprints.has(`${row.kind}:${row.fingerprint}`))),
+      ),
+    );
 
     // Include host-environment CLI agents that haven't explicitly synced a runner_accounts row yet so the list is unified.
     const computerById = new Map(
@@ -9024,6 +9052,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       });
     }
 
+    const shownIdentities = new Set(results.map((row) => row.identityId));
     const shownFingerprints = new Set(results.filter((row) => row.fingerprint).map((row) => `${row.kind}:${row.fingerprint}`));
     const revokedIdentities = db
       .select()
@@ -9034,9 +9063,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       if (!isBuiltInCli(ident.kind)) continue;
       const fp = ident.accountFingerprint ?? ident.plan?.account?.fingerprint ?? null;
       const handle = ident.plan?.account?.label ?? null;
-      // Agents that never showed a signed-in account stay off this list. Thoroughly deleted records stay hidden.
-      if (ident.purgedAt) continue;
-      if (!handle) continue;
+      // Agents without a signed-in account stay off this list unless they worked. Thoroughly deleted records stay hidden.
+      if (ident.purgedAt || shownIdentities.has(ident.id)) continue;
+      if (!handle && !hasWorked(ident.id)) continue;
       if (fp && shownFingerprints.has(`${ident.kind}:${fp}`)) continue;
       const member = db.select().from(agents).where(eq(agents.identityId, ident.id)).orderBy(asc(agents.createdAt)).get();
       if (!member) continue;
@@ -9123,12 +9152,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
         },
       };
     }
-    if (!row || !row.deletedAt) throw new HttpError(404, "not_found", "Runner account not found.");
+    const linked = row?.agentId
+      ? db
+          .select({ identityId: agents.identityId, revokedAt: agentIdentities.revokedAt })
+          .from(agents)
+          .innerJoin(agentIdentities, eq(agentIdentities.id, agents.identityId))
+          .where(eq(agents.id, row.agentId))
+          .get()
+      : undefined;
+    if (!row || !(row.deletedAt || linked?.revokedAt)) throw new HttpError(404, "not_found", "Runner account not found.");
     if (row.ownerUserId !== actorUserId) throw new HttpError(403, "forbidden", "Only the account owner can manage this runner account.");
     db.update(runnerAccounts).set({ purgedAt: now, updatedAt: now }).where(eq(runnerAccounts.id, row.id)).run();
-    if (row.agentId) {
-      const linked = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, row.agentId)).get();
-      if (linked) db.update(agentIdentities).set({ purgedAt: now }).where(eq(agentIdentities.id, linked.identityId)).run();
+    if (linked) {
+      db.update(agentIdentities).set({ purgedAt: now }).where(eq(agentIdentities.id, linked.identityId)).run();
     }
     notifySpaceUi(spaceId);
     const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, row.id)).get()!;

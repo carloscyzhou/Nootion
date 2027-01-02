@@ -530,7 +530,7 @@ export function AgentsPage() {
       </RailSection>
       {(loose.length > 0 || canEdit) && (
         <RailSection
-          title={t("agents.team.loose")}
+          title={t("agents.quota.chatAgents")}
           add={canEdit ? { label: t("agents.connect.title"), onClick: () => connect("chat"), data: "open-chat" } : null}
         >
           {loose.map((a) => row(a, team, undefined, undefined, a.agent.projectId))}

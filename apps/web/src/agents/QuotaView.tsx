@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, MessageSquare, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { Link } from "react-router-dom";
+import { ChevronRight, KeyRound, MessageSquare, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw, Trash2 } from "lucide-react";
 import {
   dateTimeFormat,
   isApiKeyAccountLabel,
@@ -10,11 +11,13 @@ import {
   sortPlanWindows,
   TASKS_AT_ONCE,
   t,
+  type AgentCliKind,
   type AgentDispatchQuotaThreshold,
   type AgentInfo,
   type AgentKind,
   type AgentPlanWindow,
   type AgentTaskInfo,
+  type PersonalRunnerInfo,
   type RunnerAccountInfo,
 } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
@@ -45,6 +48,7 @@ import {
   BindRunnerModal,
   groupAccountsByRunnerAndCli,
   healthOfAgent,
+  RemoteLoginModal,
   RunnerAccountBlock,
   RunnerControlSection,
   RunnerControlSkeleton,
@@ -132,6 +136,7 @@ export function QuotaView({
   const [removing, setRemoving] = useState<AgentInfo | null>(null);
   const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
+  const [restoring, setRestoring] = useState<{ account: RunnerAccountInfo; runner: PersonalRunnerInfo } | null>(null);
   const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
   const [terminalOpen, setTerminalOpen] = useState(false);
   const [editingCliId, setEditingCliId] = useState<string | null>(null);
@@ -235,8 +240,13 @@ export function QuotaView({
   /** Saves a new agent name and keeps the editor open when the server refuses it. */
   const saveRename = (row: UnifiedAccountRow, name: string) => renameAccount.mutateAsync({ row, name });
 
-  /** Removed CLI records that once showed a signed-in account. Conversation agents stay off this list. */
-  const disconnected = accounts.filter((account) => account.deletedAt && Boolean(account.maskedHandle || account.plan?.account?.label));
+  /** Disconnected agents and removed accounts; the server leaves out those that never signed in nor worked. */
+  const disconnected = accounts.filter((account) => account.deletedAt);
+  /** Where such an agent signs in again: its own runner when that is online, else any other. */
+  const runnerToRestore = (account: RunnerAccountInfo) => {
+    const online = personalRunners.filter((r) => r.status === "online");
+    return online.find((r) => r.id === account.runnerId) ?? online.find((r) => r.machine === account.machine) ?? online[0];
+  };
   const chatAgents = team.filter((a) => a.agent.scope === "conversation" && visibleCli(a.agent.kind));
   const archivedCli = grouped.removed;
 
@@ -309,25 +319,38 @@ export function QuotaView({
           />
         </Section>
 
-        <McpAccessRow projectId={null} />
-
-        <div className={`${cardClass} overflow-hidden`} data-terminal-access>
-          <button
-            type="button"
-            className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-            aria-expanded={terminalOpen}
-            onClick={() => setTerminalOpen((open) => !open)}
-            data-terminal-toggle
-          >
-            <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${terminalOpen ? "rotate-90" : ""}`} />
-            <span className="min-w-0 flex-1 truncate">{t("agents.quota.terminal")}</span>
-          </button>
-          {terminalOpen && (
-            <div className="border-t border-line px-4 py-3">
-              <BindRunnerModal embedded onClose={() => setTerminalOpen(false)} />
+        <Section
+          title={t("agents.quota.access")}
+          action={
+            <Button asChild size="sm" variant="plain">
+              <Link to="/account#api" data-manage-keys>
+                <KeyRound size={16} />
+                {t("agents.quota.manageKeys")}
+              </Link>
+            </Button>
+          }
+        >
+          <div className={`${cardClass} divide-y divide-line overflow-hidden`}>
+            <McpAccessRow projectId={null} />
+            <div data-terminal-access>
+              <button
+                type="button"
+                className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                aria-expanded={terminalOpen}
+                onClick={() => setTerminalOpen((open) => !open)}
+                data-terminal-toggle
+              >
+                <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${terminalOpen ? "rotate-90" : ""}`} />
+                <span className="min-w-0 flex-1 truncate">{t("agents.quota.terminal")}</span>
+              </button>
+              {terminalOpen && (
+                <div className="border-t border-line px-4 py-3">
+                  <BindRunnerModal embedded onClose={() => setTerminalOpen(false)} />
+                </div>
+              )}
             </div>
-          )}
-        </div>
+          </div>
+        </Section>
 
         <Section title={t("agents.quota.chatAgents")}>
           {chatAgents.length ? (
@@ -459,11 +482,17 @@ export function QuotaView({
                 <span className="min-w-0 flex-1 truncate">{t("agents.quota.disconnected")}</span>
                 <span className="shrink-0 text-xs text-dim tabular-nums">{disconnected.length}</span>
               </button>
-              {disconnectedOpen && (
+              {disconnectedOpen && !disconnected.length && (
+                <p className="flex h-14 items-center border-t border-line px-4 text-sm text-dim">{t("agents.quota.disconnectedEmpty")}</p>
+              )}
+              {disconnectedOpen && disconnected.length > 0 && (
                 <ul className="divide-y divide-line border-t border-line">
                   {disconnected.map((account) => {
                     const agent = account.agentId ? spaces.flatMap((space) => space.allAgents).find((item) => item.id === account.agentId) : null;
                     const shownName = agent?.name || account.agentName || account.label;
+                    // Deleting also takes the account off its computer; disconnecting only ends the agent's access.
+                    const deleted = account.desiredAction === "delete";
+                    const restoreOn = account.identityId ? runnerToRestore(account) : undefined;
                     const lastUsed = account.lastHeartbeatAt || account.deletedAt || account.updatedAt;
                     const renameRow = agent
                       ? {
@@ -495,8 +524,8 @@ export function QuotaView({
                               {shownName}
                             </p>
                           )}
-                          <p className="flex min-w-0 items-center gap-2 truncate text-xs text-dim" title={account.maskedHandle ?? account.kind}>
-                            <span className="truncate">{account.maskedHandle || account.kind}</span>
+                          <p className="flex min-w-0 items-center gap-2 truncate text-xs text-dim" title={account.maskedHandle ?? kindName(account.kind)}>
+                            <span className="truncate">{account.maskedHandle || kindName(account.kind)}</span>
                             {lastUsed && (
                               <span className="shrink-0 tabular-nums">
                                 {t("agents.quota.lastUsed", { date: dateTimeFormat({ dateStyle: "medium" }).format(new Date(lastUsed)) })}
@@ -504,6 +533,20 @@ export function QuotaView({
                             )}
                           </p>
                         </div>
+                        <Badge variant="neutral" data-disconnected-state={deleted ? "removed" : "disconnected"}>
+                          {t(deleted ? "agents.quota.stateRemoved" : "agents.quota.stateDisconnected")}
+                        </Badge>
+                        {account.ownerUserId === userId && (
+                          <IconButton
+                            label={t(restoreOn ? "agents.quota.restore" : "agents.quota.restoreOffline")}
+                            disabled={!restoreOn}
+                            className="size-8"
+                            onClick={() => restoreOn && setRestoring({ account, runner: restoreOn })}
+                            data-removed-restore={account.id}
+                          >
+                            <RotateCcw size={16} />
+                          </IconButton>
+                        )}
                         {account.ownerUserId === userId && (
                           <IconButton
                             label={t("agents.quota.purge")}
@@ -527,6 +570,19 @@ export function QuotaView({
           </div>
         </Section>
       </div>
+
+      {restoring && (
+        <RemoteLoginModal
+          runner={restoring.runner}
+          kind={restoring.account.kind as AgentCliKind}
+          spaceId={spaceId}
+          restore={{ identityId: restoring.account.identityId!, name: restoring.account.agentName || restoring.account.label }}
+          onClose={() => {
+            setRestoring(null);
+            invalidateAccounts();
+          }}
+        />
+      )}
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
 

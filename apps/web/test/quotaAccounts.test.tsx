@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { t, type AgentInfo, type PersonalRunnerInfo } from "@nootion/shared";
@@ -152,19 +153,23 @@ async function settle() {
   });
 }
 
-function renderQuota(team: AgentInSpaces[], extra: { onOpenChat?: () => void } = {}) {
+function renderQuota(team: AgentInSpaces[], extra: { onOpenChat?: () => void; onOpenAgent?: (id: string) => void } = {}) {
   const agents = team.map((entry) => entry.agent);
   act(() => {
     root!.render(
       createElement(
         QueryClientProvider,
         { client },
-        createElement(QuotaView, {
-          team,
-          spaces: [spaceOf(agents)],
-          onOpenAgent: () => {},
-          onOpenChat: extra.onOpenChat,
-        }),
+        createElement(
+          MemoryRouter,
+          null,
+          createElement(QuotaView, {
+            team,
+            spaces: [spaceOf(agents)],
+            onOpenAgent: extra.onOpenAgent ?? (() => {}),
+            onOpenChat: extra.onOpenChat,
+          }),
+        ),
       ),
     );
   });
@@ -294,6 +299,38 @@ describe("the accounts page CLI editor and empty states", () => {
     expect(host.querySelector("[data-archived-cli]")).not.toBeNull();
     click(host.querySelector("[data-archived-cli-toggle]")!);
     expect(host.querySelector("[data-archived-cli-row='id-archived']")?.textContent).toContain("archived-cli");
+  });
+
+  it("opens the agent page from its account, links to the keys, and restores a disconnected agent by login", async () => {
+    const gone = {
+      id: "revoked-identity:id-old", accountId: "revoked-antigravity", ownerUserId: "u1", label: "agy-old", agentName: "agy-old", kind: "antigravity",
+      environment: "host", machine: "", runnerId: null, agentId: "ag-old", identityId: "id-old", enabled: false, state: "stopped", desiredAction: null,
+      maskedHandle: null, fingerprint: null, quota: null, plan: null, lastHeartbeatAt: now, deletedAt: now, createdAt: now, updatedAt: now,
+    };
+    const posted: unknown[] = [];
+    api.mockImplementation(async (path: string, init?: { method?: string; body?: unknown }) => {
+      if (path === "/runner-control/runners") return { runners: [runner()], commands: [], servedRunnerVersion: "v1" };
+      if (init?.method === "POST") {
+        posted.push(init.body);
+        return { command: { id: "c1", type: "account_login_start", status: "pending", createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() } };
+      }
+      if (String(path).includes("/runner-accounts")) return { accounts: [gone] };
+      return {};
+    });
+    const onOpenAgent = vi.fn();
+    renderQuota(teamOf(agent()), { onOpenAgent });
+    await settle();
+    expect(host.querySelector("[data-manage-keys]")?.getAttribute("href")).toBe("/account#api");
+    if (!host.querySelector("[data-agent-manage]")) click(host.querySelector("[data-runner-cli='claude-code'] button[aria-expanded]")!);
+    click(host.querySelector("[data-agent-manage='id-1']")!);
+    expect(onOpenAgent).toHaveBeenCalledWith("id-1");
+
+    click(host.querySelector("[data-disconnected-toggle]")!);
+    expect(host.querySelector("[data-disconnected-state]")?.getAttribute("data-disconnected-state")).toBe("disconnected");
+    click(host.querySelector("[data-removed-restore]")!);
+    click(document.querySelector("[data-remote-login-start]")!);
+    await settle();
+    expect(posted).toEqual([expect.objectContaining({ type: "account_login_start", kind: "antigravity", restoreIdentityId: "id-old" })]);
   });
 
   it("shows only Codex, Claude Code, Grok Build and Antigravity", async () => {

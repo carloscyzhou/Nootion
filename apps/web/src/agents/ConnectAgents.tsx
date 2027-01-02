@@ -13,7 +13,7 @@ export type ConnectWay = "chat";
 export function McpAccessRow({ projectId }: { projectId: string | null }) {
   const [open, setOpen] = useState(false);
   return (
-    <div className="overflow-hidden rounded-2xl bg-card ring-1 ring-line" data-mcp-access>
+    <div data-mcp-access>
       <button
         type="button"
         className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
@@ -41,7 +41,7 @@ export function ConnectAgentsDialog({ projectId, onClose }: { first?: ConnectWay
   const joined = agents.filter((a) => a.agent.scope === "conversation" && !before.has(a.id)).map((a) => a.agent);
 
   return (
-    <Modal title={t("agents.connect.chat")} onClose={onClose} flush="low">
+    <Modal title={t("agents.connect.title")} onClose={onClose} flush="low">
       <div className="flex min-h-0 flex-1 flex-col" data-connect-agents="chat">
         <Pane onClose={onClose}>
           <PaneBody>
