@@ -55,7 +55,7 @@ export const writeLatexFileInput = z.object({
   baseVersion: z.number().int().nonnegative().optional(),
 });
 export const moveLatexFileInput = z.object({ from: path, to: path });
-/** For this compilation only; the project's own otherwise. */
+/** The project's own when left out. A main file given becomes the project's; a compiler is for this compilation only. */
 export const compileLatexInput = z.object({ mainFile, compiler: z.enum(LATEX_COMPILERS) }).partial();
 export const latexForwardQuery = z.object({ file: path, line: z.coerce.number().int().positive() });
 export const latexReverseQuery = z.object({

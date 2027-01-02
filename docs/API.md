@@ -32,8 +32,9 @@ The token (`nt_…`) is shown **once**: copy it then. The list shows when each t
 with OAuth (such as Claude), and what was changed with your tokens; revoke one there and apps using it stop at once.
 Page versions written with a token are marked with its name in the page's history. A token stops working too when it expires or when your account is disabled.
 
-A token can't change your account, other tokens, sharing or public links, delete anything for good (the trash keeps
-what it deletes), or use the administration.
+A token can't change your account, other tokens, sharing or public links, delete pages for good (the trash keeps
+what it deletes), or use the administration. What it may delete for good: comments,
+the columns, views and automations of a database, conversations of yours, and the skills, connectors, memories and schedules of your agents; an agent's own token only memories and schedules.
 
 ## Requests and errors
 
@@ -147,12 +148,12 @@ subpages. Reading takes access to the page; changing and compiling take the righ
 | `DELETE /api/latex/:id/file?path=` | Deletes a file, or a folder with what it holds. |
 | `POST /api/latex/:id/import` | A `.zip` (`multipart/form-data`), such as Overleaf's "Source": added to the files there are, or in their place with `?replace=1`. Answers `skipped`, the entries left out. |
 | `GET /api/latex/:id/export` | The sources, as a `.zip`. |
-| `POST /api/latex/:id/compile` | Compiles, and answers once it is over: `compile` with `status` (`success`, `error`, `timeout`), `errors` and `warnings` (`file`, `line`, `message`) and `pdf`, which there may be in spite of errors. `{mainFile?, compiler?}` for this time only. `409 compiling` while another goes on; `503` with what to do when the server can't compile. |
+| `POST /api/latex/:id/compile` | Compiles, and answers once it is over: `compile` with `status` (`success`, `error`, `timeout`), `errors` and `warnings` (`file`, `line`, `message`) and `pdf`, which there may be in spite of errors. `{mainFile?, compiler?}`: another main file becomes the project's, a compiler is for this time only. When the main file is gone, another `.tex` with a `\documentclass` takes its place. Files TeX made before are used again. `409 compiling` while another goes on; `503` with what to do when the server can't compile. |
 | `GET /api/latex/:id/compiles`, `GET /api/latex/:id/compiles/:compileId` | The last 20 compilations; one with its whole `log`. |
 | `GET /api/latex/:id/pdf` | The latest PDF; `?download` to save it. `GET /api/latex/:id/pdf/link` gives an address that needs no sign-in for some minutes. |
 | `GET /api/latex/:id/synctex/forward?file=&line=` | Where a line is in the PDF: `places` (`page`, `x`, `y`, `width`, `height`), in points (1/72 in) from the top left corner of the page. |
 | `GET /api/latex/:id/synctex/reverse?page=&x=&y=` | The `source` (`file`, `line`) of a place of the PDF, or `null`. |
-| `GET /api/latex/:id/history` | `versions`: the project as it was before each change (edits made in a row count as one). |
+| `GET /api/latex/:id/history` | `versions`: the project as it was before each change (edits made in a row count as one). `POST` to the same address keeps the project as it is now. |
 | `GET /api/latex/:id/history/:versionId` | The files of a version. |
 | `GET /api/latex/:id/history/:versionId/diff` | What changed since that version, or up to another (`?to=`), file by file as a unified diff; `?path=` for one file. |
 | `POST /api/latex/:id/history/:versionId/restore` | Puts a version back; the project as it was becomes a version. |

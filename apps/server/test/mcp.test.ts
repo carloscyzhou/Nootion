@@ -1,9 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
+import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { FastifyInstance } from "fastify";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import { eq } from "drizzle-orm";
+import { MCP_TOOL_GROUPS } from "@nootion/shared";
 import { agentActivity, agentEvents, agents, agentTasks, apiTokens } from "../src/db/schema.js";
 import { Client, inviteUser, makeApp, setupAdmin } from "./helpers.js";
 
@@ -392,6 +394,41 @@ describe("OAuth", () => {
       payload: {},
     });
     expect(res.statusCode).toBe(403);
+  });
+
+  it("has every tool in docs/MCP.md and in a group, and nothing there that isn't a tool", async () => {
+    await boris.post("/api/skills", { name: "One", description: "d", instructions: "i" });
+    const registered = (await (await connect(await token([personal], false))).listTools()).tools.map((t) => t.name);
+    // Only there with a connector, or with a scoped list.
+    const tools = [...registered, "connector_list", "connector_call", "tool_call"].sort();
+    const doc = fs.readFileSync(new URL("../../../docs/MCP.md", import.meta.url), "utf8");
+    const table = doc.slice(doc.indexOf("| Tool | What it does |"), doc.indexOf("### Prefer an existing task"));
+    const named = [...table.matchAll(/^\| ((?:`\w+`(?:, )?)+) \|/gm)].flatMap((m) => [...m[1]!.matchAll(/\w+/g)].map((x) => x[0]));
+    expect(named.sort()).toEqual(tools);
+    const grouped = new Set<string>(Object.values(MCP_TOOL_GROUPS).flat());
+    expect(tools.filter((t) => !grouped.has(t))).toEqual(["mcp_metrics", "tool_call"]);
+    expect([...grouped].filter((t) => !tools.includes(t))).toEqual([]);
+  });
+
+  it("lets a person's token archive a space, read insights, and restore or delete conversations", async () => {
+    const client = await connect(await token([team], false));
+    expect((await call(client, "archive_space", { spaceId: team, archived: true })).error).toBe(false);
+    expect((await call(client, "list_spaces")).json()).toEqual([expect.objectContaining({ id: team, archivedByMe: true })]);
+    expect((await call(client, "archive_space", { spaceId: team, archived: false })).error).toBe(false);
+    expect((await call(client, "archive_space", { spaceId: personal, archived: true })).error).toBe(true);
+
+    const made = (await boris.post(`/api/spaces/${team}/agents/tokens`, { name: "Bot", kind: "claude-code" })).json() as { agent: { id: string }; token: string };
+    expect((await call(client, "agent_insights", { agent_id: made.agent.id, space_id: team, range: "24h" })).error).toBe(false);
+
+    const chat = (await boris.post(`/api/spaces/${team}/agents/chats`, { agentId: made.agent.id })).json().chat.id as string;
+    await boris.patch(`/api/spaces/${team}/agents/chats/${chat}`, { archived: true });
+    expect(await call(client, "chat_unarchive", { ids: [chat], space_id: team, as_agent: "me" })).toMatchObject({ error: false, text: expect.stringContaining(chat) });
+    // Not for an agent with a token of its own, nor for one that only reads.
+    const agent = await connect(made.token);
+    expect((await call(agent, "chat_delete", { ids: [chat], space_id: team })).text).toContain("human_only");
+    expect((await app.inject({ method: "POST", url: `/api/workspaces/${team}/archive`, headers: { authorization: `Bearer ${await token([team], true)}` } })).statusCode).toBe(403);
+    expect((await call(client, "chat_delete", { ids: [chat], space_id: team, as_agent: "me" })).error).toBe(false);
+    expect((await boris.get(`/api/spaces/${team}/agents/chats/${chat}`)).statusCode).toBe(404);
   });
 
   it("exposes updated task/project/connector/runner-account MCP tools and executes them end-to-end", async () => {

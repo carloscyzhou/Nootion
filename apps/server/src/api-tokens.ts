@@ -170,6 +170,8 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/users$/],
   ["GET", /^\/api\/workspaces$/],
   ["GET", /^\/api\/workspaces\/[^/]+\/(pages|trash)$/],
+  // Only in the person's own view.
+  ["POST", /^\/api\/workspaces\/[^/]+\/(archive|unarchive)$/],
   ["GET", /^\/api\/search$/],
   ["GET", /^\/api\/attachments\/[^/]+(\/(info|link))?$/],
   ["POST", /^\/api\/pages\/[^/]+\/attachments$/],
@@ -217,6 +219,9 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET POST", /^\/api\/agents\/(register|heartbeat|runner-accounts\/sync|whoami|stream|ws|join|leave|wait|spawn|conversations|cli-session-cleanups\/[^/]+\/ack)$/],
   ["GET", /^\/api\/spaces\/[^/]+\/agents(\/(settings|events|projects(\/[^/]+\/memory)?|runner-accounts|rules(\/history)?|schedules(\/[^/]+(\/runs)?)?|tasks(\/[^/]+(\/(context|tools|files|file|tree|relations))?)?|messages(\/(inbox|thread))?|chats\/(query|[^/]+\/(context|messages))))?$/],
   ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|rules(\/restore)?|schedules(\/[^/]+\/(pause|resume|cancel))?|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume|steer|rework|continue|relations))?|messages|chats\/[^/]+\/(summary|actions|activity|quota-handoff))$/],
+  ["GET", /^\/api\/spaces\/[^/]+\/agents\/[^/]+\/insights$/],
+  // Their routes want a person: an agent is refused there.
+  ["POST", /^\/api\/spaces\/[^/]+\/agents\/chats\/archived\/(unarchive|delete)$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects|chats|schedules)\/[^/]+$/],
   ["DELETE", /^\/api\/spaces\/[^/]+\/agents\/tasks\/[^/]+\/relations\/[^/]+$/],
   ["DELETE", /^\/api\/spaces\/[^/]+\/agents\/schedules\/[^/]+$/],
