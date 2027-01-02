@@ -552,10 +552,10 @@ export function QuotaRing({ showEmpty, ...props }: QuotaRingProps) {
         return (
           <span
             key={pool}
-            className="grid h-4 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-1.5 text-xs leading-4 whitespace-nowrap text-dim"
+            className="grid h-4 grid-cols-[5rem_auto] items-center gap-x-1.5 text-xs leading-4 whitespace-nowrap text-dim"
             data-quota-pool={pool}
           >
-            <span className="max-w-22 truncate" title={label}>{label}</span>
+            <span className="truncate" title={label}>{label}</span>
             {quotaRingWindows(props.plan, props.quota, props.kind, undefined, pool).entries.length ? <PoolRing {...props} pool={pool} /> : <span className="text-right">–</span>}
           </span>
         );
@@ -586,7 +586,7 @@ function PoolRing({ plan, quota, kind, model, pool, alignPeriods = false }: Omit
         return (
           <span
             key={entry.period || String(idx)}
-            className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap ${tone} ${alignPeriods ? (entry.kind && entry.kind !== "short" ? "col-start-2 w-19" : "col-start-1 w-19") : ""}`}
+            className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap ${tone} ${alignPeriods ? (entry.kind && entry.kind !== "short" ? "col-start-2" : "col-start-1") : ""}`}
             data-quota-item={entry.kind ?? "limit"}
           >
             <svg className="size-3.5 shrink-0 -rotate-90" viewBox="0 0 18 18" aria-hidden>
@@ -603,10 +603,10 @@ function PoolRing({ plan, quota, kind, model, pool, alignPeriods = false }: Omit
                 strokeDashoffset={RING_CIRCUMFERENCE * (1 - entry.percent / 100)}
               />
             </svg>
-            <span>{entry.percent}%</span>
+            <span className="w-8 text-right tabular-nums">{entry.percent}%</span>
             {entry.period && (
               <span
-                className={`rounded px-1 text-xs leading-4 ${
+                className={`inline-block w-6 rounded text-center text-xs leading-4 ${
                   entry.kind === "weekly" || entry.kind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
                 }`}
               >
