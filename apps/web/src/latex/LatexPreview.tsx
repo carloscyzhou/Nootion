@@ -339,6 +339,16 @@ export function LatexPreview({
           </button>
         </div>
 
+        {lastCompile?.mainFile && (
+          <span
+            className="min-w-0 flex-1 truncate text-center text-xs text-dim"
+            title={lastCompile.mainFile}
+            data-latex-compiled-file
+          >
+            {baseName(lastCompile.mainFile)}
+          </span>
+        )}
+
         <div className="flex shrink-0 items-center gap-1">
           <button
             type="button"
