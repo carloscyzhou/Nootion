@@ -1980,7 +1980,10 @@ export class AgentRunner {
         if (err.code === "message_replaced") return;
         // It believes they were made: the next message tells it what was said in the end.
         session = null;
-        said = [said, say(`任务操作未完成：${err.message}`, `The task actions weren't applied: ${err.message}`)].filter(Boolean).join("\n\n");
+        const why = err.code === "task_split_needs_decision"
+          ? say("这次拆单未创建任务。要在当前对话或原任务里继续，还是明确拆单？如要拆单，请用 /split 开头并写清要分出的任务。", "The split created no cards. Should I continue in this chat or on the existing card, or split the work? To choose a split, start your reply with /split and name the separate tasks.")
+          : say(`任务操作未完成：${err.message}`, `The task actions weren't applied: ${err.message}`);
+        said = [said, why].filter(Boolean).join("\n\n");
       }
     }
     // Pictures and files it names by their place on this computer are shown in Nootion too.

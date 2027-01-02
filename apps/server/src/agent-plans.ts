@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import {
   TASK_PLAN_MAX,
+  explicitTaskSplit,
   quotaLow,
   quotaOut,
   type AgentInfo,
@@ -37,6 +38,8 @@ export function readPlan(answer: string, agents: Pick<AgentInfo, "id" | "name">[
   return items.map((x, i) => ({
     title: words(x.title).slice(0, 300),
     description: words(x.description),
+    ...(words(x.independent_delivery) ? { independentDelivery: words(x.independent_delivery).slice(0, 1000) } : {}),
+    ...(words(x.split_benefit) ? { splitBenefit: words(x.split_benefit).slice(0, 1000) } : {}),
     acceptanceCriteria: list(x.acceptance)
       .map(words)
       .filter(Boolean)
@@ -70,8 +73,8 @@ function instructions(text: string, team: AgentInfo[], named: string[], project:
   return [
     "Your person wants work done and wrote what, below. Cut it into the task cards it takes, and answer with those only. Don't do the work, and create no task yourself: your person looks at your proposal first.",
     "",
-    'Answer with one JSON object and nothing else: {"tasks":[{"title":"…","description":"…","acceptance":["…"],"assignee":"name","depends_on":[1],"pages":["id"]}]}',
-    `- As few tasks as it takes: one, when one agent can do it in one go; ${TASK_PLAN_MAX} at most. Parts that can be done side by side are tasks of their own.`,
+    'Answer with one JSON object and nothing else: {"tasks":[{"title":"…","description":"…","acceptance":["…"],"assignee":"name","depends_on":[1],"pages":["id"],"independent_delivery":"…","split_benefit":"…"}]}',
+    `- As few tasks as it takes: one, when one agent can do it in one go; ${TASK_PLAN_MAX} at most. Use one card by default. For each card in a split, name its independently verifiable deliverable and the benefit of separate tracking in independent_delivery and split_benefit. Include both in the description for the person to review. Parallel execution alone is insufficient.`,
     "- Everything in the language your person wrote in. The title in a few words. The description says all the agent needs, for it sees neither this message nor the other tasks.",
     "- acceptance: what can be checked once it is done, one item each; also what your person asked for in so many words.",
     "- assignee: a name from the list, by its duty and how busy it is. Those your person named get the work they were named for. Leave it out when anyone may take it.",
@@ -111,7 +114,7 @@ export function createAgentPlans(app: FastifyInstance) {
           projectId: project?.id ?? null,
           kind: "message",
           body: instructions(
-            text,
+            explicitTaskSplit(text) ? text.replace(/^\/split\s*/, "") : text,
             team.filter((a) => !a.paused),
             named.map((a) => a.name),
             project ? { name: project.name, rules: project.rules } : null,
@@ -152,7 +155,10 @@ export function createAgentPlans(app: FastifyInstance) {
     },
 
     /** Makes the tasks a person agreed to: all of them, or none. */
-    create(caller: AgentCaller, spaceId: string, { tasks, key }: PlannedTasksInput): AgentTaskInfo[] {
+    create(caller: AgentCaller, spaceId: string, { tasks, key, splitApproved }: PlannedTasksInput): AgentTaskInfo[] {
+      if (tasks.length > 1) {
+        for (const task of tasks) app.agentCollab.validateNewTask(caller, { ...task, splitApproved }, true);
+      }
       return app.db.transaction(() => {
         const made: AgentTaskInfo[] = [];
         tasks.forEach((task, i) => {

@@ -148,11 +148,11 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     // At work on a task it can split it, or propose other work; free, it may give work to others, as anyone.
     const own = (await carlos.post(`/api/spaces/${spaceA}/agents/tasks`, { title: "Own", acceptanceCriteria: "- ok" })).json().task as AgentTaskInfo;
     await mcpCall(workerMcp, "task_claim", { task_id: own.id });
-    const busyCreate = await mcpCall(workerMcp, "task_create", { title: "Other", acceptance_criteria: "- [ ] nope" });
+    const busyCreate = await mcpCall(workerMcp, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "Other", acceptance_criteria: "- [ ] nope" });
     expect(busyCreate.text).toMatch(/\[busy_agent\].*task_propose/);
-    expect((await mcpCall(workerMcp, "task_create", { title: "Part", acceptance_criteria: "- ok", parent_task_id: own.id })).error).toBe(false);
+    expect((await mcpCall(workerMcp, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "Part", acceptance_criteria: "- ok", parent_task_id: own.id })).error).toBe(false);
     await mcpCall(workerMcp, "task_submit", { task_id: own.id, result_summary: "done" });
-    expect((await mcpCall(workerMcp, "task_create", { title: "Other", acceptance_criteria: "- ok" })).error).toBe(false);
+    expect((await mcpCall(workerMcp, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "Other", acceptance_criteria: "- ok" })).error).toBe(false);
 
     // Audit log is strictly immutable at the SQLite trigger level (§3.4, DoD #6).
     const events = (await carlos.get(`/api/spaces/${spaceA}/agents/events`)).json().events;
@@ -191,6 +191,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     // Idempotent task_create: repeating with same idempotency_key returns the exact same task ID.
     const t1a = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Core export service",
         acceptance_criteria: "- [ ] Service ready",
         idempotency_key: "idem-task-1",
@@ -198,6 +199,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     ).json<{ task: AgentTaskInfo }>().task;
     const t1b = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Core export service",
         acceptance_criteria: "- [ ] Service ready",
         idempotency_key: "idem-task-1",
@@ -208,6 +210,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     // Dependent task cannot be claimed before t1a is done.
     const t2 = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Export UI button",
         acceptance_criteria: "- [ ] Button wired",
         depends_on: [t1a.id],
@@ -233,6 +236,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     for (const a of [w1.agent, w2.agent]) await carlos.patch(`/api/spaces/${spaceA}/agents/${a.id}`, { tasksAtOnce: 1 });
     const t3 = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Extra open task",
         acceptance_criteria: "- [ ] Extra",
       })
@@ -244,6 +248,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     // Worker proposes a subtask -> status is 'proposed' until someone else approves it to 'todo'.
     const proposed = (
       await mcpCall(winnerMcp, "task_propose", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Add zip export follow-up",
         acceptance_criteria: "- [ ] Zip support",
         parent_task_id: t1a.id,
@@ -312,6 +317,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
     // 2. Self-review prohibition (for anyone) + max_attempts failure cap (DoD #3, #5)
     const task = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Implement Markdown serializer",
         acceptance_criteria: "- [ ] Preserves code fences",
         assignee_agent_id: author.agent.id,
@@ -585,6 +591,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
 
     const backendTask = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Backend: CommonMark export endpoint",
         description: "Add server serializer for page Markdown export.",
         acceptance_criteria: "- [ ] Includes `# title` header\n- [ ] Unit tests pass",
@@ -597,6 +604,7 @@ describe("Nootion Multi-Agent Collaboration Layer", () => {
 
     const frontendTask = (
       await mcpCall(leadMcp, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         title: "Frontend: Export Markdown menu button",
         description: "Add Export .md action to PageMenu.",
         acceptance_criteria: "- [ ] Triggers download\n- [ ] Component test passes",

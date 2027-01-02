@@ -117,6 +117,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     // Continue as independent new task for new requirement.
     const cont = (
       await alice.post(url(`/tasks/${task.id}/continue`), {
+        independentDelivery: "A separately testable fixture",
+        splitBenefit: "Independently review the fixture",
         title: "Export XLSX",
         description: "Add Excel format support",
         acceptanceCriteria: "- Exports valid XLSX",
@@ -132,7 +134,7 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
 
   it("manages 4 relation types independently and prevents cycles and self-relations", async () => {
     const a = (await alice.post(url("/tasks"), { projectId, title: "Task A", acceptanceCriteria: "- a" })).json().task as AgentTaskInfo;
-    const b = (await alice.post(url("/tasks"), { projectId, title: "Task B", acceptanceCriteria: "- b", parentTaskId: a.id })).json().task as AgentTaskInfo;
+    const b = (await alice.post(url("/tasks"), { projectId, title: "Task B", acceptanceCriteria: "- b", parentTaskId: a.id, splitApproved: true })).json().task as AgentTaskInfo;
     const c = (await alice.post(url("/tasks"), { projectId, title: "Task C", acceptanceCriteria: "- c" })).json().task as AgentTaskInfo;
 
     // Self-relation rejected
@@ -185,6 +187,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     // Bob CAN create his own independent task referencing Alice's task, WITHOUT inheriting Alice's CLI session.
     const bobTask = (
       await bob.post(url(`/tasks/${task.id}/continue`), {
+        independentDelivery: "A separately testable fixture",
+        splitBenefit: "Independently review the fixture",
         title: "Bob Follow-up",
         description: "Build on top of feature X",
         acceptanceCriteria: "- Works for Bob",
@@ -242,6 +246,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     // Same user continuing Task A inherits both cliSessionId and cliSessionAccount.
     const taskB = (
       await alice.post(url(`/tasks/${taskA.id}/continue`), {
+        independentDelivery: "A separately testable fixture",
+        splitBenefit: "Independently review the fixture",
         title: "Task B",
         description: "Follow up on A",
         acceptanceCriteria: "- B done",
@@ -274,6 +280,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
 
     const cont = (
       await alice.post(url(`/tasks/${legacy.id}/continue`), {
+        independentDelivery: "A separately testable fixture",
+        splitBenefit: "Independently review the fixture",
         title: "Follow-up on Legacy",
         description: "Build on legacy task",
         acceptanceCriteria: "- Works",
@@ -343,6 +351,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     const assignee = await makeAgent(alice, "alice-assignee");
 
     const created = await giver.api("POST", url("/tasks"), {
+      independentDelivery: "A separately testable fixture",
+      splitBenefit: "Independently review the fixture",
       projectId,
       title: "Agent-directed task",
       description: "Spec v1",
@@ -353,6 +363,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     const taskId = created.task!.id;
 
     const other = await giver.api("POST", url("/tasks"), {
+      independentDelivery: "A separately testable fixture",
+      splitBenefit: "Independently review the fixture",
       projectId,
       title: "Related task",
       acceptanceCriteria: "- other",
@@ -379,6 +391,8 @@ describe("Stage 1: task decoupling, steering, rework/continue, relations & share
     expect((giverListRel.relations as TaskRelationInfo[]).some((r) => r.id === relId)).toBe(true);
 
     const giverCont = await giver.api("POST", url(`/tasks/${taskId}/continue`), {
+      independentDelivery: "A separately testable fixture",
+      splitBenefit: "Independently review the fixture",
       title: "Follow-up by giver",
       acceptanceCriteria: "- follow-up",
     });

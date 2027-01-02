@@ -148,7 +148,7 @@ describe("one agent in several spaces", () => {
     expect(await list({ space_id: team })).toMatchObject([{ id: b.id, spaceId: team, listening: true }]);
 
     // Work is given by the id of the task's space; another one of its ids tells which.
-    const give = (id: string) => call("task_create", { as_agent: "me", space_id: team, title: "T", acceptance_criteria: "- ok", assignee_agent_ids: [id] });
+    const give = (id: string) => call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: "me", space_id: team, title: "T", acceptance_criteria: "- ok", assignee_agent_ids: [id] });
     for (const wrong of [a.id, a.identityId]) expect((await give(wrong)).text).toContain(`that agent's id is "${b.id}"`);
     const task = (await give(b.id)).json().task as AgentTaskInfo;
     expect(task.assigneeAgentIds).toEqual([b.id]);
@@ -336,7 +336,7 @@ describe("apps connected to MCP with a person's token", () => {
     ]);
 
     // Who calls is always said, once someone joined.
-    expect((await a.call("task_create", { title: "X", acceptance_criteria: "- ok", space_id: team })).text).toContain("[as_agent_required]");
+    expect((await a.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "X", acceptance_criteria: "- ok", space_id: team })).text).toContain("[as_agent_required]");
     expect((await a.call("task_list", { as_agent: "nobody" })).text).toContain("[unknown_agent]");
     const other = await mcp((await token()).token, "claude-ai");
     expect((await other.call("agent_whoami", { as_agent: worker.agent_id })).text).toContain("[unknown_agent]");
@@ -419,7 +419,7 @@ describe("apps connected to MCP with a person's token", () => {
     const [talks, one, two] = [await join("Talks"), await join("One"), await join("Two")];
     const wait = async (id: string) => (await c.call("agent_wait", { as_agent: id, timeout_sec: 0 })).json();
     const task = (
-      await c.call("task_create", { as_agent: talks, title: "Form", acceptance_criteria: "- ok", assignee_agent_ids: [one], project_id: project.id })
+      await c.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: talks, title: "Form", acceptance_criteria: "- ok", assignee_agent_ids: [one], project_id: project.id })
     ).json().task as AgentTaskInfo;
     await c.call("task_claim", { as_agent: one, task_id: task.id });
     await c.call("message_send", { as_agent: one, task_id: task.id, kind: "question", body: "Which colour?" });
@@ -557,7 +557,7 @@ describe("tasks given to several agents, and rules of their own", () => {
     const task = await newTask(team, { assigneeAgentIds: [a.id] });
     await a.call("task_claim", { task_id: task.id });
     await b.call("task_claim", { task_id: (await newTask(team)).id });
-    const sub = { title: "part", acceptance_criteria: "- ok", parent_task_id: task.id };
+    const sub = { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "part", acceptance_criteria: "- ok", parent_task_id: task.id };
     expect((await a.call("task_create", sub)).json().task).toMatchObject({ parentTaskId: task.id, spaceId: team });
     expect((await b.call("task_create", sub)).error).toBe(true);
     expect((await a.call("task_create", { ...sub, parent_task_id: null })).error).toBe(true);
@@ -615,7 +615,7 @@ describe("projects", () => {
     const task = await newTask(team, { projectId: project.id, relatedPageIds: [own] });
     expect(task).toMatchObject({ project: { id: project.id, name: "Site" }, assigneeAgentIds: [a.id, b.id], reviewerAgentId: null, relatedPageIds: [own] });
     expect((await lead.call("project_list")).json().projects).toMatchObject([{ id: project.id, pageIds: [spec] }]);
-    const byLead = (await lead.call("task_create", { title: "x", acceptance_criteria: "- y", project_id: project.id })).json().task as AgentTaskInfo;
+    const byLead = (await lead.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "x", acceptance_criteria: "- y", project_id: project.id })).json().task as AgentTaskInfo;
     expect(byLead.assigneeAgentIds).toEqual([a.id, b.id]);
     expect((await newTask(team, { projectId: project.id, assigneeAgentIds: [] })).assigneeAgentIds).toEqual([]);
 
@@ -624,7 +624,7 @@ describe("projects", () => {
     expect(pack.relatedPages.map((p: { title: string }) => p.title)).toEqual(["Own", "Spec"]);
     expect(pack.rules).toBe("Everyone.\n\nUse pnpm.");
     // A subtask stays in the project; so does what is changed in it later.
-    const sub = (await a.call("task_create", { title: "part", acceptance_criteria: "- ok", parent_task_id: task.id })).json().task as AgentTaskInfo;
+    const sub = (await a.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "part", acceptance_criteria: "- ok", parent_task_id: task.id })).json().task as AgentTaskInfo;
     expect(sub.project?.id).toBe(project.id);
     const more = await admin.createPage(team, "More");
     await admin.patch(`${url()}/${project.id}`, { pageIds: [spec, more] });

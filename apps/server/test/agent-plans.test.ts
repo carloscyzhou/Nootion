@@ -59,8 +59,8 @@ describe("work told in a few sentences", () => {
     expect(inbox).toHaveLength(1);
     const body = JSON.stringify({
       tasks: [
-        { title: "A", acceptance: ["a"], assignee: "ann" },
-        { title: "B", acceptance: ["b"], depends_on: [1] },
+        { title: "A", acceptance: ["a"], assignee: "ann", independent_delivery: "An API endpoint", split_benefit: "Can verify its response directly" },
+        { title: "B", acceptance: ["b"], depends_on: [1], independent_delivery: "An integration guide", split_benefit: "Can review separately from implementation" },
       ],
     });
     await app.inject({ method: "POST", url: url("/messages"), headers: agent, payload: { replyToId: inbox[0]!.id, body } });
@@ -77,6 +77,12 @@ describe("work told in a few sentences", () => {
     expect((await app.inject({ method: "POST", url: url("/tasks/planned"), headers: agent, payload: { tasks: ready.tasks } })).statusCode).toBe(403);
 
     const create = async (tasks: unknown[]) => admin.post(url("/tasks/planned"), { key: plan.id, tasks });
+    const incomplete = await create([ready.tasks[0], { ...ready.tasks[1], splitBenefit: "" }]);
+    expect(incomplete.json()).toMatchObject({ error: "task_split_needs_decision" });
+    expect((await admin.get(url("/tasks"))).json().tasks).toEqual([]);
+    // The button under the proposal is the person's word, also when the agent gave no reasons.
+    const approved = await admin.post(url("/tasks/planned"), { splitApproved: true, tasks: ready.tasks.map((x) => ({ ...x, independentDelivery: undefined, splitBenefit: undefined })) });
+    expect(approved.json().tasks).toHaveLength(2);
     const { tasks } = (await create(ready.tasks)).json() as { tasks: AgentTaskInfo[] };
     expect(tasks[1]!.dependsOn).toEqual([tasks[0]!.id]);
     // Sent twice, made once; and all of them or none.
@@ -84,6 +90,6 @@ describe("work told in a few sentences", () => {
     expect(
       (await admin.post(url("/tasks/planned"), { tasks: [ready.tasks[0], { ...ready.tasks[1], relatedPageIds: ["none"] }] })).statusCode,
     ).toBeGreaterThanOrEqual(400);
-    expect((await admin.get(url("/tasks"))).json().tasks).toHaveLength(2);
+    expect((await admin.get(url("/tasks"))).json().tasks).toHaveLength(4);
   });
 });

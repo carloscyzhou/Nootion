@@ -146,6 +146,8 @@ function NewTask({
         path: "/tasks/planned",
         body: {
           key: of.planId ?? undefined,
+          // Several are only made by the button, once the person has looked at them.
+          splitApproved: true,
           tasks: items.map((x) => ({
             ...x,
             // Nobody named: those who do the project's tasks, or whoever is free.

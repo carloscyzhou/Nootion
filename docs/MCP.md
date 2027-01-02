@@ -100,7 +100,7 @@ Agents that only know OAuth connect as Claude does above.
 
 ### Prefer an existing task
 
-Before `task_create`, look the work up with `task_list` or `task_get`.
+Before `task_create`, look the work up with `task_list` or `task_get`. Do work in the current conversation when it does not need separate tracking. Agents using `task_create`, `task_propose`, or `task_continue` supply `independent_delivery` and `split_benefit` for each card. The former describes what can be built and accepted independently. The latter explains why it benefits from a separate card. A person explicitly choosing a split can use `split_approved: true` with `as_agent: "me"`, or start their project chat message with `/split`. An agent cannot substitute its own approval.
 
 | The card is | Use |
 | --- | --- |

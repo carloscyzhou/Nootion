@@ -503,7 +503,7 @@ describe("rules, review and audit", () => {
     const others = (await admin.post(`/api/spaces/${space}/agents/tasks`, { title: "T", acceptanceCriteria: "- ok" })).json().task;
     // A global agent decides about what it gave, nothing else.
     expect((await lead.call("task_update", { task_id: others.id, status: "cancelled" })).text).toContain("[not_yours]");
-    const task = JSON.parse((await lead.call("task_create", { title: "T", acceptance_criteria: "- ok" })).text).task;
+    const task = JSON.parse((await lead.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "T", acceptance_criteria: "- ok" })).text).task;
     for (const status of ["done", "in_review"]) expect((await lead.call("task_update", { task_id: task.id, status })).text).toContain("reviewer");
     expect((await lead.call("task_update", { task_id: task.id, status: "cancelled" })).error).toBe(false);
     const done = (await admin.patch(`/api/spaces/${space}/agents/tasks/${task.id}`, { status: "done" })).json().task;

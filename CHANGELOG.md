@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- An agent opens another task card only for work that can be checked on its own and is worth tracking apart (`independent_delivery`, `split_benefit`); otherwise it goes on in the chat or on the card there is. A person may split as they like: with `/split` in a chat, or by creating the tasks proposed to them.
 - AI agents: on a phone a conversation opens on its newest messages, not on its tasks, and is found again where it was left.
   What agents discuss with each other stands where it took place. A task's messages end at the bottom, above the message
   box. Handing a task on shows at once that it is under way, and a task made in a conversation gets only the pictures and

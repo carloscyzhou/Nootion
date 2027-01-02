@@ -2753,6 +2753,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const parent = input.parentTaskId
       ? db.select().from(agentTasks).where(and(eq(agentTasks.id, input.parentTaskId), eq(agentTasks.spaceId, spaceId))).get()
       : undefined;
+    if (input.parentTaskId && !parent) throw noTask(input.parentTaskId);
     // Of its parent, or of the conversation that makes it, unless told otherwise.
     const id = input.projectId !== undefined ? input.projectId : parent ? parent.projectId : caller.type === "agent" ? agentRow(caller.agentId)?.projectId : null;
     const project = id ? projectRow(spaceId, id) : null;
@@ -4247,7 +4248,23 @@ export function createAgentCollaboration(app: FastifyInstance) {
     return open.length === 1 ? open[0]!.id : null;
   }
 
-  function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date(), at?: { dispatchNote: string; messageId: string }): AgentTaskInfo {
+  function validateNewTask(
+    caller: AgentCaller,
+    input: Pick<TaskCreateInput, "independentDelivery" | "splitBenefit" | "splitApproved">,
+    required: boolean,
+    humanAskedToSplit = false,
+  ) {
+    if (!required || humanAskedToSplit || (caller.type === "human" && input.splitApproved)) return;
+    if (!input.independentDelivery?.trim() || !input.splitBenefit?.trim()) {
+      throw new HttpError(
+        409,
+        "task_split_needs_decision",
+        "Each new card needs its own independently verifiable deliverable and the benefit of tracking it separately. Continue in this conversation or on the existing card, or ask the person to explicitly choose separate cards (/split in chat).",
+      );
+    }
+  }
+
+  function createTask(caller: AgentCaller, spaceId: string, input: TaskCreateInput, now = new Date(), at?: { dispatchNote: string; messageId: string; humanAskedToSplit?: boolean }): AgentTaskInfo {
     if (caller.type === "agent") {
       const agent = guardAgentAction(caller.agentId, { now });
       if (!at && !givesWork(agent)) {
@@ -4276,7 +4293,13 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     return withIdempotency(spaceId, caller, "task_create", input.idempotencyKey, () => {
+      validateNewTask(caller, input, caller.type === "agent" || !!input.parentTaskId || !!input.continuationFromTaskId || !!input.referenceTaskIds?.length, at?.humanAskedToSplit);
       validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds);
+      for (const sourceId of [input.continuationFromTaskId, ...(input.referenceTaskIds ?? [])]) {
+        if (sourceId && !db.select({ id: agentTasks.id }).from(agentTasks).where(and(eq(agentTasks.id, sourceId), eq(agentTasks.spaceId, spaceId))).get()) {
+          throw noTask(sourceId);
+        }
+      }
       const { projectId, given, invited, reviewerAgentId } = placeTask(caller, spaceId, input);
 
       const row = db
@@ -4403,6 +4426,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
 
     return withIdempotency(spaceId, caller, "task_propose", input.idempotencyKey, () => {
+      validateNewTask(caller, input, caller.type === "agent" || !!input.parentTaskId);
       validateTaskRelations(spaceId, input.dependsOn, input.relatedPageIds);
       const { projectId, given, invited, reviewerAgentId } = placeTask(caller, spaceId, input);
 
@@ -4943,6 +4967,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       spaceId,
       {
         projectId: source.projectId,
+        independentDelivery: input.independentDelivery,
+        splitBenefit: input.splitBenefit,
+        splitApproved: input.splitApproved,
         title: input.title,
         description,
         acceptanceCriteria: input.acceptanceCriteria,
@@ -9517,6 +9544,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     listAgents,
     whoami,
     createTask,
+    validateNewTask,
     proposeTask,
     listTasks,
     getTask,

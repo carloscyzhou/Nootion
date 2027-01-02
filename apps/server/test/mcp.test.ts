@@ -430,6 +430,7 @@ describe("OAuth", () => {
     // Create two tasks, update extended fields (depends_on, max_attempts), pause & resume, inspect tools
     const depTask = (
       await call(client, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent,
         title: "Dep task",
         acceptance_criteria: "- [ ] Done",
@@ -439,6 +440,7 @@ describe("OAuth", () => {
     ).json().task;
     const mainTask = (
       await call(client, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent,
         title: "Main task",
         acceptance_criteria: "- [ ] Checked",
@@ -473,13 +475,29 @@ describe("OAuth", () => {
 
     // One card whole, what a proposal may say, and usage told apart.
     const proposed = (
-      await call(client, "task_propose", { as_agent, title: "Later", acceptance_criteria: "- ok", token_budget: 5000, model: "m-1", space_id: personal })
+      await call(client, "task_propose", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: "Later", acceptance_criteria: "- ok", token_budget: 5000, model: "m-1", space_id: personal })
     ).json().task;
     expect((await call(client, "task_get", { task_id: proposed.id })).json().task).toMatchObject({ title: "Later", tokenBudget: 5000, model: "m-1", createdByName: "Sync" });
-    const mine = (await call(client, "task_create", { as_agent, title: "Mine", acceptance_criteria: "- ok", start_now: true })).json().task;
+    const mine = (await call(client, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: "Mine", acceptance_criteria: "- ok", start_now: true })).json().task;
     const used = { tokens_delta: 30, input_tokens_delta: 20, output_tokens_delta: 10, usage_model: "m-1" };
     expect((await call(client, "task_update_progress", { as_agent, task_id: mine.id, progress_note: "Half", ...used })).error).toBe(false);
     expect(JSON.stringify((await call(client, "task_get", { task_id: mine.id })).json().task)).toMatch(/"model":"m-1"/);
+  });
+
+  it("requires independent delivery for agent-created cards and accepts a person's explicit split", async () => {
+    const client = await connect(await token([personal], false));
+    const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Director", space_id: personal })).json();
+    const draft = { title: "CSV export", acceptance_criteria: "- Exports valid CSV", space_id: personal };
+    const parent = (await call(client, "task_create", { ...draft, as_agent: "me" })).json().task;
+    const split = { ...draft, title: "CSV formatting", parent_task_id: parent.id };
+    for (const tool of ["task_create", "task_propose"]) {
+      expect((await call(client, tool, { ...split, as_agent, split_approved: true })).text).toContain("[task_split_needs_decision]");
+    }
+    const reason = { independent_delivery: "An export quoting utility", split_benefit: "Can be reused and unit tested separately" };
+    expect((await call(client, "task_create", { ...split, ...reason, as_agent })).json().task.parentTaskId).toBe(parent.id);
+    expect((await call(client, "task_create", { ...split, as_agent: "me", split_approved: true })).json().task.parentTaskId).toBe(parent.id);
+    expect((await call(client, "task_create", { ...split, ...reason, as_agent, parent_task_id: "invented" })).error).toBe(true);
+    expect((await call(client, "task_continue", { ...reason, as_agent, source_task_id: "invented", title: "Follow-up", acceptance_criteria: "- ok" })).error).toBe(true);
   });
 
   it("reworks, continues and resumes existing tasks instead of opening duplicates, and keeps review and session permissions", async () => {
@@ -487,6 +505,7 @@ describe("OAuth", () => {
     const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Director", space_id: personal })).json();
     const created = (
       await call(client, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent,
         title: "Ship export",
         acceptance_criteria: "- CSV works",
@@ -497,6 +516,7 @@ describe("OAuth", () => {
     ).json().task;
     const open = (
       await call(client, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent,
         title: "Still open",
         acceptance_criteria: "- later",
@@ -517,6 +537,7 @@ describe("OAuth", () => {
 
     const again = (
       await call(client, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent,
         title: "Ship export again",
         acceptance_criteria: "- CSV works",
@@ -528,6 +549,7 @@ describe("OAuth", () => {
     await call(client, "task_submit", { as_agent, task_id: again.id, result_summary: "done", space_id: personal });
     const continued = (
       await call(client, "task_continue", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent,
         source_task_id: again.id,
         title: "Add XLSX",
@@ -564,6 +586,7 @@ describe("OAuth", () => {
     const { agent_id: teamAgent } = (await call(teamClient, "agent_register", { name: "TeamDir", space_id: team })).json();
     const teamDone = (
       await call(teamClient, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent: teamAgent,
         title: "Team export",
         acceptance_criteria: "- CSV works",
@@ -584,6 +607,7 @@ describe("OAuth", () => {
     expect(foreign.error).toBe(true);
     const foreignContinue = (
       await call(otherMcp, "task_continue", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent: otherAgent,
         source_task_id: teamDone.id,
         title: "Other follow-up",
@@ -621,6 +645,7 @@ describe("OAuth", () => {
 
     const task = (
       await call(client, "task_create", {
+        independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture",
         as_agent: director,
         title: "Handoff then review",
         acceptance_criteria: "- done",
@@ -670,10 +695,10 @@ describe("OAuth", () => {
     expect(approved.json().task.status).toBe("done");
 
     const left = (
-      await call(client, "task_create", { as_agent: director, title: "Left", acceptance_criteria: "- a", space_id: personal })
+      await call(client, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: director, title: "Left", acceptance_criteria: "- a", space_id: personal })
     ).json().task;
     const right = (
-      await call(client, "task_create", { as_agent: director, title: "Right", acceptance_criteria: "- b", space_id: personal })
+      await call(client, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent: director, title: "Right", acceptance_criteria: "- b", space_id: personal })
     ).json().task;
     const added = (
       await call(client, "task_relations", {
@@ -709,7 +734,7 @@ describe("an agent joined through MCP", () => {
     const client = await connect(await token([personal], false));
     // Nobody yet: told to say who it is, and nothing is made.
     for (const [tool, args] of [
-      ["task_create", { title: "T", acceptance_criteria: "- ok" }],
+      ["task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "T", acceptance_criteria: "- ok" }],
       ["message_send", { body: "Hello" }],
       ["memory_write", { scope: "user", kind: "fact", title: "x" }],
       ["project_create", { name: "P" }],
@@ -722,7 +747,7 @@ describe("an agent joined through MCP", () => {
 
     const { agent_id: as_agent } = (await call(client, "agent_register", { name: "噜噜 | 统筹与验收", kind: "muse", space_id: personal })).json();
     const row = app.db.select().from(agents).where(eq(agents.id, as_agent)).get()!;
-    const { task } = (await call(client, "task_create", { as_agent, title: "T", acceptance_criteria: "- ok" })).json();
+    const { task } = (await call(client, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: "T", acceptance_criteria: "- ok" })).json();
     expect(task).toMatchObject({ createdByType: "agent", createdById: as_agent, createdByName: row.name });
     expect((await call(client, "message_send", { as_agent, task_id: task.id, body: "Hello" })).json().message).toMatchObject({ fromType: "agent", fromAgentId: as_agent });
     expect((await call(client, "memory_write", { as_agent, scope: "user", kind: "fact", title: "x" })).json().entry.sourceName).toBe(row.name);
@@ -752,14 +777,14 @@ describe("an agent joined through MCP", () => {
 
     // Silent for long, it still has to say so: not the person meanwhile.
     app.db.update(agents).set({ status: "offline" }).where(eq(agents.id, as_agent)).run();
-    expect((await call(client, "task_create", { title: "T", acceptance_criteria: "- ok" })).text).toContain("[as_agent_required]");
+    expect((await call(client, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "T", acceptance_criteria: "- ok" })).text).toContain("[as_agent_required]");
     expect((await call(client, "create_page", { as_agent: "nobody", spaceId: personal, title: "No" })).text).toContain("[unknown_agent]");
   });
 
   it("is deleted by its person, and what it did stays under its name", async () => {
     const client = await connect(await token([personal, team], false));
     const { agent_id: as_agent } = (await call(client, "agent_register", { name: "Lulu", space_id: team })).json();
-    const { task } = (await call(client, "task_create", { as_agent, title: "T", acceptance_criteria: "- ok", start_now: true })).json();
+    const { task } = (await call(client, "task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", as_agent, title: "T", acceptance_criteria: "- ok", start_now: true })).json();
     const at = `/api/spaces/${team}/agents`;
     const lea = await inviteUser(app, boris, { name: "Lea", email: "lea@example.com", password: "a-long-password-1" });
     await boris.put(`/api/workspaces/${team}/members`, { userId: (await lea.get("/api/auth/me")).json().user.id, role: "editor" });

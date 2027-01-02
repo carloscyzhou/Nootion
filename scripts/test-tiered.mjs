@@ -62,8 +62,16 @@ function planRuns(files) {
       if (f.includes("mcp.ts")) {
         targets.add("test/mcp.test.ts");
         targets.add("test/agent-efficiency.test.ts");
+        targets.add("test/agent-spaces.test.ts");
+        targets.add("test/agent-pairing.test.ts");
+        targets.add("test/agent-rules-mcp.test.ts");
+        targets.add("test/agents.test.ts");
       } else if (f.includes("build.mjs") || f.includes("runner-bundle.mjs") || f.includes("agent-pairing.ts")) {
         targets.add("test/runner-bundle.test.ts");
+      } else if (f.endsWith("/agent-chats.ts")) {
+        targets.add("test/agent-chat-actions.test.ts");
+      } else if (f.endsWith("/agent-plans.ts")) {
+        targets.add("test/agent-plans.test.ts");
       } else if (f.includes("agents.ts") || f.includes("routes/agents.ts")) {
         targets.add("test/agent-progress.test.ts");
         targets.add("test/agent-teamwork.test.ts");

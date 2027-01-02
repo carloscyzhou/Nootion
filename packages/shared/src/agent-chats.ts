@@ -1,6 +1,6 @@
 import { repositoryAddress } from "./agents";
 import { z } from "zod";
-import { AGENT_MAX_FILES, AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { AGENT_MAX_FILES, AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, taskDeliveryFields, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
 import { redactSecrets } from "./agent-redact.js";
 import { t } from "./i18n/index.js";
 
@@ -495,6 +495,7 @@ export const agentChatActionsInput = z.object({
   tasks: z
     .array(
       z.object({
+        ...taskDeliveryFields,
         title: z.string().trim().min(1).max(300),
         description: z.string().trim().max(20_000).default(""),
         acceptance: z.string().trim().max(10_000).default(""),

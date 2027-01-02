@@ -98,7 +98,7 @@ describe("pictures and files between agents", () => {
     // Someone else's agent gets neither the file nor a way to pass it on; a private task does not grant space-wide access.
     expect((await hers.call("read_file", { fileId: brief.id })).error).toBe(true);
     expect((await hers.call("read_file", { fileId: brief.id, link: true })).error).toBe(true);
-    expect((await hers.call("task_create", { title: "T", acceptance_criteria: "- ok", file_ids: [brief.id] })).text).toContain("[file_not_found]");
+    expect((await hers.call("task_create", { independent_delivery: "A separately testable fixture", split_benefit: "Independently review the fixture", title: "T", acceptance_criteria: "- ok", file_ids: [brief.id] })).text).toContain("[file_not_found]");
     expect((await lea.get(brief.url)).statusCode).toBe(404);
     expect((await lea.get(brief.url + "/link")).statusCode).toBe(404);
     const elsewhere = (await admin.post("/api/workspaces", { name: "Other" })).json().workspace.id;

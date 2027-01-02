@@ -3,6 +3,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInA
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
+  explicitTaskSplit,
   AGENT_MAX_FILES,
   CHAT_MENTION_DEFAULT_TURNS,
   CHAT_MENTION_MAX_MESSAGES,
@@ -2205,6 +2206,7 @@ export function createAgentChats(app: FastifyInstance) {
       // Several that waited are answered as one, by the last of them: what came with the others belongs to it too.
       const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all()).filter((m) => m.seq <= asked.seq);
       const together = open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
+      const humanAskedToSplit = asked.fromType === "human" && explicitTaskSplit(asked.body);
       const fileIds = [...new Set([...together, asked].flatMap((m) => m.fileIds))].slice(0, AGENT_MAX_FILES);
       const filesFor = (wanted?: string[]) => (wanted ? fileIds.filter((file) => wanted.includes(file)) : fileIds);
       const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
@@ -2216,6 +2218,7 @@ export function createAgentChats(app: FastifyInstance) {
         if (!found) throw new HttpError(400, "unknown_agent", `There is no agent "${name}". There are: ${team.map((a) => a.name).join(", ")}.`);
         return found;
       };
+      for (const task of input.tasks) collab.validateNewTask(caller, task, true, humanAskedToSplit);
       const { made, updatedTasks } = db.transaction(() => {
         const tasks: AgentTaskInfo[] = [];
         input.tasks.forEach((task, i) => {
@@ -2233,6 +2236,8 @@ export function createAgentChats(app: FastifyInstance) {
                 projectId: chat.projectId,
                 title: task.title,
                 description: task.description,
+                independentDelivery: task.independentDelivery,
+                splitBenefit: task.splitBenefit,
                 acceptanceCriteria: task.acceptance,
                 assigneeAgentIds: [chosen.agent.id],
                 ...(task.review === false ? { skipReview: true } : { reviewerAgentId: chat.agentId ?? caller.agentId }),
@@ -2248,7 +2253,7 @@ export function createAgentChats(app: FastifyInstance) {
                 idempotencyKey: `chat-${asked.id}-${i}`,
               },
               new Date(),
-              { dispatchNote: withLocale(locale, () => whyDispatched(chosen, task.why)), messageId: asked.id },
+              { dispatchNote: withLocale(locale, () => whyDispatched(chosen, task.why)), messageId: asked.id, humanAskedToSplit },
             ),
           );
           linkTask(tasks[i]!.id, id, asked.id, !tasks[i]!.skipReview);
