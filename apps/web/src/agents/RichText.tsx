@@ -72,7 +72,7 @@ export function FileTypeIcon({ path, className = "" }: { path: string; className
 }
 
 const INLINE =
-  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|!?\[[^\]\n]*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
+  /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|!?\[(?:[^[\]\n]|\[[^[\]\n]*\])*\]\((?:<[^>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|(?:https?|file):\/\/[^\s<>()"'`，。；）]+|(?:[A-Za-z0-9._-]+\/)+[A-Za-z0-9._-]+\.[A-Za-z0-9]+(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)?)/g;
 
 const A = ({ href, children }: { href: string; children: string }) => (
   <a href={href} target="_blank" rel="noopener noreferrer" className="text-link underline-offset-2 hover:underline">
@@ -265,7 +265,7 @@ function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | n
     }
     if (part.startsWith("**")) return <strong key={i}>{inline(part.slice(2, -2), onOpenFile, files)}</strong>;
     if (part.startsWith("~~")) return <del key={i} className="text-dim">{inline(part.slice(2, -2), onOpenFile, files)}</del>;
-    const link = /^(!?)\[([^\]]*)\]\((.+)\)$/.exec(part);
+    const link = /^(!?)\[((?:[^[\]]|\[[^[\]]*\])*)\]\((.+)\)$/.exec(part);
     if (link) {
       const href = link[3]!
         .trim()
