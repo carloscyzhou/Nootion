@@ -2068,15 +2068,29 @@ function Conversation({
 
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (!el) return;
-    if (paneShown && atBottomRef.current) {
+    if (!el || !paneShown || !atBottomRef.current) return;
+    let cancelled = false;
+    let raf2 = 0;
+    const pinBottom = () => {
+      if (cancelled || !atBottomRef.current) return;
       programmaticScrollRef.current = true;
       el.scrollTop = el.scrollHeight;
-      requestAnimationFrame(() => {
+    };
+    pinBottom();
+    const raf1 = requestAnimationFrame(() => {
+      pinBottom();
+      raf2 = requestAnimationFrame(() => {
+        if (!cancelled && atBottomRef.current) el.scrollTop = el.scrollHeight;
         programmaticScrollRef.current = false;
       });
-    }
-  }, [last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
+    });
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(raf1);
+      if (raf2) cancelAnimationFrame(raf2);
+      programmaticScrollRef.current = false;
+    };
+  }, [chat?.id, last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
