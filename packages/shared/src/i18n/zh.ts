@@ -3505,6 +3505,7 @@ export const zh: Catalogue = {
   "agents.activity.latest": "最近 {count} 次调用",
   "agents.steps": "{done}/{total} 步",
   "agents.task.progress": "进度",
+  "agents.task.noProgress": "暂无进度",
   "agents.task.priority": "优先级",
   "agents.task.dependsOn": "前置任务",
   "agents.task.subtasks": "子任务",

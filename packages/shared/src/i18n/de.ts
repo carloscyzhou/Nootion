@@ -3558,6 +3558,7 @@ export const de: Catalogue = {
   "agents.activity.latest": "Die letzten {count} Aufrufe",
   "agents.steps": "{done}/{total} Schritte",
   "agents.task.progress": "Fortschritt",
+  "agents.task.noProgress": "Noch kein Fortschritt",
   "agents.task.priority": "Priorität",
   "agents.task.dependsOn": "Hängt ab von",
   "agents.task.subtasks": "Unteraufgaben",

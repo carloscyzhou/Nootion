@@ -78,7 +78,7 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
       <div className="space-y-2">
         <div className="flex min-h-5 items-center gap-3">
           <div className="min-w-0 flex-1">
-            <TaskProgress task={task} />
+            <TaskProgress task={task} emptyLabel={t("agents.task.noProgress")} />
           </div>
         </div>
         <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-dim">

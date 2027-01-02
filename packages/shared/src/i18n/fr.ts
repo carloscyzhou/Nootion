@@ -3557,6 +3557,7 @@ export const fr: Messages = {
   "agents.activity.latest": "Les {count} derniers appels",
   "agents.steps": "{done}/{total} étapes",
   "agents.task.progress": "Avancement",
+  "agents.task.noProgress": "Aucun avancement pour le moment",
   "agents.task.priority": "Priorité",
   "agents.task.dependsOn": "Dépend de",
   "agents.task.subtasks": "Sous-tâches",

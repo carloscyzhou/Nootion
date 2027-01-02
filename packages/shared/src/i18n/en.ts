@@ -3568,6 +3568,7 @@ export const en = {
   "agents.activity.latest": "The latest {count} calls",
   "agents.steps": "{done}/{total} steps",
   "agents.task.progress": "Progress",
+  "agents.task.noProgress": "No progress yet",
   "agents.task.priority": "Priority",
   "agents.task.dependsOn": "Depends on",
   "agents.task.subtasks": "Subtasks",

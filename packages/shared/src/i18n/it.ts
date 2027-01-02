@@ -3553,6 +3553,7 @@ export const it: Catalogue = {
   "agents.activity.latest": "Gli ultimi {count} usi",
   "agents.steps": "{done}/{total} passi",
   "agents.task.progress": "Avanzamento",
+  "agents.task.noProgress": "Nessun avanzamento",
   "agents.task.priority": "Priorità",
   "agents.task.dependsOn": "Dipende da",
   "agents.task.subtasks": "Sottoattività",

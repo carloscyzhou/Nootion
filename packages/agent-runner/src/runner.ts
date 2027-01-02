@@ -2494,6 +2494,7 @@ export class AgentRunner {
     let lastFlushAt = 0;
     let flushPending = false;
     let stopped = false;
+    let lastPlanKey = "";
     const isTerminal = (s?: string) => s === "success" || s === "error" || s === "timeout" || s === "interrupted";
     const isShell = (name: string) => /^(?:bash|run_command|shell|sh|zsh|terminal|exec)$/i.test(name.trim());
     const intervalMs = this.config.activityIntervalMs ?? ACTIVITY_THROTTLE.defaultIntervalMs;
@@ -2591,6 +2592,20 @@ export class AgentRunner {
         progressAt = nowIso;
         // CLI item IDs restart on resume. Keep each execution separate, including its last plan.
         if (tool.steps) {
+          const steps = tool.steps.map((step) => ({ title: step.title, done: step.status === "done" }));
+          const doneCount = steps.filter((s) => s.done).length;
+          const progressPercent = steps.length ? Math.round((100 * doneCount) / steps.length) : 0;
+          const activeStep = tool.steps.find((s) => s.status === "running") ?? tool.steps.find((s) => s.status !== "done") ?? tool.steps.at(-1);
+          const progressNote = activeStep?.title?.slice(0, 200) || undefined;
+          const planKey = JSON.stringify(steps);
+          if (steps.length > 0 && planKey !== lastPlanKey) {
+            lastPlanKey = planKey;
+            void this.api("POST", `${taskUrl}/progress`, {
+              steps,
+              progressPercent,
+              ...(progressNote ? { progressNote } : {}),
+            }).catch(() => {});
+          }
           tool = { ...tool, id: PLAN_TOOL_ID, name: "Plan", status: "success",
             output: tool.steps.map((step) => `[${step.status === "done" ? "x" : step.status === "running" ? ">" : " "}] ${step.title}`).join("\n") };
         }
