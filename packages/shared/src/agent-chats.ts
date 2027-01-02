@@ -349,7 +349,8 @@ type ChatTurnFields = Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" 
 
 /**
  * Who a conversation message is for.
- * One @ goes to that agent. Several @s go to those agents. No @ is for everyone to know, and the current chat agent answers.
+ * The current chat agent always answers; @mentions are recorded in `mentions` as plain references
+ * without switching or handing off the conversation (handoff is explicit via the handoff control).
  *
  * @param named Agent ids mentioned in the message.
  * @param chatAgentId Agent currently assigned to the conversation.
@@ -357,9 +358,10 @@ type ChatTurnFields = Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "kind" 
  */
 export function chatAddressOf(named: readonly string[], chatAgentId: string, teamIds: readonly string[]): { toAgentId: string | null; mentions: string[] } {
   const unique = [...new Set(named.filter(Boolean))];
-  if (unique.length === 1) return { toAgentId: unique[0]!, mentions: unique };
-  if (unique.length > 1) return { toAgentId: null, mentions: unique };
-  return { toAgentId: chatAgentId, mentions: [...new Set([chatAgentId, ...teamIds])] };
+  return {
+    toAgentId: chatAgentId,
+    mentions: unique.length > 0 ? unique : [...new Set([chatAgentId, ...teamIds])],
+  };
 }
 
 /** A message addressed to several agents stays open until each of them has replied. */

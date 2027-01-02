@@ -1566,8 +1566,8 @@ describe("historical conversation per-message reference action", () => {
 
 describe("conversation addressing", () => {
   it("sends one mention to that agent, several mentions to those agents, and no mention to the current agent while everyone knows", () => {
-    expect(chatAddressOf(["b"], "a", ["a", "b", "c"])).toEqual({ toAgentId: "b", mentions: ["b"] });
-    expect(chatAddressOf(["b", "c"], "a", ["a", "b", "c"])).toEqual({ toAgentId: null, mentions: ["b", "c"] });
+    expect(chatAddressOf(["b"], "a", ["a", "b", "c"])).toEqual({ toAgentId: "a", mentions: ["b"] });
+    expect(chatAddressOf(["b", "c"], "a", ["a", "b", "c"])).toEqual({ toAgentId: "a", mentions: ["b", "c"] });
     expect(chatAddressOf([], "a", ["a", "b"])).toEqual({ toAgentId: "a", mentions: ["a", "b"] });
   });
 
