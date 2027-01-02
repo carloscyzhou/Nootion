@@ -57,6 +57,7 @@ import {
 } from "./RunnerControlSection";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
 import { McpAccessRow } from "./ConnectAgents";
+import { RunnerGuide } from "./RunnerGuide";
 import { visibleCli } from "./cliOrder";
 
 export const healthOf = healthOfAgent;
@@ -135,7 +136,7 @@ export function QuotaView({
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
   const [restoring, setRestoring] = useState<{ account: RunnerAccountInfo; runner: PersonalRunnerInfo } | null>(null);
   const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
-  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [runnerCommandsOpen, setRunnerCommandsOpen] = useState(false);
   const [archivedOpen, setArchivedOpen] = useState(false);
 
   const runnersQuery = usePersonalRunners();
@@ -290,38 +291,39 @@ export function QuotaView({
             }}
             onRenameAccount={(row, name) => saveRename(row, name)}
           />
+          <div className={`${cardClass} @container mt-3 overflow-hidden`} data-runner-commands>
+            <button
+              type="button"
+              className="flex h-12 w-full min-w-0 items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+              aria-expanded={runnerCommandsOpen}
+              onClick={() => setRunnerCommandsOpen((open) => !open)}
+              data-runner-commands-toggle
+            >
+              <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${runnerCommandsOpen ? "rotate-90" : ""}`} />
+              <span className="min-w-0 flex-1 truncate">{t("agents.runner.commands")}</span>
+            </button>
+            {runnerCommandsOpen && (
+              <div className="min-w-0 space-y-4 border-t border-line px-4 py-3">
+                <BindRunnerModal embedded onClose={() => setRunnerCommandsOpen(false)} />
+                <RunnerGuide compact defaultMode="runner" accounts={accounts} />
+              </div>
+            )}
+          </div>
         </Section>
 
-        <Section
-          title={t("agents.quota.access")}
-          action={
-            <Button asChild size="sm" variant="plain">
-              <Link to="/account#api" data-manage-keys>
-                <KeyRound size={16} />
-                {t("agents.quota.manageKeys")}
-              </Link>
-            </Button>
-          }
-        >
-          <div className={`${cardClass} divide-y divide-line overflow-hidden`}>
-            <McpAccessRow projectId={null} />
-            <div data-terminal-access>
-              <button
-                type="button"
-                className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-                aria-expanded={terminalOpen}
-                onClick={() => setTerminalOpen((open) => !open)}
-                data-terminal-toggle
-              >
-                <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${terminalOpen ? "rotate-90" : ""}`} />
-                <span className="min-w-0 flex-1 truncate">{t("agents.quota.terminal")}</span>
-              </button>
-              {terminalOpen && (
-                <div className="border-t border-line px-4 py-3">
-                  <BindRunnerModal embedded onClose={() => setTerminalOpen(false)} />
-                </div>
-              )}
-            </div>
+        <Section title={t("agents.quota.access")}>
+          <div className={`${cardClass} @container overflow-hidden`}>
+            <McpAccessRow
+              projectId={null}
+              action={
+                <Button asChild size="sm" variant="plain" className="shrink-0">
+                  <Link to="/account#api" data-manage-keys aria-label={t("agents.quota.manageKeys")} title={t("agents.quota.manageKeys")}>
+                    <KeyRound size={16} />
+                    <span className="whitespace-nowrap">{t("agents.quota.manageKeys")}</span>
+                  </Link>
+                </Button>
+              }
+            />
           </div>
         </Section>
 

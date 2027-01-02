@@ -296,7 +296,8 @@ export function keyLoginText(cmd: RunnerCommandInfo) {
 // A failed refetch can leave the last successful response in the query cache indefinitely.
 function useRunnerCommands(commands: RunnerCommandInfo[] | undefined) {
   const [now, setNow] = useState(() => Date.now());
-  const deadline = Math.min(...(commands ?? []).flatMap((cmd) => {
+  const list = (commands ?? []).filter((cmd): cmd is RunnerCommandInfo => Boolean(cmd));
+  const deadline = Math.min(...list.flatMap((cmd) => {
     if (cmd.status === "failed") return [failureExpiry(cmd)];
     const at = commandDeadline(cmd);
     return [at, at + FAILURE_DISPLAY_MS];
@@ -306,7 +307,7 @@ function useRunnerCommands(commands: RunnerCommandInfo[] | undefined) {
     const timer = setTimeout(() => setNow(Date.now()), Math.max(0, deadline - Date.now()));
     return () => clearTimeout(timer);
   }, [deadline]);
-  return (commands ?? []).map((cmd) => commandDeadline(cmd) <= now
+  return list.map((cmd) => commandDeadline(cmd) <= now
     ? { ...cmd, finishedAt: new Date(commandDeadline(cmd)).toISOString(), status: "failed" as const, error: KEY_LOGIN_TYPES.includes(cmd.type) ? "Key login confirmation timed out" : "Runner confirmation timed out" }
     : cmd);
 }
