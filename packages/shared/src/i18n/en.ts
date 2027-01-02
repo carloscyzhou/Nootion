@@ -4349,6 +4349,7 @@ export const en = {
   "agents.accounts.start": "Start runner",
   "agents.accounts.stop": "Stop runner",
   "agents.accounts.delete": "Delete account",
+  "agents.accounts.proxy": "Proxy",
   "agents.accounts.deleteConfirm": "Stop and remove “{label}”?",
   "agents.accounts.removeAgent": "Delete agent",
   "agents.accounts.removeAgentConfirm": "Delete “{name}”? It is disconnected at once and its current tasks are blocked. Past tasks and activity stay.",

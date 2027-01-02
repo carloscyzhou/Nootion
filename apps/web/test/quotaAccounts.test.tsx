@@ -322,13 +322,11 @@ describe("the accounts page", () => {
     await vi.waitFor(() => expect(host.querySelector("[data-cli-login='claude-code']")).not.toBeNull());
     click(host.querySelector("[data-cli-login='claude-code']")!);
     await settle();
-    expect(document.querySelector("[data-remote-login-proxy-protocol]")).not.toBeNull();
+    expect(document.querySelector("[data-remote-login-proxy]")).not.toBeNull();
+    expect(document.querySelector("[data-remote-login-proxy] select")).toBeNull();
     expect(document.querySelector("[data-remote-login-proxy-host]")).toBeNull();
-    const protocol = document.querySelector("[data-remote-login-proxy-protocol]") as HTMLSelectElement;
-    await act(async () => {
-      protocol.value = "socks5";
-      protocol.dispatchEvent(new Event("change", { bubbles: true }));
-    });
+    click(document.querySelector("[data-list-item='proxy-socks5']")!);
+    await settle();
     const fill = (selector: string, value: string) => {
       const el = document.querySelector(selector) as HTMLInputElement;
       const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
@@ -349,6 +347,64 @@ describe("the accounts page", () => {
         type: "account_login_start",
         kind: "claude-code",
         proxy: { protocol: "socks5", host: "127.0.0.1", port: 1080, username: "alice", password: "secret" },
+      }),
+    ]);
+  });
+
+  it("lets an added account change or clear its proxy with the same four protocol segments", async () => {
+    const account = {
+      id: "ra-1",
+      accountId: "claude-code-1",
+      ownerUserId: "u1",
+      label: "claude-macmini",
+      kind: "claude-code",
+      environment: "isolated",
+      machine: "mac-a",
+      runnerId: "r1",
+      agentId: "ag-1",
+      identityId: "id-1",
+      enabled: true,
+      state: "online",
+      desiredAction: null,
+      maskedHandle: "ca***s",
+      fingerprint: "fp-1",
+      quota: null,
+      plan: null,
+      lastHeartbeatAt: now,
+      deletedAt: null,
+      createdAt: now,
+      updatedAt: now,
+      proxy: { protocol: "socks5", hostPort: "127.0.0.1:1080", hasAuth: true },
+    };
+    const puts: unknown[] = [];
+    api.mockImplementation(async (path: string, init?: { method?: string; body?: unknown }) => {
+      if (path === "/runner-control/runners") return { runners: [runner()], commands: [], servedRunnerVersion: "v1" };
+      if (init?.method === "PUT") {
+        puts.push({ path, body: init.body });
+        return { account: { ...account, proxy: null } };
+      }
+      if (String(path).includes("/runner-accounts")) return { accounts: [account] };
+      return {};
+    });
+    renderQuota(teamOf(agent()));
+    await settle();
+    await vi.waitFor(() => expect(host.querySelector("[data-runner-cli='claude-code']")).not.toBeNull());
+    if (!host.querySelector("[data-account-proxy-btn]")) click(host.querySelector("[data-runner-cli='claude-code'] button[aria-expanded]")!);
+    await vi.waitFor(() => expect(host.querySelector("[data-account-proxy-btn]")).not.toBeNull());
+    expect(host.querySelector("[data-account-proxy-btn] select")).toBeNull();
+    click(host.querySelector("[data-account-proxy-btn]")!);
+    await settle();
+    expect(document.querySelector("[data-proxy-modal]")).not.toBeNull();
+    expect(document.querySelector("[data-proxy-modal] select")).toBeNull();
+    expect((document.querySelector("[data-remote-login-proxy-host]") as HTMLInputElement).value).toBe("127.0.0.1");
+    click(document.querySelector("[data-list-item='proxy-none']")!);
+    await settle();
+    click(document.querySelector("[data-proxy-save-btn]")!);
+    await settle();
+    expect(puts).toEqual([
+      expect.objectContaining({
+        path: "/spaces/s1/agents/runner-accounts/ra-1/proxy",
+        body: { proxy: { protocol: "none" } },
       }),
     ]);
   });

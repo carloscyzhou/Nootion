@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   parseRunnerAccountProxy,
+  runnerAccountProxyUpdateInput,
   runnerAccountProxyEnv,
   runnerAccountProxyUrl,
   sanitizeRunnerAccountProxy,
@@ -19,6 +20,9 @@ describe("runner account proxy helpers", () => {
     expect(parseRunnerAccountProxy({ protocol: "http", host: "bad host", port: 8080 })).toBeNull();
     expect(parseRunnerAccountProxy({ protocol: "http", host: "proxy.lan", port: 0 })).toBeNull();
     expect(parseRunnerAccountProxy({ protocol: "http", host: "proxy.lan", port: 65536 })).toBeNull();
+    expect(runnerAccountProxyUpdateInput.safeParse({ proxy: { protocol: "none" } }).success).toBe(true);
+    expect(runnerAccountProxyUpdateInput.safeParse({ proxy: { protocol: "http", host: "proxy.lan", port: 8080 } }).success).toBe(true);
+    expect(runnerAccountProxyUpdateInput.safeParse({ proxy: { protocol: "http", host: "bad host", port: 8080 } }).success).toBe(false);
   });
 
   it("builds encoded HTTP and SOCKS URLs and injects standard env vars", () => {

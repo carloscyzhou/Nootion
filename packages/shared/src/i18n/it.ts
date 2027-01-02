@@ -4334,6 +4334,7 @@ export const it: Catalogue = {
   "agents.accounts.start": "Avvia runner",
   "agents.accounts.stop": "Ferma runner",
   "agents.accounts.delete": "Elimina account",
+  "agents.accounts.proxy": "Proxy",
   "agents.accounts.deleteConfirm": "Fermare ed eliminare «{label}»?",
   "agents.accounts.removeAgent": "Elimina agente",
   "agents.accounts.removeAgentConfirm": "Eliminare «{name}»? Viene scollegato subito e le sue attività in corso saranno bloccate. Le attività passate e la cronologia restano.",

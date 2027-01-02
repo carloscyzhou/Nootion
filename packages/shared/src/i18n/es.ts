@@ -4335,6 +4335,7 @@ export const es: Catalogue = {
   "agents.accounts.start": "Iniciar runner",
   "agents.accounts.stop": "Detener runner",
   "agents.accounts.delete": "Eliminar cuenta",
+  "agents.accounts.proxy": "Proxy",
   "agents.accounts.deleteConfirm": "¿Detener y eliminar «{label}»?",
   "agents.accounts.removeAgent": "Eliminar agente",
   "agents.accounts.removeAgentConfirm": "¿Eliminar «{name}»? Se desconecta de inmediato y sus tareas en curso quedan bloqueadas. Las tareas pasadas y la actividad se conservan.",

@@ -4338,6 +4338,7 @@ export const fr: Messages = {
   "agents.accounts.start": "Démarrer le runner",
   "agents.accounts.stop": "Arrêter le runner",
   "agents.accounts.delete": "Supprimer le compte",
+  "agents.accounts.proxy": "Proxy",
   "agents.accounts.deleteConfirm": "Arrêter et supprimer « {label} » ?",
   "agents.accounts.removeAgent": "Supprimer l’agent",
   "agents.accounts.removeAgentConfirm": "Supprimer « {name} » ? Il est déconnecté aussitôt et ses tâches en cours sont bloquées. Les tâches passées et l’activité sont conservées.",

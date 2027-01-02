@@ -4339,6 +4339,7 @@ export const de: Catalogue = {
   "agents.accounts.start": "Runner starten",
   "agents.accounts.stop": "Runner stoppen",
   "agents.accounts.delete": "Konto löschen",
+  "agents.accounts.proxy": "Proxy",
   "agents.accounts.deleteConfirm": "„{label}“ stoppen und entfernen?",
   "agents.accounts.removeAgent": "Agent löschen",
   "agents.accounts.removeAgentConfirm": "„{name}“ löschen? Er wird sofort getrennt, seine laufenden Aufgaben werden blockiert. Frühere Aufgaben und Aktivitäten bleiben erhalten.",

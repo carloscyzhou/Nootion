@@ -7,6 +7,7 @@ import readline from "node:readline";
 import {
   gatewayBaseUrl,
   parseLoopbackCallbackUrl,
+  parseRunnerAccountProxy,
   runnerAccountProxyEnv,
   type AgentCliAccount,
   type AgentKind,
@@ -389,6 +390,39 @@ export function updateAccount(
   registry.accounts[accountId] = next;
   writeRegistry(home, registry);
   return next;
+}
+
+/** True when two proxy configs describe the same outbound proxy. */
+function sameAccountProxy(a?: RunnerAccountProxyConfig | null, b?: RunnerAccountProxyConfig | null): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return (
+    a.protocol === b.protocol &&
+    a.host === b.host &&
+    a.port === b.port &&
+    (a.username ?? "") === (b.username ?? "") &&
+    (a.password ?? "") === (b.password ?? "")
+  );
+}
+
+/**
+ * Writes the server's proxy onto a local account. `undefined` leaves the saved proxy alone.
+ * @returns whether the saved proxy changed.
+ */
+export function applyServerAccountProxy(home: string, accountId: string, raw: unknown): boolean {
+  if (raw === undefined) return false;
+  const account = getAccount(home, accountId);
+  if (!account) return false;
+  const next =
+    raw == null || (typeof raw === "object" && (raw as { protocol?: string }).protocol === "none")
+      ? null
+      : parseRunnerAccountProxy(raw);
+  if (raw != null && typeof raw === "object" && (raw as { protocol?: string }).protocol && (raw as { protocol?: string }).protocol !== "none" && !next) {
+    return false;
+  }
+  if (sameAccountProxy(account.proxy, next)) return false;
+  updateAccount(home, account.accountId, { proxy: next });
+  return true;
 }
 
 /** Official interactive CLI login command for each supported CLI. Never accepts or stores plaintext passwords. */
@@ -1219,16 +1253,19 @@ export async function syncLocalAccounts(
         continue;
       }
       synced += 1;
-      if (opts.reconcile !== false) {
-        const body = (await res.json().catch(() => null)) as {
-          desiredAction?: RunnerAccountDesiredAction | null;
-          clearLocalConfig?: boolean;
-        } | null;
-        if (body?.desiredAction) {
-          reconcileServerAccountAction(home, account.accountId, body.desiredAction, {
-            clearLocalConfig: body.clearLocalConfig,
-          });
-        }
+      const body = (await res.json().catch(() => null)) as {
+        desiredAction?: RunnerAccountDesiredAction | null;
+        clearLocalConfig?: boolean;
+        runnerProxy?: RunnerAccountProxyConfig | null;
+      } | null;
+      if (body && "runnerProxy" in body) {
+        const changed = applyServerAccountProxy(home, account.accountId, body.runnerProxy ?? null);
+        if (changed && running && opts.reconcile !== false) reconcileServerAccountAction(home, account.accountId, "restart");
+      }
+      if (opts.reconcile !== false && body?.desiredAction) {
+        reconcileServerAccountAction(home, account.accountId, body.desiredAction, {
+          clearLocalConfig: body.clearLocalConfig,
+        });
       }
     } catch {
       failed += 1;

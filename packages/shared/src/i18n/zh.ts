@@ -4286,6 +4286,7 @@ export const zh: Catalogue = {
   "agents.accounts.start": "启动账号 runner",
   "agents.accounts.stop": "停止账号 runner",
   "agents.accounts.delete": "删除账号",
+  "agents.accounts.proxy": "代理",
   "agents.accounts.deleteConfirm": "停止并删除账号“{label}”？",
   "agents.accounts.removeAgent": "删除 Agent",
   "agents.accounts.removeAgentConfirm": "删除“{name}”？它会立即断开，手上的任务转为阻塞；历史任务和动态保留。",

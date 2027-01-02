@@ -44,6 +44,7 @@ import {
   BindRunnerModal,
   groupAccountsByRunnerAndCli,
   healthOfAgent,
+  ProxyModal,
   RemoteLoginModal,
   RunnerAccountBlock,
   RunnerControlSection,
@@ -129,6 +130,7 @@ export function QuotaView({
   const [clearConfig, setClearConfig] = useState(false);
   const [removing, setRemoving] = useState<AgentInfo | null>(null);
   const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
+  const [proxyTarget, setProxyTarget] = useState<UnifiedAccountRow | null>(null);
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
   const [restoring, setRestoring] = useState<{ account: RunnerAccountInfo; runner: PersonalRunnerInfo } | null>(null);
   const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
@@ -185,6 +187,20 @@ export function QuotaView({
     },
     onSuccess: () => {
       setThresholdTarget(null);
+      invalidateAccounts();
+    },
+  });
+
+  const saveProxy = useMutation({
+    mutationFn: async (vars: { row: UnifiedAccountRow; proxy: { protocol: string; host?: string; port?: number; username?: string; password?: string } | null }) => {
+      if (!vars.row.account || !spaceId) throw new Error("No target account to update.");
+      return api<{ account: RunnerAccountInfo }>(spacePath(spaceId, `/runner-accounts/${vars.row.account.id}/proxy`), {
+        method: "PUT",
+        body: { proxy: vars.proxy ?? { protocol: "none" } },
+      });
+    },
+    onSuccess: () => {
+      setProxyTarget(null);
       invalidateAccounts();
     },
   });
@@ -279,7 +295,7 @@ export function QuotaView({
             spaceId={spaceId}
             userId={userId}
             accountsLoaded={accountsQuery.isSuccess}
-            busyAccount={act.isPending || remove.isPending || saveThreshold.isPending}
+            busyAccount={act.isPending || remove.isPending || saveThreshold.isPending || saveProxy.isPending}
             onOpenAgent={onOpenAgent}
             onStartStop={(a) => act.mutate({ id: a.id, action: a.enabled ? "stop" : "start" })}
             onRestartAccount={(a) => act.mutate({ id: a.id, action: "restart" })}
@@ -294,6 +310,10 @@ export function QuotaView({
             onEditThreshold={(row) => {
               saveThreshold.reset();
               setThresholdTarget(row);
+            }}
+            onEditProxy={(row) => {
+              saveProxy.reset();
+              setProxyTarget(row);
             }}
             onRenameAccount={(row, name) => saveRename(row, name)}
           />
@@ -313,7 +333,7 @@ export function QuotaView({
                 <RunnerAccountBlock
                   key={row.key}
                   row={row}
-                  busy={act.isPending || remove.isPending || saveThreshold.isPending}
+                  busy={act.isPending || remove.isPending || saveThreshold.isPending || saveProxy.isPending}
                   onOpenAgent={onOpenAgent}
                   onStartStop={(a) => act.mutate({ id: a.id, action: a.enabled ? "stop" : "start" })}
                   onRestart={(a) => act.mutate({ id: a.id, action: "restart" })}
@@ -332,6 +352,10 @@ export function QuotaView({
                   onEditThreshold={() => {
                     saveThreshold.reset();
                     setThresholdTarget(row);
+                  }}
+                  onEditProxy={() => {
+                    saveProxy.reset();
+                    setProxyTarget(row);
                   }}
                   onRename={row.shown ? (name) => saveRename(row, name) : undefined}
                 />
@@ -508,6 +532,16 @@ export function QuotaView({
           error={saveThreshold.error}
           onSave={(value) => saveThreshold.mutate({ row: thresholdTarget, value })}
           onClose={() => setThresholdTarget(null)}
+        />
+      )}
+
+      {proxyTarget && (
+        <ProxyModal
+          row={proxyTarget}
+          saving={saveProxy.isPending}
+          error={saveProxy.error}
+          onSave={(proxy) => saveProxy.mutate({ row: proxyTarget, proxy })}
+          onClose={() => setProxyTarget(null)}
         />
       )}
 

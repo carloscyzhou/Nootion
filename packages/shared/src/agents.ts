@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { RunnerAccountProxyInfo } from "./account-proxy.js";
+export { runnerAccountProxyUpdateInput, type RunnerAccountProxyUpdateInput } from "./account-proxy.js";
 import type { MemoryNote } from "./memory.js";
 
 export * from "./agent-redact.js";

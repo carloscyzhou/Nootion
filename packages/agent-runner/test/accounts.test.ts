@@ -29,6 +29,7 @@ import {
   serviceProfileForAccount,
   startAccount,
   stopAccount,
+  applyServerAccountProxy,
   syncLocalAccounts,
   systemdUnit,
   toSanitizedSyncPayload,
@@ -678,5 +679,15 @@ describe("API key login", () => {
     expect(env.http_proxy).toBe(env.HTTP_PROXY);
     expect(env.https_proxy).toBe(env.HTTP_PROXY);
     expect(env.all_proxy).toBe(env.HTTP_PROXY);
+  });
+
+  it("applies a later proxy update and clears it without injecting env vars", () => {
+    const home = mkTmp();
+    const account = createAccount(home, { kind: "codex", label: "Switch" });
+    expect(applyServerAccountProxy(home, account.accountId, { protocol: "http", host: "proxy.lan", port: 8080, username: "u", password: "p" })).toBe(true);
+    expect(cliEnvForAccount(getAccount(home, account.accountId)!).HTTP_PROXY).toBe("http://u:p@proxy.lan:8080");
+    expect(applyServerAccountProxy(home, account.accountId, { protocol: "http", host: "proxy.lan", port: 8080, username: "u", password: "p" })).toBe(false);
+    expect(applyServerAccountProxy(home, account.accountId, null)).toBe(true);
+    expect(cliEnvForAccount(getAccount(home, account.accountId)!).HTTP_PROXY).toBeUndefined();
   });
 });
