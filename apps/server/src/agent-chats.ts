@@ -43,6 +43,7 @@ import {
   type AgentChatBranchSwitchInput,
   type AgentChatContext,
   type AgentChatInfo,
+  type ArchivedChatInfo,
   type AgentChatListItem,
   type AgentChatMessagesQueryInput,
   type AgentChatMessagesResponse,
@@ -1252,7 +1253,7 @@ export function createAgentChats(app: FastifyInstance) {
   }
 
   return {
-    archived(caller: AgentCaller, spaceId: string): AgentChatInfo[] {
+    archived(caller: AgentCaller, spaceId: string): ArchivedChatInfo[] {
       const rows = db
         .select({ chat: agentChats })
         .from(agentChats)
@@ -1263,7 +1264,42 @@ export function createAgentChats(app: FastifyInstance) {
         .map((r) => r.chat);
       const names = rows.some((r) => r.ownerUserId !== caller.userId) ? sharedNames(spaceId, caller.userId) : null;
       const owners = ownerMap(rows.map((r) => r.ownerUserId));
-      return rows.map((r) => (r.ownerUserId === caller.userId ? toInfo(r, 0, owners, true) : sharedInfo(r, names!.cleanText, owners, true)));
+      const projectIds = [...new Set(rows.map((r) => r.projectId).filter((id): id is string => !!id))];
+      const projectNames = new Map(
+        (projectIds.length
+          ? db.select({ id: agentProjects.id, name: agentProjects.name }).from(agentProjects).where(inArray(agentProjects.id, projectIds)).all()
+          : []
+        ).map((p) => [p.id, p.name]),
+      );
+      return rows.map((r) => ({
+        ...(r.ownerUserId === caller.userId ? toInfo(r, 0, owners, true) : sharedInfo(r, names!.cleanText, owners, true)),
+        projectName: r.projectId ? (projectNames.get(r.projectId) ?? null) : null,
+      }));
+    },
+
+    /**
+     * Restores archived conversations in this person's own view. Every id must be readable and archived for the caller.
+     * @param ids Conversation ids to unarchive.
+     */
+    unarchiveMany(caller: AgentCaller, spaceId: string, ids: string[], now = new Date()): { ok: true; ids: string[] } {
+      if (caller.type !== "human") throw new HttpError(403, "human_only", "Only a person may restore archived conversations.");
+      const unique = [...new Set(ids)];
+      const found = unique.map((id) => {
+        const chat = row(spaceId, id);
+        if (!canReadChat(caller, spaceId, chat) || !isArchivedFor(caller.userId, id)) {
+          throw new HttpError(404, "not_found", "There is no such conversation.");
+        }
+        return chat;
+      });
+      db.transaction(() => {
+        for (const chat of found) {
+          const wasArchived = setArchivedFor(caller.userId, chat.id, false, now);
+          if (chat.ownerUserId === caller.userId && wasArchived) {
+            db.update(agentChats).set({ updatedAt: now }).where(eq(agentChats.id, chat.id)).run();
+          }
+        }
+      });
+      return { ok: true, ids: unique };
     },
 
     /** For good, with all that was said in it. The tasks made in it stay. */
@@ -1277,6 +1313,18 @@ export function createAgentChats(app: FastifyInstance) {
       });
       liveActivity.delete(id);
       unresponsiveState.delete(id);
+    },
+
+    /**
+     * Deletes owned conversations for good. Shared chats of others are refused; nothing is deleted unless every id is owned.
+     * @param ids Conversation ids to delete.
+     */
+    removeMany(caller: AgentCaller, spaceId: string, ids: string[]): { ok: true; ids: string[] } {
+      if (caller.type !== "human") throw new HttpError(403, "human_only", "Only a person may delete conversations.");
+      const unique = [...new Set(ids)];
+      for (const id of unique) own(caller, spaceId, id);
+      for (const id of unique) this.remove(caller, spaceId, id);
+      return { ok: true, ids: unique };
     },
 
     list(caller: AgentCaller, spaceId: string): AgentChatInfo[] {

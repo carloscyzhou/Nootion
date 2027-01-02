@@ -196,7 +196,7 @@ describe("Token & speed runner optimizations", () => {
     expect(allowed.has("rules_update")).toBe(true);
     expect(allowed.has("schedule_create")).toBe(true);
     expect(allowed.has("create_database")).toBe(false);
-    expect(expandMcpToolGroups(["chats"])).toEqual(new Set(["chat_list", "chat_read"]));
+    expect(expandMcpToolGroups(["chats"])).toEqual(new Set(["chat_list", "chat_read", "chat_unarchive", "chat_delete"]));
     expect(expandMcpToolGroups(["rules"])).toEqual(new Set(["rules_read", "rules_update", "rules_history", "rules_restore"]));
     expect(expandMcpToolGroups(["schedules"])).toEqual(
       new Set(["schedule_list", "schedule_get", "schedule_create", "schedule_update", "schedule_pause", "schedule_resume", "schedule_cancel", "schedule_delete", "schedule_runs"]),

@@ -171,7 +171,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - Reusable skills of your person: skill_list tells which skills are available (optional query and tag), skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Giving out work. ${DISPATCH_RULES}
 - Existing tasks come first. Look them up with task_list or task_get before task_create. Paused: task_resume. Done, and the original requirements were not met: task_rework (same card, new round). New work that builds on a finished card: task_continue. Still open and the requirements changed: task_steer. In review: task_review, not a new card.
-- Conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`, or a partial reference with \`ref\`: \`summary\`, \`recent\` + \`turns\`, or \`messages\` + \`message_ids\`) to inspect conversation history you can view: your own chats, including those without a project, and shared project chats of others (read-only & sanitized). A quote from here keeps the selected message and up to 5 earlier visible ones; \`chat_read\` with those \`message_ids\` returns that range. Others' non-project chats stay hidden. Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
+- Conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`, or a partial reference with \`ref\`: \`summary\`, \`recent\` + \`turns\`, or \`messages\` + \`message_ids\`) to inspect conversation history you can view: your own chats, including those without a project, and shared project chats of others (read-only & sanitized). A quote from here keeps the selected message and up to 5 earlier visible ones; \`chat_read\` with those \`message_ids\` returns that range. Others' non-project chats stay hidden. Restore archived conversations with \`chat_unarchive\`; delete owned ones with \`chat_delete\` (as_agent "me"). Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
 - ${MEMORY_RULES}
 - ${DESIGN_RULES}
 - Pictures and files go with messages, tasks, submissions and reviews (file_ids): file_upload gives a command that sends them from your disk, and read_file shows or saves the ones you get. Show what you made (a screenshot, a report) rather than describe it.
@@ -1720,7 +1720,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List and search conversations",
       description:
-        "Lists or searches conversations you can view (your own, including chats without a project, and shared project conversations of others, including archived ones by default), latest updated first, with pagination. Same permissions as the web UI: other people's non-project chats are never visible, and their shared project chats are read-only and sanitized. Pair with chat_read to read messages, including a quote-from-here range via ref messages and message_ids.",
+        "Lists or searches conversations you can view (your own, including chats without a project, and shared project conversations of others, including archived ones by default), latest updated first, with pagination. Pass archived: \"archived\" to list only archived conversations, which include projectId. Same permissions as the web UI: other people's non-project chats are never visible, and their shared project chats are read-only and sanitized. Restore with chat_unarchive; delete owned ones with chat_delete. Pair with chat_read to read messages, including a quote-from-here range via ref messages and message_ids.",
       inputSchema: {
         project_id: z.string().max(64).optional().describe("Only conversations in this project (from project_list)."),
         query: z.string().max(200).optional().describe("Words to match against titles, summaries, participating agents, or message text."),
@@ -1803,6 +1803,42 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
         }
       }
       throw new ApiError(`There is no conversation "${chat_id}" you can read. Take the id from chat_list.`, "not_found");
+    },
+  );
+
+  agentTool(
+    "chat_unarchive",
+    {
+      title: "Restore archived conversations",
+      description:
+        "Restores archived conversations in this person's own view. Archive is per person: unarchiving never changes another member's copy. Only a person (as_agent \"me\" when a conversation is registered). Ids from chat_list with archived \"archived\".",
+      inputSchema: {
+        ids: z.array(z.string().min(1).max(64)).min(1).max(100).describe("Conversation ids to restore."),
+        space_id: spaceParam,
+      },
+      annotations: write,
+    },
+    async ({ ids, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/chats/archived/unarchive`, { ids }));
+    },
+  );
+
+  agentTool(
+    "chat_delete",
+    {
+      title: "Delete conversations",
+      description:
+        "Deletes owned conversations for good, with their messages. Tasks made in them stay. Shared chats of others cannot be deleted. Only a person (as_agent \"me\" when a conversation is registered).",
+      inputSchema: {
+        ids: z.array(z.string().min(1).max(64)).min(1).max(100).describe("Owned conversation ids to delete."),
+        space_id: spaceParam,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: false },
+    },
+    async ({ ids, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(await call("POST", `/spaces/${encodeURIComponent(sid)}/agents/chats/archived/delete`, { ids }));
     },
   );
 

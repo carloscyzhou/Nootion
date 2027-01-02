@@ -16,9 +16,9 @@ import { projectColor } from "./Board";
 import { spacePath } from "./data";
 import { isAgentsRoute } from "./pane";
 
-const VIEW_KINDS = new Set(["board", "chat", "activity", "closed", "quota"]);
+const VIEW_KINDS = new Set(["board", "chat", "activity", "closed", "quota", "archived"]);
 
-export type AgentsTabIcon = "agents" | "project" | "chat" | "task" | "agent" | "quota" | "activity" | "closed";
+export type AgentsTabIcon = "agents" | "project" | "chat" | "task" | "agent" | "quota" | "activity" | "closed" | "archived";
 
 export interface AgentsTabPlace {
   title: string;
@@ -74,6 +74,11 @@ export function resolveAgentsTab(path: string, meta: AgentsTabMeta): AgentsTabPl
   if (taskParam === "quota") {
     const title = t("agents.quota.panel.title");
     return { title, tooltip: title, icon: "quota" };
+  }
+
+  if (taskParam === "archived") {
+    const title = t("agents.chat.archived");
+    return { title, tooltip: title, icon: "archived" };
   }
 
   if (taskParam === "activity") {

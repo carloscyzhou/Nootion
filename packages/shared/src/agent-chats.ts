@@ -334,6 +334,12 @@ export interface AgentChatInfo {
   updatedAt: string;
 }
 
+/** An archived conversation, with the project name used to group the management page. */
+export interface ArchivedChatInfo extends AgentChatInfo {
+  /** Project title when the conversation belongs to one; otherwise null. */
+  projectName: string | null;
+}
+
 /** Sums up all that was said before: a command of a conversation, carried out by whoever runs the agent. */
 export const CHAT_COMPACT = "/compact";
 /** Prefix for system messages that automatically wake up the originating chat agent when a dispatched task blocks or completes. */
@@ -458,6 +464,13 @@ export const agentChatInput = z.object({
   autoCompactThreshold: chatAutoCompactThresholdSchema.nullable().optional(),
   autoCompactUnit: chatAutoCompactUnitSchema.optional(),
 });
+
+/** Ids of conversations for a batch unarchive or delete. */
+export const agentChatIdsInput = z.object({
+  ids: z.array(id).min(1).max(100),
+});
+export type AgentChatIdsInput = z.infer<typeof agentChatIdsInput>;
+
 export const agentChatUpdateInput = z.object({
   decisionMode: chatDecisionModeSchema.optional(),
   title: z.string().trim().min(1).max(120).optional(),
