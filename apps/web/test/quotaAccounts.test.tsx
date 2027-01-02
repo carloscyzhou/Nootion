@@ -5,7 +5,7 @@ import { MemoryRouter } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type AgentInfo, type PersonalRunnerInfo } from "@nootion/shared";
-import type { AgentInSpaces, AgentSpace } from "../src/agents/data";
+import { AgentBoardProvider, type AgentInSpaces, type AgentSpace } from "../src/agents/data";
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -137,7 +137,7 @@ async function settle() {
   });
 }
 
-function renderQuota(team: AgentInSpaces[], extra: { onOpenChat?: () => void; onOpenAgent?: (id: string) => void } = {}) {
+function renderQuota(team: AgentInSpaces[], extra: { onOpenAgent?: (id: string) => void } = {}) {
   const agents = team.map((entry) => entry.agent);
   act(() => {
     root!.render(
@@ -147,12 +147,15 @@ function renderQuota(team: AgentInSpaces[], extra: { onOpenChat?: () => void; on
         createElement(
           MemoryRouter,
           null,
-          createElement(QuotaView, {
-            team,
-            spaces: [spaceOf(agents)],
-            onOpenAgent: extra.onOpenAgent ?? (() => {}),
-            onOpenChat: extra.onOpenChat,
-          }),
+          createElement(
+            AgentBoardProvider,
+            { value: [spaceOf(agents)] },
+            createElement(QuotaView, {
+              team,
+              spaces: [spaceOf(agents)],
+              onOpenAgent: extra.onOpenAgent ?? (() => {}),
+            }),
+          ),
         ),
       ),
     );
@@ -178,7 +181,7 @@ describe("the accounts page", () => {
     expect(host.querySelector("[data-workdir-summary]")?.textContent).toBeTruthy();
   });
 
-  it("shows an empty chat-agent state with a next action, and lists archived CLIs", async () => {
+  it("lists archived CLIs and leaves out the chat-agent block", async () => {
     const archived = agent({
       id: "ag-archived",
       identityId: "id-archived",
@@ -187,15 +190,24 @@ describe("the accounts page", () => {
       status: "offline",
       plan: null,
     });
-    const onOpenChat = vi.fn();
-    renderQuota(teamOf(archived), { onOpenChat });
+    renderQuota(teamOf(archived));
     await settle();
-    expect(host.querySelector("[data-chat-agents-empty]")).not.toBeNull();
-    click(host.querySelector("[data-chat-agents-go]")!);
-    expect(onOpenChat).toHaveBeenCalledOnce();
+    expect(host.querySelector("[data-chat-agents]")).toBeNull();
+    expect(host.querySelector("[data-chat-agents-empty]")).toBeNull();
     expect(host.querySelector("[data-archived-cli]")).not.toBeNull();
     click(host.querySelector("[data-archived-cli-toggle]")!);
     expect(host.querySelector("[data-archived-cli-row='id-archived']")?.textContent).toContain("archived-cli");
+  });
+
+  it("opens runner commands from the section header, and keeps MCP keys inside the access row", async () => {
+    renderQuota(teamOf(agent()));
+    await settle();
+    expect(host.querySelector("[data-runner-commands]")).toBeNull();
+    click(host.querySelector("[data-runner-commands-toggle]")!);
+    expect(host.querySelector("[data-runner-commands]")).not.toBeNull();
+    expect(host.querySelector("[data-manage-keys]")).toBeNull();
+    click(host.querySelector("[data-mcp-toggle]")!);
+    expect(host.querySelector("[data-manage-keys]")?.getAttribute("href")).toBe("/account#api");
   });
 
   it("opens the agent page from its account, links to the keys, and restores a disconnected agent by login", async () => {
@@ -217,6 +229,7 @@ describe("the accounts page", () => {
     const onOpenAgent = vi.fn();
     renderQuota(teamOf(agent()), { onOpenAgent });
     await settle();
+    click(host.querySelector("[data-mcp-toggle]")!);
     expect(host.querySelector("[data-manage-keys]")?.getAttribute("href")).toBe("/account#api");
     if (!host.querySelector("[data-agent-manage]")) click(host.querySelector("[data-runner-cli='claude-code'] button[aria-expanded]")!);
     expect(host.querySelector("[data-cli-edit]")).toBeNull();

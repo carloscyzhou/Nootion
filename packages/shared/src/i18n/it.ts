@@ -3935,6 +3935,7 @@ export const it: Catalogue = {
   "agents.quota.mcp": "Accesso MCP",
   "agents.quota.access": "Accesso",
   "agents.quota.manageKeys": "Gestisci chiavi",
+  "agents.quota.mcpKey": "Chiave di autenticazione",
   "agents.quota.manageAgent": "Gestisci agente",
   "agents.quota.noData": "Nessun dato sulla quota",
   "agents.quota.allModels": "Tutti i modelli",

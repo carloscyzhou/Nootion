@@ -694,7 +694,7 @@ export function AgentsPage() {
                   onConnect={() => select(QUOTA)}
                 />
               ) : view === QUOTA ? (
-                <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} onOpenChat={() => select(CHAT)} />
+                <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} />
               ) : view === CHAT ? (
                 <ChatView spaces={spaces} project={project} />
               ) : view === ACTIVITY ? (

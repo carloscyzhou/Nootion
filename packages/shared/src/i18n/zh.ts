@@ -3848,6 +3848,7 @@ export const zh: Catalogue = {
   "agents.quota.mcp": "MCP 接入",
   "agents.quota.access": "接入",
   "agents.quota.manageKeys": "管理 Key",
+  "agents.quota.mcpKey": "鉴权 Key",
   "agents.quota.manageAgent": "管理 Agent",
   "agents.quota.noData": "暂无额度数据",
   "agents.quota.allModels": "全部模型",

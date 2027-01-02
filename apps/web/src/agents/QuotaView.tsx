@@ -1,7 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Link } from "react-router-dom";
-import { ChevronRight, KeyRound, MessageSquare, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw, Trash2 } from "lucide-react";
+import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCcw, RotateCw, Terminal, Trash2 } from "lucide-react";
 import {
   dateTimeFormat,
   isApiKeyAccountLabel,
@@ -24,7 +23,6 @@ import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
-import { Empty } from "../ui/empty";
 import { Progress } from "../ui/progress";
 import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
 import {
@@ -115,13 +113,11 @@ export function QuotaView({
   team,
   spaces,
   onOpenAgent,
-  onOpenChat,
 }: {
   team: AgentInSpaces[];
   tasks?: AgentTaskInfo[];
   spaces: AgentSpace[];
   onOpenAgent: (identityId: string) => void;
-  onOpenChat?: () => void;
   /** Kept optional for caller compatibility; Runner binding is handled directly here. */
   onConnect?: (() => void) | null;
 }) {
@@ -226,7 +222,6 @@ export function QuotaView({
     const online = personalRunners.filter((r) => r.status === "online");
     return online.find((r) => r.id === account.runnerId) ?? online.find((r) => r.machine === account.machine) ?? online[0];
   };
-  const chatAgents = team.filter((a) => a.agent.scope === "conversation" && visibleCli(a.agent.kind));
   const archivedCli = grouped.removed;
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
@@ -257,6 +252,17 @@ export function QuotaView({
           action={
             <div className="flex shrink-0 items-center gap-2">
               {global.length > 0 && <RefreshPlans agents={global} />}
+              <Button
+                size="sm"
+                variant="plain"
+                aria-label={t("agents.runner.commands")}
+                title={t("agents.runner.commands")}
+                onClick={() => setRunnerCommandsOpen(true)}
+                data-runner-commands-toggle
+              >
+                <Terminal size={15} />
+                <span className="@max-sm:hidden">{t("agents.runner.commands")}</span>
+              </Button>
               {personalRunners.length > 0 && (
                 <Button size="sm" aria-label={t("agents.runner.bind")} title={t("agents.runner.bind")} onClick={() => setShowBind(true)} data-bind-runner-btn>
                   <Plus size={15} />
@@ -291,87 +297,12 @@ export function QuotaView({
             }}
             onRenameAccount={(row, name) => saveRename(row, name)}
           />
-          <div className={`${cardClass} @container mt-3 overflow-hidden`} data-runner-commands>
-            <button
-              type="button"
-              className="flex h-12 w-full min-w-0 items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-              aria-expanded={runnerCommandsOpen}
-              onClick={() => setRunnerCommandsOpen((open) => !open)}
-              data-runner-commands-toggle
-            >
-              <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${runnerCommandsOpen ? "rotate-90" : ""}`} />
-              <span className="min-w-0 flex-1 truncate">{t("agents.runner.commands")}</span>
-            </button>
-            {runnerCommandsOpen && (
-              <div className="min-w-0 space-y-4 border-t border-line px-4 py-3">
-                <BindRunnerModal embedded onClose={() => setRunnerCommandsOpen(false)} />
-                <RunnerGuide compact defaultMode="runner" accounts={accounts} />
-              </div>
-            )}
-          </div>
         </Section>
 
         <Section title={t("agents.quota.access")}>
           <div className={`${cardClass} @container overflow-hidden`}>
-            <McpAccessRow
-              projectId={null}
-              action={
-                <Button asChild size="sm" variant="plain" className="shrink-0">
-                  <Link to="/account#api" data-manage-keys aria-label={t("agents.quota.manageKeys")} title={t("agents.quota.manageKeys")}>
-                    <KeyRound size={16} />
-                    <span className="whitespace-nowrap">{t("agents.quota.manageKeys")}</span>
-                  </Link>
-                </Button>
-              }
-            />
+            <McpAccessRow projectId={null} />
           </div>
-        </Section>
-
-        <Section title={t("agents.quota.chatAgents")}>
-          {chatAgents.length ? (
-            <ul className={`${cardClass} min-h-14 divide-y divide-line overflow-hidden`} data-chat-agents>
-              {chatAgents.map((a) => (
-                <li key={a.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-chat-agent={a.id}>
-                  <AgentMark kind={a.agent.kind} size={24} agent={a.agent} />
-                  <button
-                    type="button"
-                    className="min-w-0 flex-1 truncate text-left text-sm font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
-                    title={a.agent.name}
-                    onClick={() => onOpenAgent(a.id)}
-                  >
-                    {a.agent.name}
-                  </button>
-                  {a.agent.ownerUserId === userId && (
-                    <IconButton
-                      label={t("agents.accounts.removeAgent")}
-                      className="size-8"
-                      onClick={() => {
-                        remove.reset();
-                        setRemoving(a.agent);
-                      }}
-                      data-chat-agent-remove={a.id}
-                    >
-                      <Trash2 size={15} />
-                    </IconButton>
-                  )}
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <div className={`${cardClass} overflow-hidden`} data-chat-agents-empty>
-              <Empty
-                icon={MessageSquare}
-                title={t("agents.quota.chatAgentsEmpty")}
-                action={
-                  onOpenChat ? (
-                    <Button onClick={onOpenChat} data-chat-agents-go>
-                      {t("agents.quota.chatAgentsGo")}
-                    </Button>
-                  ) : null
-                }
-              />
-            </div>
-          )}
         </Section>
 
         {/* Legacy / unattached accounts compatibility section (shown only when unmatched accounts exist) */}
@@ -560,6 +491,15 @@ export function QuotaView({
       )}
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
+
+      {runnerCommandsOpen && (
+        <Modal title={t("agents.runner.commands")} onClose={() => setRunnerCommandsOpen(false)} wide="full" contained>
+          <div className="min-h-0 min-w-0 flex-1 space-y-4 overflow-y-auto overscroll-contain" data-runner-commands>
+            <BindRunnerModal embedded onClose={() => setRunnerCommandsOpen(false)} />
+            <RunnerGuide compact defaultMode="runner" accounts={accounts} />
+          </div>
+        </Modal>
+      )}
 
       {thresholdTarget && (
         <ThresholdModal

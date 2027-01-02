@@ -3939,6 +3939,7 @@ export const fr: Messages = {
   "agents.quota.mcp": "Accès MCP",
   "agents.quota.access": "Accès",
   "agents.quota.manageKeys": "Gérer les clés",
+  "agents.quota.mcpKey": "Clé d’authentification",
   "agents.quota.manageAgent": "Gérer l’agent",
   "agents.quota.noData": "Aucune donnée de quota",
   "agents.quota.allModels": "Tous les modèles",
