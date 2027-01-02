@@ -6,7 +6,7 @@ import { t, type CaptureInput, type PageSummary } from "@nootion/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { Button, CancelButton, Modal } from "./ui";
-import { composing } from "../editor/imeGuard";
+import { composing } from "../lib/ime";
 
 export const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 export const captureShortcutLabel = () => (isMac() ? "⌘⌥N" : "Ctrl Alt N");

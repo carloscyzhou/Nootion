@@ -23,7 +23,7 @@ import { blockedText, holdersOf, isReviewing, isRounds, mayChange, progressText,
 import { FileList, useDraft } from "./Files";
 import { AgentMark, Ago, Button, cardClass, Clamp, clock, CopyMarkdownButton, IconButton, Segments, StatusText } from "./parts";
 import { mentionedAgents, useMentions } from "./Mentions";
-import { useInstalledSkills } from "./SkillsDialog";
+import { useInstalledSkills } from "./skillsQuery";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { RichText } from "./RichText";
 import { MessageProcess, saidBefore } from "./ToolLog";

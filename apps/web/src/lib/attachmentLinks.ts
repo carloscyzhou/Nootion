@@ -1,6 +1,6 @@
 import { api } from "./api";
 import { openPdfViewer } from "../pdf/open";
-import { openImageViewer } from "../editor/imageViewer";
+import { openImageViewer } from "./imageViewer";
 
 /** The images the server shows in the page (the others are only downloaded). */
 const VIEWABLE_IMAGES = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);

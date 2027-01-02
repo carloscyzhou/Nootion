@@ -40,23 +40,38 @@ function precompressAssets(): Plugin {
   };
 }
 
-function vendorChunk(id: string): string | undefined {
-  if (!id.includes("node_modules")) return undefined;
-  if (/node_modules\/(?:react|react-dom|react-router|react-router-dom|scheduler)\//.test(id)) return "vendor-react";
-  if (id.includes("node_modules/@tanstack/")) return "vendor-query";
-  if (/node_modules\/(?:lucide-react|radix-ui|@radix-ui|motion|framer-motion|@floating-ui)\//.test(id)) return "vendor-ui";
-  if (/node_modules\/(?:@tiptap|prosemirror|yjs|y-prosemirror|y-indexeddb|@hocuspocus|lib0)\//.test(id)) return "vendor-editor";
-  return undefined;
-}
-
 export default defineConfig({
   plugins: [react(), tailwindcss(), precompressAssets()],
   // "@/…", which the shadcn command writes in the components it copies.
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   build: {
-    rollupOptions: {
+    rolldownOptions: {
       output: {
-        manualChunks: vendorChunk,
+        codeSplitting: {
+          includeDependenciesRecursively: false,
+          groups: [
+            {
+              name: "vendor-react",
+              priority: 40,
+              test: /node_modules\/(?:react|react-dom|react-router|react-router-dom|scheduler)\//,
+            },
+            {
+              name: "vendor-query",
+              priority: 30,
+              test: /node_modules\/@tanstack\//,
+            },
+            {
+              name: "vendor-ui",
+              priority: 20,
+              test: /node_modules\/(?:lucide-react|radix-ui|@radix-ui|motion|motion-dom|motion-utils|framer-motion|@floating-ui)\//,
+            },
+            {
+              name: "vendor-editor",
+              priority: 10,
+              test: /node_modules\/(?:@tiptap|prosemirror|yjs|y-prosemirror|y-indexeddb|@hocuspocus|lib0)\//,
+            },
+          ],
+        },
       },
     },
   },

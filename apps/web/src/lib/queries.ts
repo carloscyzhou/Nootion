@@ -28,12 +28,13 @@ export function useWorkspaces() {
 export const fetchWorkspacePages = async (workspaceId: string) =>
   (await api<{ pages: PageSummary[] }>(`/workspaces/${workspaceId}/pages`)).pages;
 
-export function useWorkspacePages(workspaceId: string) {
+export function useWorkspacePages(workspaceId: string, enabled = true) {
   const { pending } = useOfflineQueue();
   return useQuery({
     queryKey: keys.pages(workspaceId),
     queryFn: () => fetchWorkspacePages(workspaceId),
     select: pending ? withQueuedPages : undefined,
+    enabled: Boolean(workspaceId) && enabled,
   });
 }
 

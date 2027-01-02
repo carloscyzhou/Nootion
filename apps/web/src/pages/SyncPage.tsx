@@ -1,51 +1,18 @@
 import { useState, type FormEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { intlLocale, t } from "@nootion/shared";
 import { CheckCircle2, CloudOff, Link2, RefreshCw, Unlink } from "lucide-react";
 import { api, ApiError } from "../lib/api";
+import { SYNC_ERROR_CODES, SYNC_KEY, syncErrorText, useDesktopSync, type SyncLink } from "../lib/desktopSync";
 import { useRefreshPages } from "../lib/queries";
 import { Button, ErrorText, Field } from "../components/ui";
-import { useIsDesktopLocal } from "../components/UpdateNotice";
 import { ask } from "../lib/confirm";
 
-/** A space of the desktop app kept in sync with a Nootion server (server: desktop-sync.ts). */
-export interface SyncLink {
-  workspaceId: string;
-  name: string;
-  serverUrl: string;
-  lastSyncAt: string | null;
-  lastError: string | null;
-  pending: number;
-  syncing: boolean;
-}
-
-const SYNC_KEY = ["desktop-sync"];
-
-/** The spaces in sync, or undefined outside the desktop app's local mode (the routes don't exist there). */
-export function useDesktopSync(poll = false) {
-  const desktop = useIsDesktopLocal();
-  return useQuery({
-    queryKey: SYNC_KEY,
-    enabled: desktop,
-    queryFn: async () => (await api<{ links: SyncLink[] }>("/desktop/sync")).links,
-    retry: false,
-    staleTime: poll ? 0 : 60_000,
-    refetchInterval: (q) => (q.state.status === "error" ? false : poll ? 3_000 : 30_000),
-  });
-}
-
-const ERROR_CODES = ["invalid_url", "unreachable", "not_nootion", "link_expired", "server_refused", "no_space", "access_denied", "cancelled"] as const;
-
-/** A sync error code from the server, in words. Unexpected errors keep their message. */
-export function syncErrorText(code: string): string {
-  return (ERROR_CODES as readonly string[]).includes(code)
-    ? t(`sync.error.${code as (typeof ERROR_CODES)[number]}`)
-    : t("sync.error.failed", { message: code });
-}
+export { syncErrorText, useDesktopSync, type SyncLink };
 
 /** An error from the sync routes, in words when its code is known. */
-const inWords = (err: unknown) => (err instanceof ApiError && (ERROR_CODES as readonly string[]).includes(err.code) ? new Error(syncErrorText(err.code)) : err);
+const inWords = (err: unknown) => (err instanceof ApiError && (SYNC_ERROR_CODES as readonly string[]).includes(err.code) ? new Error(syncErrorText(err.code)) : err);
 
 function ago(iso: string): string {
   const seconds = Math.round((new Date(iso).getTime() - Date.now()) / 1000);

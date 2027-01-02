@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { pageTitle } from "../lib/tree";
 import { Popover } from "../database/Popover";
-import { weekStart } from "../database/Calendar";
+import { weekStart } from "../lib/weekStart";
 import { isMac } from "./QuickCapture";
 import { useSession } from "../lib/session";
 import { tell } from "../lib/confirm";

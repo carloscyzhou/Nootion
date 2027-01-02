@@ -1851,3 +1851,9 @@ body.nt-dragging-over-link .nt-dropcursor {
 .nt-pdf-mark-active {
   box-shadow: 0 0 0 2px rgb(245 158 11 / 0.85);
 }
+
+/* Long conversation list rows: skip off-screen layout/paint while remembering real height to avoid scroll jumps. */
+.ag-chat-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 96px;
+}

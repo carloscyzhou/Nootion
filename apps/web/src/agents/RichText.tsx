@@ -6,7 +6,7 @@ import { highlightLines, isLoaded, loadLanguage, MERMAID, PLAIN_TEXT, resolveLan
 import { open, updateTabs } from "../lib/tabs";
 import { api } from "../lib/api";
 import { copyText } from "../lib/browser";
-import { openImageViewer } from "../editor/imageViewer";
+import { openImageViewer } from "../lib/imageViewer";
 import { parseFileLink, type FileLinkTarget } from "./fileLinks";
 import { attachmentThumbnailUrl, LazyThumb } from "./Files";
 import { useFilePreview } from "./FileViewer";
@@ -246,6 +246,7 @@ function AttachmentLink({ src, label }: { src: string; label: string }) {
 }
 
 type LinkedFiles = readonly { url: string; mimeType: string }[];
+const NO_LINKED_FILES: LinkedFiles = [];
 
 function inline(text: string, onOpenFile: ((target: FileLinkTarget) => void) | null, files: LinkedFiles): ReactNode {
   return text.split(INLINE).map((part, i) => {
@@ -430,7 +431,7 @@ export function blocksOf(text: string): Block[] {
   return blocks.filter((b) => b.type !== "text" || b.text);
 }
 
-function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
+const HighlightedPre = memo(function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
   const resolved = resolveLanguage(lang);
   const id = resolved && resolved !== PLAIN_TEXT && resolved !== MERMAID ? resolved : null;
   const [loaded, setLoaded] = useState<string | null>(() => (id && isLoaded(id) ? id : null));
@@ -494,7 +495,7 @@ function HighlightedPre({ text, lang }: { text: string; lang?: string }) {
       </pre>
     </div>
   );
-}
+});
 
 /**
  * A quoted block stays one line until asked for: long quotes open on click instead of pushing the message down.
@@ -532,7 +533,7 @@ function QuoteBlock({ text, onOpenFile, files }: { text: string; onOpenFile: ((t
 export const RichText = memo(function RichText({
   text,
   className = "",
-  files = [],
+  files = NO_LINKED_FILES,
   onOpenFile: propOpenFile,
 }: {
   text: string;
@@ -542,9 +543,10 @@ export const RichText = memo(function RichText({
 }) {
   const ctxOpenFile = useFilePreview();
   const onOpenFile = propOpenFile ?? ctxOpenFile;
+  const blocks = useMemo(() => blocksOf(text), [text]);
   return (
     <div className={`space-y-3 text-sm leading-relaxed [overflow-wrap:anywhere] ${className}`}>
-      {blocksOf(text).map((block, i) => {
+      {blocks.map((block, i) => {
         if (block.type === "code") return <HighlightedPre key={i} text={block.text} lang={block.lang} />;
         if (block.type === "hr") return <hr key={i} className="border-line" />;
         if (block.type === "heading") {

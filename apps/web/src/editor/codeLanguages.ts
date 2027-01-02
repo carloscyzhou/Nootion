@@ -1,4 +1,3 @@
-import { createLowlight } from "lowlight";
 import type { LanguageFn } from "highlight.js";
 
 /**
@@ -150,21 +149,27 @@ export function languageLabel(name: string): string {
   return (id && BY_ID.get(id)?.label) || name;
 }
 
-export const lowlight = createLowlight();
+type Lowlight = ReturnType<(typeof import("lowlight"))["createLowlight"]>;
+
+let instance: Lowlight | null = null;
+let engine: Promise<Lowlight> | null = null;
+const loadEngine = () => (engine ??= import("lowlight").then((m) => (instance = m.createLowlight())));
+
+/** Returns the lowlight instance once at least one grammar has been requested and loaded. */
+export const getLowlight = (): Lowlight | null => instance;
 
 const loading = new Map<string, Promise<void>>();
 
-export const isLoaded = (id: string) => lowlight.registered(id);
+export const isLoaded = (id: string) => Boolean(instance?.registered(id));
 
-/** Loads a language's grammar once; resolves when it can be used (or failed to load, offline). */
+/** Loads the highlighter and a language's grammar once; resolves when it can be used (or failed to load, offline). */
 export function loadLanguage(id: string): Promise<void> {
   const language = BY_ID.get(id);
   if (!language || isLoaded(id)) return Promise.resolve();
   let promise = loading.get(id);
   if (!promise) {
-    promise = language
-      .load()
-      .then((m) => lowlight.register(id, m.default))
+    promise = Promise.all([loadEngine(), language.load()])
+      .then(([ll, m]) => ll.register(id, m.default))
       // Offline and not cached: the block stays plain until the page is opened again.
       .catch(() => undefined);
     loading.set(id, promise);
@@ -205,10 +210,10 @@ type HastNode = { type: string; value?: string; children?: HastNode[]; propertie
 
 /** Highlights text into per-line token arrays when the language grammar is loaded; returns null otherwise. */
 export function highlightLines(content: string, language: string | null): HighlightToken[][] | null {
-  if (!language || language === PLAIN_TEXT || language === MERMAID || !content || content.length > MAX_HIGHLIGHT_LENGTH || !isLoaded(language)) {
+  if (!language || language === PLAIN_TEXT || language === MERMAID || !content || content.length > MAX_HIGHLIGHT_LENGTH || !instance || !isLoaded(language)) {
     return null;
   }
-  const tree = lowlight.highlight(language, content);
+  const tree = instance.highlight(language, content);
   const lines: HighlightToken[][] = [[]];
   const walk = (nodes: HastNode[], classes: string[]) => {
     for (const n of nodes) {

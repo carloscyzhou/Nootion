@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { createElement } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
@@ -1577,5 +1578,73 @@ describe("conversation addressing", () => {
     const second = { id: "rb", seq: 3, fromType: "agent" as const, kind: "message" as const, replyToId: "m", fromAgentId: "b", toAgentId: null };
     expect(unanswered([asked, first]).map((item) => item.id)).toEqual(["m"]);
     expect(unanswered([asked, first, second])).toEqual([]);
+  });
+});
+
+describe("chat list rendering & deferred panel queries", () => {
+  it("applies content-visibility class on message rows except while editing, and defines auto intrinsic sizing", () => {
+    const css = fs.readFileSync(path.join(import.meta.dirname, "../src/index.css"), "utf8");
+    expect(css).toMatch(/\.ag-chat-item\s*\{[^}]*content-visibility:\s*auto;[^}]*contain-intrinsic-size:\s*auto\s+\d+px;/s);
+
+    const space = {
+      spaceId: "s1",
+      name: "Space",
+      canEdit: true,
+      agents: [],
+      allAgents: [],
+      projects: [],
+      tasks: [],
+      openTask: () => {},
+      openAgent: () => {},
+    } as never;
+    const baseMsg = {
+      id: "m1",
+      seq: 1,
+      threadId: "chat:c1",
+      fromType: "human" as const,
+      fromAgentId: null,
+      toAgentId: null,
+      senderName: "User",
+      kind: "message" as const,
+      body: "Hello",
+      files: [],
+      mentions: [],
+      replyToId: null,
+      createdAt: "2026-01-01T00:00:00Z",
+    } as unknown as AgentMessageInfo;
+    const renderSaid = (msg: AgentMessageInfo, editing = false) =>
+      renderToStaticMarkup(
+        createElement(
+          QueryClientProvider,
+          { client: new QueryClient() },
+          createElement(
+            MemoryRouter,
+            null,
+            createElement(AgentSpaceProvider, {
+              value: space,
+              children: createElement(Said, {
+                message: msg,
+                tasks: [],
+                talks: [],
+                editing,
+                onEdit: () => {},
+                busy: false,
+              }),
+            }),
+          ),
+        ),
+      );
+    expect(renderSaid(baseMsg, false)).toContain("ag-chat-item");
+    expect(renderSaid(baseMsg, true)).not.toContain("ag-chat-item");
+    expect(renderSaid({ ...baseMsg, id: "m2", fromType: "agent", senderName: "Agent" }, false)).toContain("ag-chat-item");
+  });
+
+  it("defers non-first-paint queries and drawer mounting in ChatView", () => {
+    const src = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/ChatView.tsx"), "utf8");
+    expect(src).toContain("useWorkspaceTree(spaceId, scope, filesOpen || mentionActive)");
+    expect(src).toContain("useInstalledSkills(mentionActive)");
+    expect(src).toContain("enabled: !!projectId && mentionActive");
+    expect(src).toContain("enabled: Boolean(chat && read.data && !waiting && lastTalk?.fromType === \"agent\")");
+    expect(src).toContain("{filesOpen && (\n        <WorkspaceFilesDrawer");
   });
 });
