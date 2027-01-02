@@ -3286,6 +3286,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .where(eq(agentTasks.id, task.id))
       .returning()
       .get();
+    // Cancel any pending blocked-wakeup messages for this task so the source chat never wakes up for a resolved block.
+    const blockedWakePrefix = chatWakeupTaskPrefix(task.id, "blocked");
+    db.update(agentMessages)
+      .set({ toAgentId: null })
+      .where(and(eq(agentMessages.spaceId, task.spaceId), like(agentMessages.id, `${blockedWakePrefix}%`)))
+      .run();
     logEvent(task.spaceId, "task_unblocked", { agentId: task.assigneeAgentId, taskId: task.id, payload: { nextStatus: status, note, by: "itself" }, now });
     emitPush({ type: "task_assigned", spaceId: task.spaceId, taskId: task.id, targetAgentId: task.assigneeAgentId, summary: `Task "${task.title}" goes on`, task: toTaskInfo(updated) });
   }
