@@ -11,6 +11,73 @@ export const PCM_CHUNK_SAMPLES = 640;
 const STOP_TAIL_MS = 250;
 const STOP_TIMEOUT_MS = 3000;
 
+export interface VoiceMergeAnchor {
+  start: number;
+  len: number;
+  lastRaw: string;
+  detached: boolean;
+}
+
+/**
+ * Merges an incoming streaming ASR partial/final sentence into an editable text input.
+ * If the user manually edited or deleted text inside the active partial, switches to
+ * delta-only append mode so deleted words are never written back.
+ */
+export function mergeVoiceText(
+  prev: string,
+  anchor: VoiceMergeAnchor | null,
+  incoming: string,
+  isFinal: boolean,
+  selection: { start: number; end: number },
+): { next: string; caret: number; anchor: VoiceMergeAnchor } {
+  const safeSelStart = Math.max(0, Math.min(selection.start, prev.length));
+  const safeSelEnd = Math.max(safeSelStart, Math.min(selection.end, prev.length));
+
+  if (!anchor) {
+    const next = `${prev.slice(0, safeSelStart)}${incoming}${prev.slice(safeSelEnd)}`;
+    const caret = safeSelStart + incoming.length;
+    return {
+      next,
+      caret,
+      anchor: isFinal
+        ? { start: caret, len: 0, lastRaw: "", detached: false }
+        : { start: safeSelStart, len: incoming.length, lastRaw: incoming, detached: false },
+    };
+  }
+
+  const currentSlice = prev.slice(anchor.start, anchor.start + anchor.len);
+  const userEdited = anchor.detached || (anchor.lastRaw.length > 0 && currentSlice !== anchor.lastRaw);
+
+  if (!userEdited) {
+    const start = Math.max(0, Math.min(anchor.start, prev.length));
+    const end = Math.max(start, Math.min(anchor.start + anchor.len, prev.length));
+    const next = `${prev.slice(0, start)}${incoming}${prev.slice(end)}`;
+    const caret = start + incoming.length;
+    return {
+      next,
+      caret,
+      anchor: isFinal
+        ? { start: caret, len: 0, lastRaw: "", detached: false }
+        : { start, len: incoming.length, lastRaw: incoming, detached: false },
+    };
+  }
+
+  let lcp = 0;
+  const maxLcp = Math.min(anchor.lastRaw.length, incoming.length);
+  while (lcp < maxLcp && anchor.lastRaw[lcp] === incoming[lcp]) lcp++;
+  const delta = incoming.slice(lcp);
+
+  const next = delta.length > 0 ? `${prev.slice(0, safeSelStart)}${delta}${prev.slice(safeSelEnd)}` : prev;
+  const caret = delta.length > 0 ? safeSelStart + delta.length : safeSelStart;
+  return {
+    next,
+    caret,
+    anchor: isFinal
+      ? { start: caret, len: 0, lastRaw: "", detached: false }
+      : { start: caret, len: 0, lastRaw: incoming, detached: true },
+  };
+}
+
 /** Reads whether server-side speech recognition is enabled for signed-in users. */
 export function useAsrStatus() {
   const query = useQuery({

@@ -91,7 +91,7 @@ import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { useInstalledSkills } from "./skillsQuery";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
-import { useAsrStatus, useVoiceInput } from "../lib/useVoiceInput";
+import { mergeVoiceText, useAsrStatus, useVoiceInput, type VoiceMergeAnchor } from "../lib/useVoiceInput";
 import { VoiceInputButton } from "../components/VoiceInputButton";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
@@ -1323,31 +1323,24 @@ function Conversation({
   const bodyRef = useRef(body);
   bodyRef.current = body;
   const asr = useAsrStatus();
-  const voiceAnchorRef = useRef<{ start: number; len: number } | null>(null);
+  const voiceAnchorRef = useRef<VoiceMergeAnchor | null>(null);
   const applyVoiceText = useCallback(
     (text: string, isFinal: boolean) => {
       const prev = bodyRef.current;
       const el = box.current;
-      let anchor = voiceAnchorRef.current;
-      if (!anchor) {
-        const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
-        const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
-        const start = Math.max(0, Math.min(selStart, prev.length));
-        const len = Math.max(0, Math.min(selEnd, prev.length) - start);
-        anchor = { start, len };
+      const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
+      const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
+      const merged = mergeVoiceText(prev, voiceAnchorRef.current, text, isFinal, { start: selStart, end: selEnd });
+      bodyRef.current = merged.next;
+      voiceAnchorRef.current = merged.anchor;
+      if (merged.next !== prev) {
+        setBody(() => merged.next);
+        requestAnimationFrame(() => {
+          if (box.current && document.activeElement === box.current) {
+            box.current.setSelectionRange(merged.caret, merged.caret);
+          }
+        });
       }
-      const before = prev.slice(0, anchor.start);
-      const after = prev.slice(anchor.start + anchor.len);
-      const next = `${before}${text}${after}`;
-      const caret = anchor.start + text.length;
-      bodyRef.current = next;
-      voiceAnchorRef.current = isFinal ? { start: caret, len: 0 } : { start: anchor.start, len: text.length };
-      setBody(() => next);
-      requestAnimationFrame(() => {
-        if (box.current && document.activeElement === box.current) {
-          box.current.setSelectionRange(caret, caret);
-        }
-      });
     },
     [setBody],
   );
@@ -1358,7 +1351,7 @@ function Conversation({
         el.focus();
         const start = el.selectionStart ?? el.value.length;
         const end = el.selectionEnd ?? start;
-        voiceAnchorRef.current = { start, len: Math.max(0, end - start) };
+        voiceAnchorRef.current = { start, len: Math.max(0, end - start), lastRaw: "", detached: false };
       } else {
         voiceAnchorRef.current = null;
       }
