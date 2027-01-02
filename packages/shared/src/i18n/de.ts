@@ -3940,6 +3940,7 @@ export const de: Catalogue = {
   "agents.quota.mcp": "MCP-Zugang",
   "agents.quota.access": "Zugang",
   "agents.quota.manageKeys": "Schlüssel verwalten",
+  "agents.quota.mcpKey": "Auth-Schlüssel",
   "agents.quota.manageAgent": "Agent verwalten",
   "agents.quota.noData": "Keine Kontingentdaten",
   "agents.quota.allModels": "Alle Modelle",

@@ -3911,6 +3911,7 @@ export const en = {
   "agents.quota.mcp": "MCP access",
   "agents.quota.access": "Access",
   "agents.quota.manageKeys": "Manage keys",
+  "agents.quota.mcpKey": "Auth key",
   "agents.quota.manageAgent": "Manage agent",
   "agents.quota.noData": "No quota data",
   "agents.quota.allModels": "All models",

@@ -1,7 +1,9 @@
-import { useState, type ReactNode } from "react";
-import { CheckCircle2, ChevronRight, Folder, Layers } from "lucide-react";
+import { useState } from "react";
+import { Link } from "react-router-dom";
+import { CheckCircle2, ChevronRight, Folder, KeyRound, Layers } from "lucide-react";
 import { AGENT_KINDS, t, type AgentInfo } from "@nootion/shared";
 import { Modal } from "../components/ui";
+import { Button } from "../ui/button";
 import { agentsOf, useAgentBoard } from "./data";
 import { AgentMark, CopyLine, kindName, Picker } from "./parts";
 import { Pane, PaneBody, Section } from "./Split";
@@ -9,24 +11,21 @@ import { Pane, PaneBody, Section } from "./Split";
 /** External MCP conversation connection (CLI accounts are managed exclusively under Personal Runners). */
 export type ConnectWay = "chat";
 
-/** One-line MCP entry: the server address and the join instruction open only when asked. */
-export function McpAccessRow({ projectId, action }: { projectId: string | null; /** Key management sits beside the MCP label. */ action?: ReactNode }) {
+/** One-line MCP entry: the header is a single toggle; address, key and join text open only when asked. */
+export function McpAccessRow({ projectId }: { projectId: string | null }) {
   const [open, setOpen] = useState(false);
   return (
     <div data-mcp-access>
-      <div className="flex h-12 min-w-0 items-center gap-2 px-4">
-        <button
-          type="button"
-          className="flex h-12 min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-          aria-expanded={open}
-          onClick={() => setOpen((v) => !v)}
-          data-mcp-toggle
-        >
-          <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
-          <span className="min-w-0 flex-1 truncate">{t("agents.quota.mcp")}</span>
-        </button>
-        {action}
-      </div>
+      <button
+        type="button"
+        className="flex h-12 w-full min-w-0 items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        data-mcp-toggle
+      >
+        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+        <span className="min-w-0 flex-1 truncate">{t("agents.quota.mcp")}</span>
+      </button>
       {open && (
         <div className="space-y-3 border-t border-line px-4 py-3">
           <JoinByChat projectId={projectId} />
@@ -65,7 +64,7 @@ export function ConnectAgentsDialog({ projectId, onClose }: { first?: ConnectWay
   );
 }
 
-/** The server to add to an app, and what to tell a conversation for it to join where it is wanted. */
+/** The MCP address, the auth key, and what to tell a conversation for it to join where it is wanted. */
 function JoinByChat({ projectId }: { projectId: string | null }) {
   const board = useAgentBoard();
   const editable = board.filter((s) => s.canEdit);
@@ -93,10 +92,24 @@ function JoinByChat({ projectId }: { projectId: string | null }) {
   const [chosen, setChosen] = useState(projectId ?? usual?.spaceId);
   const to = places.find((p) => p.value === chosen) ?? places[0];
   if (!to) return null;
+  const mcpUrl = `${location.origin}/mcp`;
   return (
     <>
       <Section title={t("agents.connect.server")}>
-        <CopyLine label={t("agents.connect.server")} text={`${location.origin}/mcp`} />
+        <CopyLine label={t("agents.connect.server")} text={mcpUrl} />
+      </Section>
+      <Section
+        title={t("agents.quota.mcpKey")}
+        aside={
+          <Button asChild size="sm" variant="plain" className="shrink-0">
+            <Link to="/account#api" data-manage-keys aria-label={t("agents.quota.manageKeys")} title={t("agents.quota.manageKeys")}>
+              <KeyRound size={16} />
+              <span className="whitespace-nowrap">{t("agents.quota.manageKeys")}</span>
+            </Link>
+          </Button>
+        }
+      >
+        <CopyLine label={t("agents.quota.mcpKey")} text={`Authorization: Bearer`} />
       </Section>
       <Section title={t("agents.connect.send")}>
         <div className="mb-3 flex empty:hidden">

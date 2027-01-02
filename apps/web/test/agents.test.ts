@@ -1182,18 +1182,21 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(quotaModelLayer("")).toBe("");
   });
 
-  it("keeps runner commands, chat agents and disconnected accounts on one page, with MCP on one row", () => {
+  it("keeps runner commands and disconnected accounts on one page, with MCP on one row and no chat-agent block", () => {
     const quota = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/QuotaView.tsx"), "utf8");
     const page = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
     const runner = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/RunnerControlSection.tsx"), "utf8");
     const connect = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/ConnectAgents.tsx"), "utf8");
     expect(connect).toContain("data-mcp-access");
+    expect(connect).toContain("data-manage-keys");
     expect(quota).toContain("McpAccessRow");
-    expect(quota).toContain("data-manage-keys");
+    expect(quota).not.toContain("data-manage-keys");
     expect(quota).toContain("data-runner-commands");
+    expect(quota).toContain("data-runner-commands-toggle");
     expect(quota).not.toContain("data-terminal-access");
-    expect(quota).toContain("data-chat-agents");
-    expect(quota).toContain("data-chat-agents-empty");
+    expect(quota).not.toContain("data-chat-agents");
+    expect(quota).not.toContain("data-chat-agents-empty");
+    expect(quota).not.toContain("agents.quota.chatAgents");
     expect(quota).toContain("data-archived-cli");
     expect(quota).toContain("data-disconnected-accounts");
     expect(quota + runner).not.toContain("data-cli-edit");
