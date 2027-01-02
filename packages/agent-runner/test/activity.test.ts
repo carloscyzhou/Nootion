@@ -74,6 +74,30 @@ describe("what a command line does", () => {
     });
     const answered = asOneAnswer(lines(agy("ACTIVE", "x", {}), { event: "result", result: { status: "SUCCESS", response: "fertig", usage: { total_tokens: 7 }, conversation_id: "c-12345678" } }));
     expect(parseCliUsageAndOutput(answered)).toMatchObject({ text: "fertig", tokensUsed: 7 });
+
+    // Antigravity concatenates pre-tool progress lines into result.response; keep only the final reply after the last tool step.
+    const agyMultiTurn = asOneAnswer(
+      lines(
+        { event: "step_update", step_update: { step_index: 1, step_type: "agent_response", text_delta: "正在等待 typecheck 完成。" } },
+        agy("ACTIVE", "run_command", { CommandLine: "pnpm typecheck" }),
+        agy("DONE", "run_command", { CommandLine: "pnpm typecheck" }),
+        { event: "step_update", step_update: { step_index: 2, step_type: "agent_response", text_delta: "已推送到 develop。" } },
+        agy("ACTIVE", "run_command", { CommandLine: "git push" }),
+        agy("DONE", "run_command", { CommandLine: "git push" }),
+        { event: "step_update", step_update: { step_index: 3, step_type: "agent_response", text_delta: "已完成并推送：\n1. " } },
+        { event: "step_update", step_update: { step_index: 3, step_type: "agent_response", text_delta: "修复完成" } },
+        {
+          event: "result",
+          result: {
+            status: "SUCCESS",
+            response: "正在等待 typecheck 完成。\n已推送到 develop。\n已完成并推送：\n1. 修复完成",
+            usage: { total_tokens: 12 },
+            conversation_id: "c-multi-1234",
+          },
+        },
+      ),
+    );
+    expect(parseCliUsageAndOutput(agyMultiTurn)).toMatchObject({ text: "已完成并推送：\n1. 修复完成", tokensUsed: 12 });
   });
 
   it("tells input, output and the model apart, whichever command line it is", () => {

@@ -1176,6 +1176,23 @@ export function asOneAnswer(stdout: string): string {
       return JSON.stringify(events.map((e) => (e === end ? { ...e, result: answer, ...(hadToolCalls ? { cumulativeUsageOnly: true } : {}) } : e)));
     }
   }
+  // Antigravity's `result.response` concatenates every `agent_response` emitted across tool calls
+  // (including pre-tool progress sentences). Keep only the reply written after the last tool step.
+  const lastAgyTool = events.reduce((last, e, idx) => {
+    if (e.event !== "step_update") return last;
+    const t = String(record(e.step_update).step_type ?? "").toLowerCase();
+    return t === "tool" || t === "tool_call" ? idx : last;
+  }, -1);
+  const agyFinalAnswer =
+    lastAgyTool >= 0
+      ? events
+          .slice(lastAgyTool + 1)
+          .filter((e) => e.event === "step_update" && String(record(e.step_update).step_type ?? "").toLowerCase() === "agent_response")
+          .map((e) => record(e.step_update).text_delta)
+          .filter((d): d is string => typeof d === "string")
+          .join("")
+          .trim()
+      : "";
   return JSON.stringify(
     events.map((e) => {
       if (e.event !== "result") return e;
@@ -1187,7 +1204,7 @@ export function asOneAnswer(stdout: string): string {
       return {
         type: "result",
         is_error: failed,
-        result: failed ? String(r.error || r.response || r.status) : r.response,
+        result: failed ? String(r.error || r.response || r.status) : agyFinalAnswer || r.response,
         usage: r.usage,
         session_id: r.conversation_id,
         ...(typeof r.model === "string" && r.model ? { model: r.model } : {}),
