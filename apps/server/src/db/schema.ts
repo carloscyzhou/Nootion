@@ -1484,6 +1484,53 @@ export const runnerCommands = sqliteTable(
   ],
 );
 
+/** Last CLI session a runner used for a conversation, kept so delete can clean the local files. */
+export const agentChatCliSessions = sqliteTable(
+  "agent_chat_cli_sessions",
+  {
+    chatId: text("chat_id")
+      .notNull()
+      .references(() => agentChats.id, { onDelete: "cascade" }),
+    agentId: text("agent_id").notNull(),
+    kind: text("kind").notNull(),
+    accountId: text("account_id"),
+    runnerId: text("runner_id"),
+    cliSessionId: text("cli_session_id").notNull(),
+    fingerprint: text("fingerprint"),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [primaryKey({ columns: [t.chatId, t.agentId] }), index("agent_chat_cli_sessions_chat_idx").on(t.chatId)],
+);
+
+/**
+ * Durable queue of local CLI session files to delete after a conversation is removed.
+ * Chat rows are gone by then, so this table keeps the ids the runner needs.
+ */
+export const cliSessionCleanups = sqliteTable(
+  "cli_session_cleanups",
+  {
+    id: text("id").primaryKey(),
+    ownerUserId: text("owner_user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    runnerId: text("runner_id"),
+    accountId: text("account_id"),
+    agentId: text("agent_id"),
+    kind: text("kind").notNull(),
+    cliSessionId: text("cli_session_id"),
+    chatId: text("chat_id"),
+    status: text("status").$type<"pending" | "succeeded">().notNull().default("pending"),
+    createdAt: createdAt(),
+    finishedAt: integer("finished_at", { mode: "timestamp_ms" }),
+  },
+  (t) => [
+    index("cli_session_cleanups_runner_status_idx").on(t.runnerId, t.status, t.createdAt),
+    index("cli_session_cleanups_agent_status_idx").on(t.agentId, t.status, t.createdAt),
+  ],
+);
+
 /** An MCP server a person connected for their agents, who reach it through Nootion (connectors.ts). */
 export const connectors = sqliteTable(
   "connectors",

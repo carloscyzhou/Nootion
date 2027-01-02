@@ -797,6 +797,11 @@ export interface AgentChatContext {
   recentDoneTasks?: { id: string; title: string; agent: string | null; finishedAt: string | null; summary: string }[];
   /** Recently cancelled tasks so chat knows they were stopped and never misreports them as succeeded. */
   recentCancelledTasks?: { id: string; title: string; agent: string | null; cancelledAt: string | null; reason?: string | null }[];
+  /**
+   * Same-kind CLI session from a previous account of this conversation, for same-machine handoff reuse.
+   * Only sent to the answering runner of the owner.
+   */
+  priorCliSession?: { sessionId: string; sourceFingerprint: string | null; sourceKind: string } | null;
 }
 
 // --- External environment continuation prompt -------------------------------------------------

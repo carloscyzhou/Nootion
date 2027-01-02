@@ -1829,7 +1829,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Delete conversations",
       description:
-        "Deletes owned conversations for good, with their messages. Tasks made in them stay. Shared chats of others cannot be deleted. Only a person (as_agent \"me\" when a conversation is registered).",
+        "Deletes owned conversations for good, with their messages. Tasks made in them stay. Shared chats of others cannot be deleted. The runner then deletes that conversation's local CLI session files under the account cli-home; an offline runner does this after it reconnects. Only a person (as_agent \"me\" when a conversation is registered).",
       inputSchema: {
         ids: z.array(z.string().min(1).max(64)).min(1).max(100).describe("Owned conversation ids to delete."),
         space_id: spaceParam,

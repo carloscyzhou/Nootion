@@ -16,9 +16,11 @@ import {
   type HostDetectedAccount,
   type RunnerBindRedeemResponse,
   type RunnerCliToolInfo,
+  type CliSessionCleanupInfo,
   type RunnerCommandInfo,
   type RunnerCommandUpdateInput,
 } from "@nootion/shared";
+import { cleanupAccountCliSession } from "./cli-session-files.js";
 import { accountSummary } from "./account.js";
 import {
   applyServerAccountProxy,
@@ -423,7 +425,7 @@ export class PersonalRunnerControl {
         chat: chatWorkspaceRoot(home, a.dataDir).slice(0, 500),
         repos: currentWorkDir(home, a.dataDir).slice(0, 500),
       }));
-    const res = await this.request<{ commands?: RunnerCommandInfo[] }>("/api/runner/heartbeat", {
+    const res = await this.request<{ commands?: RunnerCommandInfo[]; cliSessionCleanups?: CliSessionCleanupInfo[] }>("/api/runner/heartbeat", {
       machine: this.opts.config.machine || os.hostname(),
       platform: process.platform,
       arch: process.arch,
@@ -439,6 +441,7 @@ export class PersonalRunnerControl {
       await this.stop();
       return [];
     }
+    for (const cleanup of res.data?.cliSessionCleanups ?? []) void this.runCliSessionCleanup(cleanup);
     return res.data?.commands ?? [];
   }
 
@@ -481,7 +484,7 @@ export class PersonalRunnerControl {
     while (!this.stopped) {
       this.pollAbort = new AbortController();
       try {
-        const res = await this.request<{ commands?: RunnerCommandInfo[] }>(
+        const res = await this.request<{ commands?: RunnerCommandInfo[]; cliSessionCleanups?: CliSessionCleanupInfo[] }>(
           "/api/runner/poll",
           { timeoutMs: this.opts.pollTimeoutMs ?? 20_000 },
           this.pollAbort.signal,
@@ -494,6 +497,7 @@ export class PersonalRunnerControl {
         if (res.ok) {
           backoffMs = 1_000;
           for (const cmd of res.data?.commands ?? []) void this.dispatchCommand(cmd);
+          for (const cleanup of res.data?.cliSessionCleanups ?? []) void this.runCliSessionCleanup(cleanup);
           continue;
         }
       } catch {
@@ -519,6 +523,36 @@ export class PersonalRunnerControl {
       } catch {}
     }
     this.activeLogins.clear();
+  }
+
+  /** Deletes queued local CLI session files for one account; missing files still ack as cleaned. */
+  async runCliSessionCleanup(cleanup: CliSessionCleanupInfo): Promise<void> {
+    const key = `cleanup:${cleanup.id}`;
+    if (this.handled.has(key)) return;
+    this.handled.add(key);
+    this.executing++;
+    try {
+      const accounts = listAccounts(this.opts.home);
+      const account =
+        (cleanup.accountId ? accounts.find((a) => a.accountId === cleanup.accountId) : null) ??
+        (cleanup.agentId ? accounts.find((a) => a.agentId === cleanup.agentId) : null) ??
+        null;
+      if (account && account.environment !== "host") {
+        cleanupAccountCliSession({
+          kind: cleanup.kind || account.kind,
+          cliHome: account.cliConfigDir,
+          dataDir: account.dataDir,
+          cliSessionId: cleanup.cliSessionId,
+          chatId: cleanup.chatId,
+        });
+      }
+      await this.request(`/api/runner/cli-session-cleanups/${encodeURIComponent(cleanup.id)}/ack`, {});
+    } catch (err) {
+      this.handled.delete(key);
+      this.log(`CLI session cleanup ${cleanup.id} failed: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      this.executing--;
+    }
   }
 
   async dispatchCommand(cmd: RunnerCommandInfo): Promise<void> {

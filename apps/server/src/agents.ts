@@ -170,6 +170,7 @@ import {
   type StoredQuestion,
 } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
+import { pendingCleanupsForAgents, rememberChatCliSession } from "./cli-session-cleanups.js";
 import { toMarkdown } from "./markdown.js";
 import { requestedSkillsOf } from "./skills.js";
 import { avatarUrl } from "./users.js";
@@ -3992,6 +3993,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
         notifySpaceUi(chat.spaceId);
       }
+      if (input.cliSessionId) rememberChatCliSession(app, { chatId: chat.id, agentId: chatAgent.id, cliSessionId: input.cliSessionId }, now);
     }
     const finalRow = input.tokensDelta || input.costCentsDelta ? db.select().from(agents).where(eq(agents.id, current.id)).get()! : updated;
     notifySpaceUi(current.spaceId);
@@ -4003,6 +4005,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       serverTime: now.toISOString(),
       agent: toAgentInfo(finalRow, undefined, now),
       unreadMessagesCount: unreadCountForAgent(current.spaceId, current.id),
+      cliSessionCleanups: pendingCleanupsForAgents(app, mine.map((m) => m.id)),
       ...(usage.budgetExceeded ? { budgetExceeded: true, budgetReason: usage.reason } : {}),
     };
   }
@@ -4068,12 +4071,14 @@ export function createAgentCollaboration(app: FastifyInstance) {
         db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
         notifySpaceUi(chat.spaceId);
       }
+      if (input.cliSessionId) rememberChatCliSession(app, { chatId: chat.id, agentId: usedBy, cliSessionId: input.cliSessionId }, now);
     }
     return {
       ok: true,
       serverTime: now.toISOString(),
       agent: toAgentInfo(agentRow(me.id)!, undefined, now),
       unreadMessagesCount: unreadCountForAgent(me.spaceId, me.id),
+      cliSessionCleanups: pendingCleanupsForAgents(app, mine.map((m) => m.id)),
       ...(usage.budgetExceeded ? { budgetExceeded: true, budgetReason: usage.reason } : {}),
     };
   }

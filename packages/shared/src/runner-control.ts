@@ -192,6 +192,16 @@ export interface PersonalRunnerInfo {
   updatedAt: string;
 }
 
+/** Pending local CLI session cleanup delivered to a runner after a conversation is deleted. */
+export interface CliSessionCleanupInfo {
+  id: string;
+  accountId: string | null;
+  agentId: string | null;
+  kind: string;
+  cliSessionId: string | null;
+  chatId: string | null;
+}
+
 export interface RunnerCommandInfo {
   id: string;
   runnerId: string;

@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { cloneRepository, chatWorkspaceRoot } from "./projects.js";
 import { CliSessionMutex, resolveSessionContinuation } from "./session-continuation.js";
+import { cleanupAccountCliSession, reusePeerCliSession } from "./cli-session-files.js";
 import {
   ACTIVITY_THROTTLE,
   AGENT_MAX_FILES,
@@ -38,6 +39,7 @@ import {
   type AgentToolUse,
   type AgentTuning,
   type AgentWhoamiResponse,
+  type CliSessionCleanupInfo,
   type RunnerAccountDesiredAction,
 } from "@nootion/shared";
 import { readCodexSessionContext, type PlanUsage } from "./account.js";
@@ -483,6 +485,40 @@ export class AgentRunner {
     return this.cachedSkills;
   }
 
+  /** Cleans queued local CLI session files for this account; missing files still ack. */
+  private async runCliSessionCleanup(cleanup: CliSessionCleanupInfo): Promise<void> {
+    const account = this.config.managedAccount;
+    if (account && account.environment !== "host") {
+      if (cleanup.accountId && cleanup.accountId !== account.accountId) return;
+      try {
+        cleanupAccountCliSession({
+          kind: cleanup.kind || this.config.kind,
+          cliHome: account.cliConfigDir,
+          dataDir: account.dataDir,
+          cliSessionId: cleanup.cliSessionId,
+          chatId: cleanup.chatId,
+        });
+      } catch (err) {
+        this.log("warn", `CLI session cleanup failed: ${(err as Error).message}`);
+        return;
+      }
+    }
+    await this.api("POST", `/agents/cli-session-cleanups/${encodeURIComponent(cleanup.id)}/ack`, {}).catch(() => {});
+  }
+
+  /** Copies a same-kind peer session into this account when fingerprints differ. */
+  private tryReusePeerSession(sessionId: string, sourceFingerprint?: string | null): boolean {
+    const account = this.config.managedAccount;
+    if (!account) return false;
+    return reusePeerCliSession({
+      home: os.homedir(),
+      kind: this.config.kind,
+      sessionId,
+      sourceFingerprint,
+      target: account,
+    });
+  }
+
   private sessionStoreDir(): string {
     return this.config.worktreesRoot ?? this.config.dataDir ?? path.join(os.homedir(), ".nootion");
   }
@@ -926,7 +962,7 @@ export class AgentRunner {
   /** Says what it does now; what was used counts for `usedFor`, a task or chat, if any. */
   async sendHeartbeat(
     used?: Used,
-    usedFor: { taskId?: string; chatId?: string; contextTokens?: number | null; contextLimit?: number | null } = {},
+    usedFor: { taskId?: string; chatId?: string; cliSessionId?: string; contextTokens?: number | null; contextLimit?: number | null } = {},
   ): Promise<void> {
     if (!this.running) return;
     const told = this.config.plan?.() ?? null;
@@ -942,7 +978,7 @@ export class AgentRunner {
     this.planLooked = false;
     const hasUsed = Boolean(used && (used.tokens > 0 || used.costCents > 0));
     const hasContext = Boolean(usedFor.chatId && (usedFor.contextTokens !== undefined || usedFor.contextLimit !== undefined));
-    const res = await this.api<{ agent: AgentInfo }>("POST", "/agents/heartbeat", {
+    const res = await this.api<{ agent: AgentInfo; cliSessionCleanups?: CliSessionCleanupInfo[] }>("POST", "/agents/heartbeat", {
       status: sent.length ? "busy" : "idle",
       currentTaskId: usedFor.taskId ?? null,
       runningTaskIds: sent.map((s) => s.taskId),
@@ -951,10 +987,12 @@ export class AgentRunner {
       ...(planChecked ? { planChecked } : {}),
       ...(accountChanged ? { account } : {}),
       ...(hasUsed ? usedDelta(used!) : {}),
-      ...(usedFor.chatId && (hasUsed || hasContext) ? { chatId: usedFor.chatId } : {}),
+      ...(usedFor.chatId && (hasUsed || hasContext || usedFor.cliSessionId) ? { chatId: usedFor.chatId } : {}),
+      ...(usedFor.chatId && usedFor.cliSessionId ? { cliSessionId: usedFor.cliSessionId } : {}),
       ...(hasContext && usedFor.contextTokens !== undefined ? { contextTokens: usedFor.contextTokens } : {}),
       ...(hasContext && usedFor.contextLimit !== undefined ? { contextLimit: usedFor.contextLimit } : {}),
     });
+    for (const cleanup of res.cliSessionCleanups ?? []) void this.runCliSessionCleanup(cleanup);
     if (news) this.planSentAt = plan ? `${plan.at}:${JSON.stringify(plan.windows)}` : "";
     if (accountChanged) this.accountSentKey = accountKey;
     // Before anything else of it is used: a task that isn't named any more isn't this agent's.
@@ -1862,6 +1900,12 @@ export class AgentRunner {
     const keyOf = (part: string) => createHash("sha256").update(part).digest("hex").slice(0, 12);
     const sessionKey = `chat:${ctx.chat.id}:${keyOf(cwd)}`;
     let session = this.chatSession(sessionKey);
+    if (!session && ctx.priorCliSession?.sessionId && ctx.priorCliSession.sourceKind === this.config.kind) {
+      if (this.tryReusePeerSession(ctx.priorCliSession.sessionId, ctx.priorCliSession.sourceFingerprint)) {
+        session = { id: ctx.priorCliSession.sessionId, seq: firstSeq, told: {} };
+        this.setTaskSession(this.config.kind, sessionKey, JSON.stringify(session));
+      }
+    }
     // Drop the session only when its last message is inside the loaded window and no longer there.
     // A long chat keeps older seqs off this window; the same CLI can still resume that session.
     if (session) {
@@ -1976,6 +2020,7 @@ export class AgentRunner {
       if (said.sessionId) {
         session = { id: said.sessionId, seq: now.seq, told: Object.fromEntries(Object.entries(chatParts(ctx)).map(([name, part]) => [name, keyOf(part)])) };
         this.setTaskSession(this.config.kind, sessionKey, JSON.stringify(session));
+        void this.sendHeartbeat(undefined, { chatId: ctx.chat.id, cliSessionId: said.sessionId }).catch(() => {});
       } else session = null;
     } catch (err) {
       const at = new Date().toISOString();
@@ -2784,12 +2829,23 @@ export class AgentRunner {
 
       const previousSessionId = activeTask.cliSessionId ?? this.getTaskSession(me.kind, activeTask.id);
       const currentAccountFingerprint = this.config.accountSummary?.()?.fingerprint ?? null;
+      let previousAccountFingerprint = activeTask.cliSessionAccount ?? null;
+      if (
+        previousSessionId &&
+        previousAccountFingerprint &&
+        currentAccountFingerprint &&
+        previousAccountFingerprint !== currentAccountFingerprint &&
+        this.tryReusePeerSession(previousSessionId, previousAccountFingerprint)
+      ) {
+        previousAccountFingerprint = currentAccountFingerprint;
+        this.setTaskSession(me.kind, activeTask.id, previousSessionId);
+      }
       const sessionDecision = resolveSessionContinuation(
         {
           taskId: activeTask.id,
           mode: activeTask.continuationMode ?? "auto",
           previousSessionId,
-          previousAccountFingerprint: activeTask.cliSessionAccount ?? null,
+          previousAccountFingerprint,
           currentAccountFingerprint,
           completionSummary: activeTask.completionSummary ?? null,
           handoffNote: activeTask.handoffNote ?? null,
