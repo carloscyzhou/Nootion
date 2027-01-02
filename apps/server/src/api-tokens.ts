@@ -217,6 +217,7 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["POST", /^\/api\/spaces\/[^/]+\/agents\/([^/]+\/profile|files(\/link)?|projects|rules(\/restore)?|schedules(\/[^/]+\/(pause|resume|cancel))?|tasks(\/propose|\/[^/]+\/(claim|progress|activity|submit|review|block|unblock|handoff|accept-handoff|pause|resume|steer|rework|continue|relations))?|messages|chats\/[^/]+\/(summary|actions|activity|quota-handoff))$/],
   ["PATCH", /^\/api\/spaces\/[^/]+\/agents\/(tasks|projects|chats|schedules)\/[^/]+$/],
   ["DELETE", /^\/api\/spaces\/[^/]+\/agents\/tasks\/[^/]+\/relations\/[^/]+$/],
+  ["DELETE", /^\/api\/spaces\/[^/]+\/agents\/schedules\/[^/]+$/],
 ];
 // Reading with a request body: allowed to read-only tokens.
 const READS = [/^\/api\/databases\/[^/]+\/query$/];

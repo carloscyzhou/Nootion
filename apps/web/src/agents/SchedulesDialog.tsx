@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronDown, ChevronLeft, CircleAlert, Clock, Copy, Pause, Pencil, Play, Plus } from "lucide-react";
+import { ChevronDown, ChevronLeft, CircleAlert, Clock, Copy, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
 import {
   isValidTimeZone,
   t,
@@ -29,9 +29,9 @@ import { Pane, PaneFoot } from "./Split";
 
 export const SCHEDULES_PAGE_SIZE = 100;
 export const RUNS_PAGE_SIZE = 50;
-export const DEFAULT_SCHEDULE_FILTER: ScheduleFilter = "open";
+export const DEFAULT_SCHEDULE_FILTER: ScheduleFilter = "active";
 
-export type ScheduleFilter = "all" | "open" | "active" | "paused" | "closed";
+export type ScheduleFilter = "all" | "active" | "paused" | "closed";
 export type ScheduleOffsets = Record<string, number>;
 
 export interface SchedulesPage {
@@ -102,7 +102,16 @@ export async function fetchSchedulesPage(
 }
 
 /**
- * Whether a schedule belongs in the current list filter. Failed stays in progress.
+ * Restores a saved list filter, mapping retired values such as "open" to the default.
+ * @param value Stored or incoming filter.
+ */
+export function normalizeScheduleFilter(value: string | null | undefined): ScheduleFilter {
+  if (value === "all" || value === "active" || value === "paused" || value === "closed") return value;
+  return DEFAULT_SCHEDULE_FILTER;
+}
+
+/**
+ * Whether a schedule belongs in the current list filter.
  * @param s Schedule status.
  * @param filter Current list filter.
  */
@@ -110,7 +119,6 @@ export function matchesScheduleFilter(s: Pick<AgentScheduleInfo, "status">, filt
   if (filter === "all") return true;
   if (filter === "active") return s.status === "active";
   if (filter === "paused") return s.status === "paused";
-  if (filter === "open") return s.status === "active" || s.status === "paused" || s.status === "failed";
   return s.status === "completed" || s.status === "cancelled";
 }
 
@@ -331,7 +339,8 @@ export function SchedulesDialog({ onClose }: { onClose: () => void }) {
 
 function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
   const qc = useQueryClient();
-  const [filter, keepFilter] = useKept<ScheduleFilter>("schedules:filter", DEFAULT_SCHEDULE_FILTER);
+  const [storedFilter, keepFilter] = useKept<string>("schedules:filter", DEFAULT_SCHEDULE_FILTER);
+  const filter = normalizeScheduleFilter(storedFilter);
   const [savedTop, keepScrollTop] = useKept<number>(`schedules:scroll:${filter}`, 0);
   const [mode, setMode] = useState<"list" | "create" | { edit: AgentScheduleInfo } | { copy: AgentScheduleInfo }>("list");
   const [openId, setOpenId] = useState<string | null>(null);
@@ -370,7 +379,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
     openRow.current?.scrollIntoView({ block: "nearest" });
   }, [openId]);
 
-  // If client-side filtering ("open" / "closed") left zero items on the current page while more server pages exist, keep advancing.
+  // If client-side filtering ("closed" / "all") left zero items on the current page while more server pages exist, keep advancing.
   useEffect(() => {
     if (visible.length === 0 && hasMore && !isFetchingNextPage && !schedulesQuery.isError) {
       void fetchNextPage();
@@ -393,6 +402,29 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
     mutationFn: ({ spaceId, id, action }: { spaceId: string; id: string; action: "pause" | "resume" | "cancel" }) =>
       api<{ schedule: AgentScheduleInfo }>(spacePath(spaceId, `/schedules/${encodeURIComponent(id)}/${action}`), { method: "POST", body: {} }),
     onSuccess: () => void qc.invalidateQueries({ queryKey: ["agents"] }),
+  });
+
+  const remove = useMutation({
+    mutationFn: ({ spaceId, id }: { spaceId: string; id: string }) =>
+      api<{ ok: true }>(spacePath(spaceId, `/schedules/${encodeURIComponent(id)}`), { method: "DELETE" }),
+    onMutate: async ({ id }) => {
+      await qc.cancelQueries({ queryKey: ["agents", "schedules"] });
+      const previous = qc.getQueriesData({ queryKey: ["agents", "schedules"] });
+      qc.setQueriesData({ queryKey: ["agents", "schedules"] }, (old: unknown) => {
+        const data = old as { pages?: SchedulesPage[] } | undefined;
+        if (!data?.pages) return old;
+        return {
+          ...data,
+          pages: data.pages.map((page) => ({ ...page, schedules: page.schedules.filter((item) => item.id !== id) })),
+        };
+      });
+      if (openId === id) setOpenId(null);
+      return { previous };
+    },
+    onError: (_err, _vars, ctx) => {
+      for (const [key, data] of ctx?.previous ?? []) qc.setQueryData(key, data);
+    },
+    onSettled: () => void qc.invalidateQueries({ queryKey: ["agents"] }),
   });
 
   if (mode === "create" || typeof mode === "object") {
@@ -427,9 +459,8 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
           <Segments
             label={t("agents.schedules.title")}
             value={filter}
-            onChange={(v) => keepFilter(() => v as ScheduleFilter)}
+            onChange={(v) => keepFilter(() => normalizeScheduleFilter(v))}
             options={[
-              { value: "open", label: t("agents.schedules.filterOpen") },
               { value: "active", label: t("agents.schedules.status.active") },
               { value: "paused", label: t("agents.schedules.status.paused") },
               { value: "closed", label: t("agents.schedules.filterClosed") },
@@ -445,7 +476,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
         className="ag-scroll flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain p-4 md:px-6"
         data-schedule-list
       >
-        <ErrorText error={act.error ?? (visible.length ? error : null)} />
+        <ErrorText error={act.error ?? remove.error ?? (visible.length ? error : null)} />
         {loading ? (
           <Crossfade surface="card" state="loading">
             <SkeletonLines count={5} className="p-2" />
@@ -473,7 +504,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
             />
           </Crossfade>
         ) : (
-          <Crossfade surface="card" state="ready">
+          <>
             <ul className="min-w-0 divide-y divide-line">
               {visible.map((s) => {
                 const ended = isEndedSchedule(s.status);
@@ -537,6 +568,17 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
                         <IconButton label={t("agents.schedules.copy")} onClick={() => setMode({ copy: s })} data-schedule-copy={s.id}>
                           <Copy size={16} />
                         </IconButton>
+                        <IconButton
+                          label={t("common.delete")}
+                          disabled={remove.isPending}
+                          onClick={async () => {
+                            if (!(await ask(t("agents.schedules.deleteConfirm", { title: s.title })))) return;
+                            remove.mutate({ spaceId: s.spaceId, id: s.id });
+                          }}
+                          data-schedule-delete={s.id}
+                        >
+                          <Trash2 size={16} />
+                        </IconButton>
                       </div>
                     </div>
                     <div
@@ -587,7 +629,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
                         {s.prompt && (
                           <div className="min-w-0 border-t border-line pt-3">
                             <div className="h-4 truncate text-xs leading-4 text-dim">{t("agents.schedules.prompt")}</div>
-                            <div className="ag-scroll mt-1 max-h-24 min-w-0 overflow-y-auto overscroll-contain text-sm leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
+                            <div className="ag-scroll mt-1 max-h-24 min-w-0 overflow-y-auto text-sm leading-5 whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">
                               {s.prompt}
                             </div>
                           </div>
@@ -618,7 +660,7 @@ function SchedulesBody({ spaces }: { spaces: AgentSpace[] }) {
             </ul>
             {isFetchingNextPage && <SkeletonLines count={2} className="px-4 py-3" />}
             {hasMore && <div ref={listEnd} className="h-px shrink-0" aria-hidden data-schedule-sentinel />}
-          </Crossfade>
+          </>
         )}
       </div>
     </div>
@@ -660,7 +702,7 @@ function ScheduleRunsPanel({ schedule }: { schedule: AgentScheduleInfo }) {
   return (
     <div className="min-w-0 border-t border-line pt-3" data-schedule-runs={schedule.id}>
       <div className="mb-2 h-4 truncate text-xs leading-4 font-medium text-dim">{t("agents.schedules.runs")}</div>
-      <div ref={runsBox} className="ag-scroll h-60 overflow-y-auto overscroll-contain" data-schedule-runs-list={schedule.id}>
+      <div ref={runsBox} className="ag-scroll h-60 overflow-y-auto" data-schedule-runs-list={schedule.id}>
         {runs.isPending ? (
           <SkeletonLines count={3} className="py-2" />
         ) : runs.isError && !items.length ? (

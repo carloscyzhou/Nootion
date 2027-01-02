@@ -3941,6 +3941,20 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   );
 
   agentTool(
+    "schedule_delete",
+    {
+      title: "Delete a scheduled wakeup",
+      description: "Permanently deletes a schedule and its run history. Any status can be deleted, including cancelled or completed ones.",
+      inputSchema: { schedule_id: id("schedule"), space_id: spaceParam },
+      annotations: { ...write, destructiveHint: true, idempotentHint: true },
+    },
+    async ({ schedule_id, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      return json(await call("DELETE", `/spaces/${encodeURIComponent(sid)}/agents/schedules/${encodeURIComponent(schedule_id)}`));
+    },
+  );
+
+  agentTool(
     "rules_update",
     {
       title: "Append or edit global or project rules",

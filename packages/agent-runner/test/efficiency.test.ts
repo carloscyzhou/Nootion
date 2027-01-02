@@ -189,7 +189,7 @@ describe("Token & speed runner optimizations", () => {
     ]);
     expect(groups).toEqual(["task", "memory", "rules", "schedules"]);
     const allowed = expandMcpToolGroups(groups)!;
-    expect(allowed.size).toBe(31);
+    expect(allowed.size).toBe(32);
     expect(allowed.has("context_pack")).toBe(true);
     expect(allowed.has("project_memory")).toBe(true);
     expect(allowed.has("rules_read")).toBe(true);
@@ -199,7 +199,7 @@ describe("Token & speed runner optimizations", () => {
     expect(expandMcpToolGroups(["chats"])).toEqual(new Set(["chat_list", "chat_read"]));
     expect(expandMcpToolGroups(["rules"])).toEqual(new Set(["rules_read", "rules_update", "rules_history", "rules_restore"]));
     expect(expandMcpToolGroups(["schedules"])).toEqual(
-      new Set(["schedule_list", "schedule_get", "schedule_create", "schedule_update", "schedule_pause", "schedule_resume", "schedule_cancel", "schedule_runs"]),
+      new Set(["schedule_list", "schedule_get", "schedule_create", "schedule_update", "schedule_pause", "schedule_resume", "schedule_cancel", "schedule_delete", "schedule_runs"]),
     );
   });
 
