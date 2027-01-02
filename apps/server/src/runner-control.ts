@@ -5,6 +5,8 @@ import {
   KEY_LOGIN_TYPES, KEY_PICKUP_MS, RUNNER_CONFIRM_MS, runnerCommandTimeout,
   AGENT_TOKEN_PREFIX,
   parseLoopbackCallbackUrl,
+  parseRunnerAccountProxy,
+  publicRunnerAccountProxy,
   redactSecrets,
   RUNNER_CONTROL_TOKEN_PREFIX,
   type PersonalRunnerInfo,
@@ -24,6 +26,7 @@ import {
 import { hashToken } from "./auth/tokens.js";
 import { agentIdentities, agents, personalRunners, runnerAccounts, runnerCommands, users, workspaces } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
+import { encryptSecret, secretKey } from "./secrets.js";
 import { getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
 const BIND_TTL_MS = 15 * 60_000;
@@ -96,9 +99,16 @@ function publicCommandPayload(type: string, payload: Record<string, unknown>): R
   }
   if (type === "account_login_key" || type === "account_login_gateway") {
     const { apiKey: _apiKey, ...rest } = payload;
-    return rest;
+    return stripProxyPassword(rest);
   }
-  return payload;
+  return stripProxyPassword(payload);
+}
+
+/** Keeps proxy host and protocol on public command views, never the password. */
+function stripProxyPassword(payload: Record<string, unknown>): Record<string, unknown> {
+  if (!payload.proxy || typeof payload.proxy !== "object") return payload;
+  const pub = publicRunnerAccountProxy(payload.proxy);
+  return { ...payload, proxy: pub };
 }
 
 /** File bodies stay off the runner command history shown in the web UI. */
@@ -114,6 +124,40 @@ function publicCommandResult(type: string, result: Record<string, unknown> | nul
 
 export function createRunnerControl(app: FastifyInstance) {
   const { db } = app;
+  const proxyKey = secretKey(app.config.appSecret, "nootion-runner-proxy");
+
+  /** Writes validated proxy fields onto a runner account. Password is encrypted; omitted password keeps the saved one. */
+  function persistAccountProxy(
+    accountRowId: string,
+    raw: unknown,
+    existing?: { proxyPassword: string | null; proxyUsername: string | null } | null,
+  ) {
+    if (raw === undefined) return;
+    const proxy = parseRunnerAccountProxy(raw);
+    if (!proxy) {
+      db.update(runnerAccounts)
+        .set({ proxyProtocol: null, proxyHost: null, proxyPort: null, proxyUsername: null, proxyPassword: null })
+        .where(eq(runnerAccounts.id, accountRowId))
+        .run();
+      return;
+    }
+    const password =
+      proxy.password !== undefined
+        ? proxy.password
+          ? encryptSecret(proxyKey, proxy.password)
+          : null
+        : (existing?.proxyPassword ?? null);
+    db.update(runnerAccounts)
+      .set({
+        proxyProtocol: proxy.protocol,
+        proxyHost: proxy.host,
+        proxyPort: proxy.port,
+        proxyUsername: proxy.username ?? existing?.proxyUsername ?? null,
+        proxyPassword: password,
+      })
+      .where(eq(runnerAccounts.id, accountRowId))
+      .run();
+  }
   const binds = new Map<string, PendingBind>();
   const waiters = new Map<string, Set<() => void>>();
   const runnerBoots = new Map<string, string>();
@@ -562,7 +606,10 @@ export function createRunnerControl(app: FastifyInstance) {
     const isTerminal = TERMINAL_STATUSES.has(input.status);
     // Once a callback replay finishes, clear the raw callbackUrl from DB payload so OAuth codes are not retained at rest.
     const nextPayload =
-      (isTerminal && row.type === "account_login_callback") || row.type === "account_login_key" || row.type === "account_login_gateway"
+      (isTerminal && row.type === "account_login_callback") ||
+      row.type === "account_login_key" ||
+      row.type === "account_login_gateway" ||
+      (isTerminal && row.type === "account_login_start")
         ? publicCommandPayload(row.type, row.payload)
         : row.payload;
 
@@ -700,10 +747,15 @@ export function createRunnerControl(app: FastifyInstance) {
         })
         .where(eq(runnerAccounts.id, existingAcct.id))
         .run();
+      if (input.loginCommandId) {
+        const login = db.select({ payload: runnerCommands.payload }).from(runnerCommands).where(eq(runnerCommands.id, input.loginCommandId)).get();
+        persistAccountProxy(existingAcct.id, login?.payload.proxy, existingAcct);
+      }
     } else {
+      const id = randomUUID();
       db.insert(runnerAccounts)
         .values({
-          id: randomUUID(),
+          id,
           ownerUserId: runner.ownerUserId,
           accountId: input.accountId,
           label: sanitizedLabel,
@@ -726,6 +778,10 @@ export function createRunnerControl(app: FastifyInstance) {
           updatedAt: nowDate,
         })
         .run();
+      if (input.loginCommandId) {
+        const login = db.select({ payload: runnerCommands.payload }).from(runnerCommands).where(eq(runnerCommands.id, input.loginCommandId)).get();
+        persistAccountProxy(id, login?.payload.proxy, null);
+      }
     }
     for (const id of chosenSpaces) app.liveEvents.notifyAgentsChanged(id);
     return {

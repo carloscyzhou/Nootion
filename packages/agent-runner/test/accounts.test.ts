@@ -659,4 +659,24 @@ describe("API key login", () => {
     expect(fetchMock).toHaveBeenCalled();
     vi.unstubAllGlobals();
   });
+
+  it("injects proxy env vars only when the account has a proxy", () => {
+    const home = mkTmp();
+    const plain = createAccount(home, { kind: "codex", label: "Plain" });
+    expect(cliEnvForAccount(plain).HTTP_PROXY).toBeUndefined();
+    expect(cliEnvForAccount(plain).ALL_PROXY).toBeUndefined();
+
+    const proxied = createAccount(home, {
+      kind: "codex",
+      label: "Proxied",
+      proxy: { protocol: "socks5", host: "proxy.lan", port: 1080, username: "u", password: "p" },
+    });
+    const env = cliEnvForAccount(proxied);
+    expect(env.HTTP_PROXY).toBe("socks5h://u:p@proxy.lan:1080");
+    expect(env.HTTPS_PROXY).toBe(env.HTTP_PROXY);
+    expect(env.ALL_PROXY).toBe(env.HTTP_PROXY);
+    expect(env.http_proxy).toBe(env.HTTP_PROXY);
+    expect(env.https_proxy).toBe(env.HTTP_PROXY);
+    expect(env.all_proxy).toBe(env.HTTP_PROXY);
+  });
 });

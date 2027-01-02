@@ -482,7 +482,7 @@ export function QuotaView({
           runner={restoring.runner}
           kind={restoring.account.kind as AgentCliKind}
           spaceId={spaceId}
-          restore={{ identityId: restoring.account.identityId!, name: restoring.account.agentName || restoring.account.label }}
+          restore={{ identityId: restoring.account.identityId!, name: restoring.account.agentName || restoring.account.label, proxy: restoring.account.proxy }}
           onClose={() => {
             setRestoring(null);
             invalidateAccounts();

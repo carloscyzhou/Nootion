@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { RunnerAccountProxyInfo } from "./account-proxy.js";
 import type { MemoryNote } from "./memory.js";
 
 export * from "./agent-redact.js";
@@ -2291,6 +2292,8 @@ export interface RunnerAccountInfo {
   deletedAt: string | null;
   createdAt: string;
   updatedAt: string;
+  /** Sanitized proxy status; never includes username or password. */
+  proxy?: RunnerAccountProxyInfo | null;
 }
 
 export const runnerAccountSyncInput = z

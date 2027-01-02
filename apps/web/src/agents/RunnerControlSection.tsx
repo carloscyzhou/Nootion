@@ -39,6 +39,7 @@ import {
   gatewayBaseUrl,
   supportsGateway,
   parseLoopbackCallbackUrl,
+  parseRunnerAccountProxy,
   quotaLow,
   quotaOut,
   sortPlanWindows,
@@ -51,6 +52,8 @@ import {
   type MessageKey,
   type PersonalRunnerInfo,
   type RunnerAccountInfo,
+  type RunnerAccountProxyInfo,
+  type RunnerAccountProxyProtocol,
   type RunnerBindCodeInfo,
   type RunnerCliToolInfo,
   type RunnerCommandCreateInput,
@@ -2074,11 +2077,29 @@ export function RemoteLoginModal({
   initialCommandId?: string;
   spaceId: string | null;
   /** The disconnected agent this login brings back. */
-  restore?: { identityId: string; name: string };
+  restore?: { identityId: string; name: string; proxy?: RunnerAccountProxyInfo | null };
   onClose: () => void;
 }) {
   const qc = useQueryClient();
   const [label, setLabel] = useState("");
+  const restoredHostPort = restore?.proxy?.hostPort ?? "";
+  const restoredSplit = restoredHostPort.lastIndexOf(":");
+  const [proxyProtocol, setProxyProtocol] = useState<"none" | RunnerAccountProxyProtocol>(restore?.proxy?.protocol ?? "none");
+  const [proxyHost, setProxyHost] = useState(restoredSplit > 0 ? restoredHostPort.slice(0, restoredSplit) : "");
+  const [proxyPort, setProxyPort] = useState(restoredSplit > 0 ? restoredHostPort.slice(restoredSplit + 1) : "");
+  const [proxyUser, setProxyUser] = useState("");
+  const [proxyPassword, setProxyPassword] = useState("");
+  const proxyPayload =
+    proxyProtocol === "none"
+      ? undefined
+      : {
+          protocol: proxyProtocol,
+          host: proxyHost.trim(),
+          port: Number(proxyPort),
+          ...(proxyUser.trim() ? { username: proxyUser.trim() } : {}),
+          ...(proxyPassword ? { password: proxyPassword } : {}),
+        };
+  const proxyInvalid = proxyProtocol !== "none" && !parseRunnerAccountProxy(proxyPayload);
   const [commandId, setCommandId] = useState<string | null>(initialCommandId ?? null);
   const [retryCmdId, setRetryCmdId] = useState<string | null>(null);
   const [callbackUrl, setCallbackUrl] = useState("");
@@ -2100,6 +2121,7 @@ export function RemoteLoginModal({
           ...(label.trim() ? { label: label.trim() } : {}),
           ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
           ...(restore ? { restoreIdentityId: restore.identityId } : {}),
+          proxy: proxyPayload ?? null,
         },
       }),
     onSuccess: (res) => {
@@ -2119,6 +2141,7 @@ export function RemoteLoginModal({
           ...(label.trim() ? { label: label.trim() } : {}),
           ...(spaceId ? { spaceIds: [spaceId], newSpaces: true } : {}),
           ...(restore ? { restoreIdentityId: restore.identityId } : {}),
+          proxy: proxyPayload ?? null,
         },
       }),
     onSuccess: (res) => {
@@ -2297,6 +2320,78 @@ export function RemoteLoginModal({
                   />
                 </label>
               )}
+              <div className="space-y-2" data-remote-login-proxy={proxyProtocol}>
+                <label className="block min-w-0 space-y-1.5">
+                  <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.proxy")}</span>
+                  <select
+                    value={proxyProtocol}
+                    onChange={(e) => setProxyProtocol(e.target.value as "none" | RunnerAccountProxyProtocol)}
+                    className={`${inputClass} h-9 py-0`}
+                    data-remote-login-proxy-protocol
+                  >
+                    <option value="none">{t("agents.runner.cli.proxyNone")}</option>
+                    <option value="http">{t("agents.runner.cli.proxyHttp")}</option>
+                    <option value="https">{t("agents.runner.cli.proxyHttps")}</option>
+                    <option value="socks5">{t("agents.runner.cli.proxySocks5")}</option>
+                  </select>
+                </label>
+                {proxyProtocol !== "none" && (
+                  <>
+                    <div className="grid grid-cols-[minmax(0,1fr)_5.5rem] gap-2">
+                      <label className="block min-w-0 space-y-1.5">
+                        <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.proxyHost")}</span>
+                        <input
+                          value={proxyHost}
+                          maxLength={253}
+                          autoComplete="off"
+                          spellCheck={false}
+                          onChange={(e) => setProxyHost(e.target.value)}
+                          aria-invalid={proxyInvalid}
+                          className={`${inputClass} h-9 py-0 font-mono text-xs`}
+                          data-remote-login-proxy-host
+                        />
+                      </label>
+                      <label className="block min-w-0 space-y-1.5">
+                        <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.proxyPort")}</span>
+                        <input
+                          value={proxyPort}
+                          inputMode="numeric"
+                          maxLength={5}
+                          onChange={(e) => setProxyPort(e.target.value.replace(/[^\d]/g, ""))}
+                          aria-invalid={proxyInvalid}
+                          className={`${inputClass} h-9 py-0 tabular-nums`}
+                          data-remote-login-proxy-port
+                        />
+                      </label>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <label className="block min-w-0 space-y-1.5">
+                        <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.proxyUser")}</span>
+                        <input
+                          value={proxyUser}
+                          maxLength={120}
+                          autoComplete="off"
+                          onChange={(e) => setProxyUser(e.target.value)}
+                          className={`${inputClass} h-9 py-0`}
+                          data-remote-login-proxy-user
+                        />
+                      </label>
+                      <label className="block min-w-0 space-y-1.5">
+                        <span className="block text-xs font-medium text-dim">{t("agents.runner.cli.proxyPassword")}</span>
+                        <input
+                          type="password"
+                          value={proxyPassword}
+                          maxLength={200}
+                          autoComplete="new-password"
+                          onChange={(e) => setProxyPassword(e.target.value)}
+                          className={`${inputClass} h-9 py-0`}
+                          data-remote-login-proxy-password
+                        />
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
             </div>
           ) : command?.status === "succeeded" || retryCmd?.status === "succeeded" ? (
             <div className="flex items-center gap-3 rounded-2xl bg-fill p-4">
@@ -2395,11 +2490,11 @@ export function RemoteLoginModal({
                 {t("common.cancel")}
               </Button>
               {mode === "key" && keyLogin ? (
-                <Button disabled={invalidUrl || startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
+                <Button disabled={invalidUrl || proxyInvalid || startKeyLogin.isPending || apiKey.trim().length < 8} onClick={() => startKeyLogin.mutate()} data-remote-login-key-start>
                   {t("agents.runner.cli.startKey")}
                 </Button>
               ) : (
-                <Button disabled={startLogin.isPending} onClick={() => startLogin.mutate()} data-remote-login-start>
+                <Button disabled={startLogin.isPending || proxyInvalid} onClick={() => startLogin.mutate()} data-remote-login-start>
                   {t("agents.runner.cli.startLogin")}
                 </Button>
               )}
