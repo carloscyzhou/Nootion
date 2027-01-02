@@ -179,7 +179,7 @@ export const MCP_TOOL_GROUPS = {
   ],
   review: ["task_review", "task_rework", "task_relations", "task_tools", "task_files", "task_file", "context_pack", "message_thread", "message_send", "read_file", "file_upload", "mcp_batch"],
   memory: ["memory_search", "memory_list", "project_memory", "memory_write", "memory_supersede", "memory_delete"],
-  chats: ["chat_list", "chat_read"],
+  chats: ["chat_list", "chat_read", "chat_unarchive", "chat_delete"],
   pages: [
     "search",
     "list_spaces",
@@ -238,6 +238,8 @@ export const MCP_TOOL_GROUPS = {
     "conversation_list",
     "chat_list",
     "chat_read",
+    "chat_unarchive",
+    "chat_delete",
     "project_list",
     "project_memory",
     "project_create",

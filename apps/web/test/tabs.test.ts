@@ -245,6 +245,7 @@ describe("agents tabs matching, deduplication and titles", () => {
       icon: "agent",
     });
     expect(resolveAgentsTab("/agents?task=quota", meta)).toMatchObject({ title: "Accounts, quota and access", icon: "quota" });
+    expect(resolveAgentsTab("/agents?task=archived", meta)).toMatchObject({ title: "Archived chats", icon: "archived" });
     expect(resolveAgentsTab("/agents?project=p1&task=activity", meta)).toMatchObject({ title: "Nootion Core / Activity", icon: "activity" });
     expect(resolveAgentsTab("/agents?project=p1&task=closed", meta)).toMatchObject({ title: "Nootion Core / Closed", icon: "closed" });
   });

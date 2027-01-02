@@ -172,6 +172,8 @@ function agentsIcon(kind: AgentsTabIcon, color?: string): ReactNode {
       return <Activity size={14} />;
     case "closed":
       return <Archive size={14} />;
+    case "archived":
+      return <Archive size={14} />;
     case "agent":
     case "agents":
     default:

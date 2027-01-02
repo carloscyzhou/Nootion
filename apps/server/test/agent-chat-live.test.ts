@@ -100,6 +100,28 @@ it("lists archived chats separately and restores the same conversation", async (
   expect(await list()).toContain(chat.id);
 });
 
+it("lists archived chats with project names and restores or deletes them in a batch, without crossing people", async () => {
+  const { chat, agent } = await begin(null);
+  const projectId = (await admin.post(url("/projects"), { name: "App" })).json().project.id as string;
+  const inProject = (await admin.post(url("/chats"), { agentId: agent.id, projectId, title: "In App" })).json().chat as AgentChatInfo;
+  await admin.patch(url("/chats/" + chat.id), { archived: true });
+  await admin.patch(url("/chats/" + inProject.id), { archived: true });
+  const listed = (await admin.get(url("/chats/archived"))).json().chats as { id: string; projectId: string | null; projectName: string | null }[];
+  expect(listed).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: chat.id, projectId: null, projectName: null }),
+      expect.objectContaining({ id: inProject.id, projectId, projectName: "App" }),
+    ]),
+  );
+  expect((await admin.post(url("/chats/archived/unarchive"), { ids: [chat.id, inProject.id] })).statusCode).toBe(200);
+  expect((await admin.get(url("/chats/archived"))).json().chats).toEqual([]);
+  await admin.patch(url("/chats/" + chat.id), { archived: true });
+  await admin.patch(url("/chats/" + inProject.id), { archived: true });
+  expect((await admin.post(url("/chats/archived/delete"), { ids: [chat.id] })).statusCode).toBe(200);
+  expect((await admin.get(url("/chats/" + chat.id))).statusCode).toBe(404);
+  expect((await admin.get(url("/chats/archived"))).json().chats.map((c: { id: string }) => c.id)).toEqual([inProject.id]);
+});
+
 it("opens an archived chat with all that was said, and deletes it for good, by its owner only", async () => {
   const { chat, say, read, token } = await begin(null);
   await say("Keep this");

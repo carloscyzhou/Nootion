@@ -1,10 +1,9 @@
 import { visibleCli } from "./cliOrder";
 import { Component, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useNavigate } from "react-router-dom";
-import { keepPreviousData, useQueries, useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQueries } from "@tanstack/react-query";
 import {
   Archive,
-  ArchiveRestore,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -22,7 +21,6 @@ import {
   ScrollText,
   Settings2,
   Sparkles,
-  Trash2,
   TriangleAlert,
   Users,
 } from "lucide-react";
@@ -42,9 +40,7 @@ import {
 import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
-import { ErrorText } from "../components/ui";
 import { api, LIVE_TIMEOUT_MS } from "../lib/api";
-import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
 import { useKept } from "../lib/kept";
@@ -55,6 +51,7 @@ import { getTabs, openInTab } from "../lib/tabs";
 import { Badge } from "../ui/badge";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
+import { ArchivedChatsPage } from "./ArchivedChatsPage";
 import { AgentView, mostTelling } from "./AgentView";
 import {
   Board,
@@ -81,7 +78,6 @@ import {
   spacePath,
   stageOf,
   workloadOf,
-  useAgentAction,
   type AgentInSpaces,
   type AgentSpace,
 } from "./data";
@@ -105,7 +101,8 @@ const CLOSED = "closed";
 const QUOTA = "quota";
 const CHAT = "chat";
 const BOARD = "board";
-const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || task === QUOTA || task === CHAT || task === BOARD;
+const ARCHIVED = "archived";
+const isView = (task: string | null) => task === ACTIVITY || task === CLOSED || task === QUOTA || task === CHAT || task === BOARD || task === ARCHIVED;
 
 const RAIL = "relative flex h-full shrink-0 flex-col border-r border-line bg-card max-md:hidden";
 const RAIL_BOUNDS = { defaultWidth: 264, min: 200, max: 340 } as const;
@@ -317,7 +314,7 @@ export function AgentsPage() {
   const activeChats = conversations
     .filter((c) => c.waiting && (!project || c.projectId === project.id));
   const projectList = spaces.flatMap((s) => s.projects.map((p) => ({ project: p, tasks: s.tasks.filter((x) => x.project?.id === p.id) })));
-  const place = view === QUOTA ? t("agents.quota.panel.title") : (project?.name ?? t("agents.back"));
+  const place = view === QUOTA ? t("agents.quota.panel.title") : view === ARCHIVED ? t("agents.chat.archived") : (project?.name ?? t("agents.back"));
   const limitedAgents = team.filter((a) => {
     const shown = mostTelling(a);
     return quotaOut(shown.quota) || quotaLow(shown.quota);
@@ -357,7 +354,7 @@ export function AgentsPage() {
       </div>
       <div className="space-y-0.5">
         <RailRow
-          active={!project && !agent && !task && view !== QUOTA}
+          active={!project && !agent && !task && view !== QUOTA && view !== ARCHIVED}
           tabPath={buildAgentsPath({ space: explicitSpace })}
           onClick={() => select(null, { project: null })}
           data={{ "data-project": "all" }}
@@ -549,14 +546,15 @@ export function AgentsPage() {
             )}
           </div>
         )}
-        <RailRow expanded={!!opened.__history} onClick={() => setOpened((o) => ({ ...o, __history: !o.__history }))} data={{ "data-archived-chats": "" }}>
+        <RailRow
+          active={view === ARCHIVED && !agent && !task}
+          tabPath={buildAgentsPath({ space: explicitSpace, task: ARCHIVED })}
+          onClick={() => select(ARCHIVED, { project: null })}
+          data={{ "data-archived-chats": "" }}
+        >
           <Archive size={16} className="shrink-0 text-dim" />
-          <span className="min-w-0 flex-1 truncate">{t("agents.chat.archived")}</span>
-          <ChevronRight size={16} className={opened.__history ? "rotate-90" : ""} />
+          <span className="min-w-0 flex-1 truncate text-dim">{t("agents.chat.archived")}</span>
         </RailRow>
-        {opened.__history && spaces.map((s) => (
-          <ArchivedChats key={s.spaceId} space={s} shown={!agent && !task && view === CHAT ? params.get("chat") : null} onOpen={(c) => openConversation(c.projectId, c.id)} />
-        ))}
       </RailSection>
       <RailSection
         title={t("agents.chats")}
@@ -693,6 +691,8 @@ export function AgentsPage() {
                 />
               ) : view === QUOTA ? (
                 <QuotaView team={team} tasks={every} spaces={spaces} onOpenAgent={openAgent} />
+              ) : view === ARCHIVED ? (
+                <ArchivedChatsPage spaces={spaces} onOpen={(c) => openConversation(c.projectId, c.id)} />
               ) : view === CHAT ? (
                 <ChatView spaces={spaces} project={project} />
               ) : view === ACTIVITY ? (
@@ -1070,54 +1070,6 @@ function ActivityView({ spaces, project, onProject }: { spaces: AgentSpace[]; pr
   );
 }
 
-function ArchivedChats({ space, shown, onOpen }: { space: AgentSpace; shown: string | null; onOpen: (chat: AgentChatInfo) => void }) {
-  const { spaceId, projects } = space;
-  const act = useAgentAction(spaceId);
-  const history = useQuery({
-    queryKey: ["agents", spaceId, "archivedChats"],
-    queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(spaceId, "/chats/archived"))).chats,
-  });
-  if (history.isLoading) return <SkeletonLines count={2} className="p-2" />;
-  if (!history.data) return <Button small onClick={() => void history.refetch()}>{t("connectors.retry")}</Button>;
-  return (
-    <div className="ml-5 border-l border-line pl-2">
-      <div className="h-7 truncate text-xs leading-7 text-dim" title={space.name}>{space.name} ({history.data.length})</div>
-      {history.data.map((chat) => {
-        const name = projects.find((p) => p.id === chat.projectId)?.name;
-        const title = [name, chat.title || t("agents.chat.new")].filter(Boolean).join(" / ");
-        return (
-          <div key={chat.id} className="flex h-9 items-center">
-            <div className="min-w-0 flex-1">
-              <RailRow
-                active={shown === chat.id}
-                tabPath={buildAgentsPath({ project: chat.projectId, task: CHAT, chat: chat.id })}
-                onClick={() => onOpen(chat)}
-                data={{ "data-archived-chat": chat.id }}
-              >
-                <ChatOwnerAvatar chat={chat} size={16} />
-                <span className="min-w-0 flex-1 truncate" title={title}>{title}</span>
-              </RailRow>
-            </div>
-            <IconButton label={t("agents.project.unarchive")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-unarchive=""
-              onClick={() => act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { archived: false } })}>
-              <ArchiveRestore size={16} />
-            </IconButton>
-            {!chat.readOnly && (
-              <IconButton label={t("common.delete")} disabled={act.isPending} className="size-8 shrink-0 rounded-lg" data-chat-delete=""
-                onClick={async () => {
-                  if (await ask(t("agents.chat.confirmDelete", { title }))) act.mutate({ path: `/chats/${chat.id}`, method: "DELETE" });
-                }}>
-                <Trash2 size={16} />
-              </IconButton>
-            )}
-          </div>
-        );
-      })}
-      <ErrorText error={act.error} />
-    </div>
-  );
-}
-
 /** Outer agents viewport frame: locks to visualViewport on mobile when the soft keyboard opens so iOS Safari never pushes the header off-screen. */
 function AgentsViewportFrame({ resizing, children }: { resizing: boolean; children: ReactNode }) {
   const { viewport } = useMobileHeader();
@@ -1203,7 +1155,7 @@ function AgentsDetailChrome({
         ) : (
           <div className={`flex min-w-0 items-center gap-1.5 ${compact ? "max-md:hidden" : ""}`}>
             <h1 className="min-w-0 truncate text-sm font-semibold tracking-tight">{place}</h1>
-            {view !== QUOTA && <div className="hidden shrink-0 @2xl:block">{viewSegments()}</div>}
+            {view !== QUOTA && view !== ARCHIVED && <div className="hidden shrink-0 @2xl:block">{viewSegments()}</div>}
             {project && (
               <IconButton label={t("agents.project.settings")} onClick={() => onEditProject(project)} className="size-8" data-edit-project={project.name}>
                 <Settings2 size={16} />
@@ -1240,11 +1192,11 @@ function AgentsDetailChrome({
       </header>
 
       {/* Secondary bar on narrow viewports for Board / Closed / Activity tabs */}
-      {!inside && view !== QUOTA && (
+      {!inside && view !== QUOTA && view !== ARCHIVED && (
         <div className={`${TABS} ${compact ? "max-md:hidden" : ""}`}>{viewSegments("w-full overflow-x-auto [scrollbar-width:none]")}</div>
       )}
 
-      {project?.archivedAt && !inside && view !== QUOTA && (
+      {project?.archivedAt && !inside && view !== QUOTA && view !== ARCHIVED && (
         <div className={compact ? "max-md:hidden" : ""}>
           <ArchivedProjectBanner project={project} />
         </div>

@@ -124,6 +124,12 @@ describe("agents of several people in one space", () => {
     expect((await lea.get(url("/chats/archived"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: true }]);
     expect((await lea.patch(path, { archived: false })).statusCode).toBe(200);
     expect((await lea.get(url("/chats"))).json().chats).toMatchObject([{ id: chat.id, readOnly: true, archived: false }]);
+    await lea.patch(path, { archived: true });
+    expect((await lea.post(url("/chats/archived/unarchive"), { ids: [chat.id] })).statusCode).toBe(200);
+    expect((await lea.get(url("/chats/archived"))).json().chats).toEqual([]);
+    expect((await admin.get(url("/chats"))).json().chats.map((c: { id: string }) => c.id)).toContain(chat.id);
+    expect((await lea.post(url("/chats/archived/delete"), { ids: [chat.id] })).statusCode).toBe(404);
+    expect((await admin.get(path)).statusCode).toBe(200);
     const detail = (await lea.get(path)).json();
     expect(detail.messages[0].body).toContain("测试通过");
     expect(detail.messages[0].body).toContain("Review plan with codex");

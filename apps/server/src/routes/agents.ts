@@ -10,6 +10,7 @@ import {
   agentChatActionsInput,
   agentChatActivityInput,
   agentChatBranchSwitchInput,
+  agentChatIdsInput,
   agentChatInput,
   agentChatMessageInput,
   agentChatMessagesQueryInput,
@@ -891,8 +892,20 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   };
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats", async (req) => ({ chats: chats.list(inPerson(req, req.params.spaceId), req.params.spaceId) }));
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/archived", async (req) => ({
-    chats: chats.archived(inPerson(req, req.params.spaceId), req.params.spaceId),
+    chats: chats.archived(resolveSpaceCaller(app, req, req.params.spaceId), req.params.spaceId),
   }));
+  /** Person-only batch restore: archive state is per user, so one member never unarchives another. */
+  const personCaller = (req: FastifyRequest, spaceId: string) => {
+    const caller = resolveSpaceCaller(app, req, spaceId);
+    if (caller.type !== "human") throw new HttpError(403, "human_only", "Only a person may restore or delete conversations.");
+    return caller;
+  };
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/archived/unarchive", async (req) =>
+    chats.unarchiveMany(personCaller(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatIdsInput, req.body).ids),
+  );
+  app.post<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/archived/delete", async (req) =>
+    chats.removeMany(personCaller(req, req.params.spaceId), req.params.spaceId, parseBody(agentChatIdsInput, req.body).ids),
+  );
   // Read-only conversation search & paginated history accessible to both humans and MCP/agent tokens (same space & project visibility rules).
   app.get<{ Params: { spaceId: string } }>("/spaces/:spaceId/agents/chats/query", async (req) => {
     const caller = resolveSpaceCaller(app, req, req.params.spaceId);
