@@ -7,7 +7,9 @@ import {
   agentChatActionsInput,
   chatTextLength,
   evaluateChatAutoCompact,
+  readAgentChoices,
   type AgentChatActions,
+  type AgentChoiceQuestion,
   formatRequestedSkills,
   type AgentChatContext,
   type AgentChatInfo,
@@ -145,7 +147,7 @@ export const buildSummaryPrompt = (summary: string, older: Said) =>
 const commitRule = (chatId: string) => `For a commit you make directly for this conversation, include this Git commit trailer to link its changes here: Nootion-Chat: ${chatId}`;
 const decisionRule = (chat: AgentChatInfo) => chat.decisionMode === "autonomous"
   ? "Decision mode: make reasonable choices within the person's request and report consequential assumptions. Ask for authorization when an action requires it."
-  : "Decision mode: when a choice or ambiguity could materially change the outcome, ask the person before acting on that part. Give clear options and a recommendation. Continue independent work that does not depend on the answer.";
+  : "Decision mode: when a choice or ambiguity could materially change the outcome, ask the person before acting on that part. Give clear options and a recommendation. Continue independent work that does not depend on the answer. End the reply with a JSON block {\"questions\":[{\"id\":\"q1\",\"question\":\"...\",\"options\":[{\"label\":\"...\",\"description\":\"...\",\"recommended\":true}],\"multiSelect\":false,\"allowCustom\":true}]}; one older {\"question\":\"...\",\"options\":[\"...\"],\"recommended\":\"...\"} block still works.";
 
 export function buildChatPrompt(
   ctx: AgentChatContext,
@@ -311,16 +313,18 @@ export function withFileIds(actions: AgentChatActions, files: LocalFile[]): Agen
 }
 
 /** An answer without the block it ends with, and what that block asks for. One that can't be read stays in the answer. */
-export function readChatAnswer(text: string, messageId: string): { text: string; actions: AgentChatActions | null } {
-  const block = /```(?:json)?\s*(\{[\s\S]*\})\s*```\s*$/.exec(text) ?? /(?:^|\n)(\{\s*"(?:tasks|taskUpdates|taskReviews|memory)"[\s\S]*\})\s*$/.exec(text);
-  if (!block) return { text: text.trim(), actions: null };
+export function readChatAnswer(text: string, messageId: string): { text: string; actions: AgentChatActions | null; questions: AgentChoiceQuestion[] | null } {
+  const asked = readAgentChoices(text);
+  const rest = asked?.text ?? text;
+  const block = /```(?:json)?\s*(\{[\s\S]*\})\s*```\s*$/.exec(rest) ?? /(?:^|\n)(\{\s*"(?:tasks|taskUpdates|taskReviews|memory)"[\s\S]*\})\s*$/.exec(rest);
+  if (!block) return { text: rest.trim(), actions: null, questions: asked?.questions ?? null };
   try {
     const parsed = agentChatActionsInput.safeParse({ ...(JSON.parse(block[1]!) as object), messageId });
     if (!parsed.success || (!parsed.data.tasks.length && !parsed.data.taskUpdates.length && !parsed.data.taskReviews.length && !parsed.data.memory.length)) {
-      return { text: text.trim(), actions: null };
+      return { text: asked ? rest.trim() : text.trim(), actions: null, questions: asked?.questions ?? null };
     }
-    return { text: text.slice(0, block.index).trim(), actions: parsed.data };
+    return { text: rest.slice(0, block.index).trim(), actions: parsed.data, questions: asked?.questions ?? null };
   } catch {
-    return { text: text.trim(), actions: null };
+    return { text: asked ? rest.trim() : text.trim(), actions: null, questions: asked?.questions ?? null };
   }
 }

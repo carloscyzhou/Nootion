@@ -423,6 +423,25 @@ describe("questions", () => {
     ]);
   });
 
+  it("keeps structured questions on the message and hides the JSON block", async () => {
+    const { call, worker, task } = await setUp();
+    const asked = (
+      await call("message_send", {
+        as_agent: worker,
+        task_id: task.id,
+        kind: "question",
+        body: 'Please choose.\n```json\n{"questions":[{"id":"curve","question":"Which curve?","options":[{"label":"Token","recommended":true},"Quota"]},{"id":"heat","question":"Which chart?","options":["Heat","Scatter"],"multiSelect":true}]}\n```',
+      })
+    ).json().message as AgentMessageInfo;
+    expect(asked.body).toBe("Please choose.");
+    expect(asked.body).not.toContain("questions");
+    expect(asked.choices).toMatchObject([
+      { id: "curve", question: "Which curve?", options: [{ label: "Token", recommended: true }, { label: "Quota" }] },
+      { id: "heat", multiSelect: true },
+    ]);
+    expect((await taskOf(task.id)).openQuestion?.choices).toHaveLength(2);
+  });
+
   it("go on to someone else when nobody is there, and end with the default, or wait", async () => {
     const { call, join, lead, worker, task, ask } = await setUp();
     const other = await join("Other");

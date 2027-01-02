@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { agentChoicesInput, type AgentChoiceQuestion } from "./agent-choices.js";
 import type { RunnerAccountProxyInfo } from "./account-proxy.js";
 export { runnerAccountProxyUpdateInput, type RunnerAccountProxyUpdateInput } from "./account-proxy.js";
 import type { MemoryNote } from "./memory.js";
@@ -1258,7 +1259,7 @@ export interface AgentTaskInfo {
   ownerUserId: string;
   ownerName: string | null;
   /** The latest question about it that nobody answered yet: whoever works on it waits. */
-  openQuestion: { id: string; body: string; askedAt: string; byName: string; question: AgentQuestion } | null;
+  openQuestion: { id: string; body: string; askedAt: string; byName: string; question: AgentQuestion; choices?: AgentChoiceQuestion[] | null } | null;
   /** Agents of other people it is offered to, until their owner says yes. */
   invited: { agentId: string; name: string; ownerUserId: string; ownerName: string }[];
   /** What a blocked task waits for, when it goes on by itself. */
@@ -1412,6 +1413,8 @@ export interface AgentMessageInfo {
   answeredAt: string | null;
   /** For a question. */
   question: AgentQuestion | null;
+  /** Structured choices shown above the composer, when the agent asked. */
+  choices?: AgentChoiceQuestion[] | null;
   /** Of an answer: what was asked. */
   answerTo: string | null;
   readBy: string[];
@@ -2281,6 +2284,8 @@ export const messageSendInput = z.object({
   recommended: z.string().trim().min(1).max(300).optional(),
   defaultAction: z.string().trim().min(1).max(500).optional(),
   timeoutSec: z.number().int().min(30).max(7 * 86_400).optional(),
+  /** Structured questions for the card above the composer; a single `question` still works. */
+  questions: agentChoicesInput.optional(),
   idempotencyKey: idempotencyKeySchema,
 }).refine((m) => !!m.body || !!m.fileIds?.length, { path: ["body"], message: "Write something, or send a file." });
 export type MessageSendInput = z.infer<typeof messageSendInput>;

@@ -33,6 +33,9 @@ import {
   quotaOut,
   sanitizeAgentText,
   sanitizeSensitiveText,
+  choiceOptionLabels,
+  normalizeChoices,
+  readAgentChoices,
   tIn,
   WORKSPACE_ROLE_TO_PAGE_ROLE,
   type AgentBudget,
@@ -1084,7 +1087,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   function toQuestion(row: typeof agentMessages.$inferSelect, agentNames: Map<string, string>): AgentQuestion | null {
     const q = row.question;
-    if (!q) return null;
+    if (!q || row.kind !== "question") return null;
     const answer = q.answerId ? db.select().from(agentMessages).where(eq(agentMessages.id, q.answerId)).get() : undefined;
     return {
       options: q.options,
@@ -1131,6 +1134,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
               askedAt: asked.createdAt.toISOString(),
               byName: asked.fromAgentId ? (agentNames.get(asked.fromAgentId) ?? "") : "System",
               question: toQuestion(asked, agentNames)!,
+              choices: asked.question?.choices ?? null,
             }
           : null,
       invited: row.invitedAgentIds.map((agentId) => {
@@ -1279,6 +1283,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       commentThreadId: row.commentThreadId,
       answeredAt: row.answeredAt?.toISOString() ?? null,
       question: toQuestion(row, agentNames),
+      ...(row.question?.choices?.length ? { choices: row.question.choices } : {}),
       answerTo: row.kind === "answer" && row.replyToId ? (db.select({ body: agentMessages.body }).from(agentMessages).where(eq(agentMessages.id, row.replyToId)).get()?.body ?? null) : null,
       readBy: row.readBy,
       ...(row.activity?.length ? { activity: row.activity } : {}),
@@ -7127,6 +7132,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
   function sendMessage(caller: AgentCaller, spaceId: string, input: MessageSendInput, now = new Date(), { threadPrefix = "", threadId: inThread, interrupt = false, interruptAfterSeq = null }: { threadPrefix?: string; threadId?: string; interrupt?: boolean; interruptAfterSeq?: number | null } = {}): AgentMessageInfo {
     if (input.kind === "answer" && !input.replyToId) throw new HttpError(400, "reply_required", "An answer names the question it answers with reply_to_id.");
     const sender = caller.type === "agent" ? guardAgentAction(caller.agentId, { now }) : null;
+    const parsedChoices = sender ? readAgentChoices(input.body) : null;
+    const choices = normalizeChoices(input.questions) ?? parsedChoices?.questions ?? null;
+    const body = parsedChoices ? parsedChoices.text || parsedChoices.questions.map((question) => question.question).join("\n") : input.body;
+    if (parsedChoices) input = { ...input, body, ...(parsedChoices.defaultAction && !input.defaultAction ? { defaultAction: parsedChoices.defaultAction } : {}), ...(parsedChoices.recommended && !input.recommended ? { recommended: parsedChoices.recommended } : {}) };
     if (caller.type === "human" && !input.projectId && !input.taskId && !inThread && !atLeast(WORKSPACE_ROLE_TO_PAGE_ROLE[caller.spaceRole], "commenter")) {
       throw new HttpError(403, "forbidden", "Commenter access required to send messages.");
     }
@@ -7187,7 +7196,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           throw new HttpError(404, "not_found", "There is no such conversation.");
         }
       }
-      const mentions = parseMentionsFromBody(spaceId, talk ? "" : input.body, [
+      const mentions = parseMentionsFromBody(spaceId, talk ? "" : body, [
         ...input.mentions,
         ...(input.toAgentId ? [input.toAgentId] : []),
       ]);
@@ -7306,7 +7315,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           fromUserId: caller.type === "human" ? caller.userId : null,
           toAgentId,
           kind: effectiveKind,
-          body: input.body,
+          body,
           fileIds: input.fileIds ?? [],
           attachmentUrl: input.attachmentUrl ?? null,
           replyToId: input.replyToId ?? answered?.id ?? null,
@@ -7317,16 +7326,29 @@ export function createAgentCollaboration(app: FastifyInstance) {
           ...(asks
             ? {
                 question: {
-                  options: input.options ?? [],
-                  recommended: input.recommended ?? null,
-                  defaultAction: input.defaultAction ?? null,
+                  options: input.options?.length ? input.options : choiceOptionLabels(choices ?? []),
+                  recommended: input.recommended ?? choices?.[0]?.options.find((option) => option.recommended)?.label ?? null,
+                  defaultAction: input.defaultAction ?? parsedChoices?.defaultAction ?? null,
                   deadlineAt: now.getTime() + (input.timeoutSec ?? AGENT_LIMITS.questionSec) * 1000,
                   askedAgentId,
                   tried,
                   ...(tried.length ? { escalatedAt: now.getTime() } : {}),
+                  ...(choices?.length ? { choices } : {}),
                 },
               }
-            : {}),
+            : choices?.length
+              ? {
+                  question: {
+                    options: [],
+                    recommended: null,
+                    defaultAction: null,
+                    deadlineAt: 0,
+                    askedAgentId: null,
+                    tried: [],
+                    choices,
+                  },
+                }
+              : {}),
           readBy: [readerKey],
           createdAt: now,
         })
@@ -7385,7 +7407,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         if (latestTask && !["done", "cancelled"].includes(latestTask.status)) {
           extendTaskBudgetForFollowUp(latestTask, { userId: caller.userId }, "human_message", now);
           if (latestTask.status === "blocked" && (!row.toAgentId || row.toAgentId === latestTask.assigneeAgentId)) {
-            letGoOn(latestTask, `Unblocked by ${caller.userName}: ${input.body.slice(0, 300)}`, now);
+            letGoOn(latestTask, `Unblocked by ${caller.userName}: ${body.slice(0, 300)}`, now);
           }
         }
       }
@@ -7397,7 +7419,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             ? (db.select({ ownerUserId: agents.ownerUserId }).from(agents).where(eq(agents.id, caller.agentId)).get()?.ownerUserId ??
               caller.userId)
             : caller.userId;
-        postMilestoneToPageComment(spaceId, taskRow.relatedPageIds[0]!, ownerId, caller.type === "agent" ? caller.agentId : null, `[${sender} on "${taskRow.title}"]`, input.body);
+        postMilestoneToPageComment(spaceId, taskRow.relatedPageIds[0]!, ownerId, caller.type === "agent" ? caller.agentId : null, `[${sender} on "${taskRow.title}"]`, body);
       }
 
       // Asked in a comment of a page: answered there as well.
@@ -7405,7 +7427,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         const thread = db.select({ pageId: commentThreads.pageId }).from(commentThreads).where(eq(commentThreads.id, parentMsg.commentThreadId)).get();
         if (thread && atLeast(getPageRole(db, caller.userId, thread.pageId), "commenter")) {
           db.insert(comments)
-            .values({ id: randomUUID(), threadId: parentMsg.commentThreadId, authorId: caller.userId, ...signedBy(caller.agentId), body: `[${caller.name}] ${input.body}`.slice(0, 9500) })
+            .values({ id: randomUUID(), threadId: parentMsg.commentThreadId, authorId: caller.userId, ...signedBy(caller.agentId), body: `[${caller.name}] ${body}`.slice(0, 9500) })
             .run();
         }
       }

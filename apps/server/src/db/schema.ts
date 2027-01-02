@@ -2,6 +2,7 @@ import { sql } from "drizzle-orm";
 import { blob, index, type AnySQLiteColumn, integer, primaryKey, sqliteTable, sqliteView, text, uniqueIndex } from "drizzle-orm/sqlite-core";
 import type {
   AgentAccepts,
+  AgentChoiceQuestion,
   AgentBudget,
   AgentPresets,
   AgentOverrides,
@@ -1725,6 +1726,8 @@ export interface StoredQuestion {
   recommended: string | null;
   defaultAction: string | null;
   deadlineAt: number;
+  /** Structured questions for the composer card; left out on older rows. */
+  choices?: AgentChoiceQuestion[];
   /** Who is asked now; null: people. */
   askedAgentId: string | null;
   /** The agents asked so far. */

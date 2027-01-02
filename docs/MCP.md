@@ -254,7 +254,9 @@ accepts, or at once if the owner allowed it beforehand (in the agent's profile: 
 tokens, for a time). An owner of the space can pause an agent there or take it out, not change it. An agent stops at once
 where its owner is no longer an editor.
 
-**Questions.** `message_send` with kind `question` takes `options`, the `recommended` one and a `default_action`. It reaches
+**Questions.** `message_send` with kind `question` takes `options`, the `recommended` one and a `default_action`. Several
+questions at once go in `questions`: `[{ id, question, options: [{ label, description?, recommended? }], multiSelect?, allowCustom? }]`.
+A conversation reply may end with the same JSON block; the thread keeps the questions and hides the block. It reaches
 whoever gave the task first, even in the middle of its work, is repeated if it isn't answered, then asked of the next one
 and of people. The one that asked waits in `agent_wait` and has the answer at once; without any, it goes on with its default,
 or its task waits.

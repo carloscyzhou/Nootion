@@ -1,12 +1,13 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { t, type AgentEventInfo, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { pendingChoices, t, visibleChoiceBody, type AgentEventInfo, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
 import { Badge } from "../ui/badge";
 import { isAtWork } from "./Board";
-import { spacePath, useAgentSpace } from "./data";
+import { spacePath, useAgentAction, useAgentSpace } from "./data";
+import { ChoiceCard } from "./ChoiceCard";
 import { AgentMark, Ago } from "./parts";
 import { ProjectPeople } from "./ProjectPeople";
 import { RichText } from "./RichText";
@@ -67,6 +68,8 @@ export function TaskCollabPane({
   const active = isAtWork(task);
   const mayDiscuss = canComment || !!task.project;
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [dismissedChoice, setDismissedChoice] = useState<string | null>(null);
+  const sendChoice = useAgentAction(spaceId);
 
   const thread = useQuery({
     queryKey: ["agents", spaceId, "collab-thread", task.id],
@@ -89,6 +92,11 @@ export function TaskCollabPane({
   );
   const error = thread.error ?? handoffs.error;
   const loading = !error && !thread.data;
+  const threadMessages = messages.filter((message): message is AgentMessageInfo => !("eventType" in message));
+  const pending = pendingChoices(threadMessages);
+  const asked = task.openQuestion;
+  const choiceQuestions = pending?.questions ?? asked?.choices ?? (asked ? pendingChoices([{ id: asked.id, fromType: "agent" as const, kind: "question", body: asked.body, question: asked.question }])?.questions : null) ?? null;
+  const choiceId = pending?.message.id ?? asked?.id ?? null;
 
   // The newest is at the bottom, by the message box: in view at first, and as long as nobody scrolls up.
   const scroller = useRef<HTMLDivElement>(null);
@@ -127,7 +135,7 @@ export function TaskCollabPane({
         }
         const fromAgent = message.fromAgentId ? allAgents.find((agent) => agent.id === message.fromAgentId) : undefined;
         const toAgent = message.toAgentId ? allAgents.find((agent) => agent.id === message.toAgentId) : undefined;
-        const long = isLong(message.body);
+        const long = isLong(visibleChoiceBody(message.body));
         const bodyOpen = !!expanded[message.id];
         return (
           <li key={message.id} className="space-y-2" data-collab-exchange={message.id}>
@@ -158,7 +166,7 @@ export function TaskCollabPane({
                 </div>
                 <div className={`rounded-xl px-3 py-2 [overflow-wrap:anywhere] ${message.fromType === "human" ? "bg-card ring-1 ring-line" : "bg-fill"}`}>
                   <div className={long && !bodyOpen ? "line-clamp-4 overflow-hidden" : ""}>
-                    <RichText text={message.body} files={message.files} className="text-sm text-ink" />
+                    <RichText text={visibleChoiceBody(message.body)} files={message.files} className="text-sm text-ink" />
                   </div>
                   {long && (
                     <button
@@ -213,6 +221,23 @@ export function TaskCollabPane({
       {mayDiscuss && (
         <div className="shrink-0 border-t border-line px-4 pt-3 pb-3">
           {task.project && task.status === "todo" && !task.assigneeAgentId && !task.assigneeAgentIds.length && !task.invited.length && <ProjectPeople task={task} />}
+          {choiceQuestions?.length && choiceId && dismissedChoice !== choiceId && (
+            <ChoiceCard
+              key={choiceId}
+              questions={choiceQuestions}
+              busy={sendChoice.isPending}
+              onSubmit={(body) => {
+                void sendChoice.mutateAsync({
+                  path: "/messages",
+                  body: { taskId: task.id, replyToId: asked?.id ?? choiceId, body },
+                }).then(() => {
+                  atBottom.current = true;
+                  follow();
+                });
+              }}
+              onDismiss={() => setDismissedChoice(choiceId)}
+            />
+          )}
           <TaskComposer
             taskId={task.id}
             projectId={task.project?.id ?? null}
