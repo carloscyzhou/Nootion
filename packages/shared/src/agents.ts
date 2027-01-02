@@ -595,7 +595,8 @@ export const DESIGN_RULES =
 /** So that whoever waits sees how far it is: told to command lines and conversations alike. */
 export const PROGRESS_RULES =
   "Progress: as soon as you know what the task takes, call task_update_progress with steps, the parts of the work (3 to 8, short, in the language of the task card). " +
-  "Call it again with the whole list each time one is done, and at least every 5 minutes, with a line on what you do now. The bar on the board follows the steps done, not a guess in percent. " +
+  "Before each group of tool calls, write one short public progress sentence in the language of the task card saying what you found or what comes next (keep private reasoning out). " +
+  "Call task_update_progress again with the whole list each time one is done, and at least every 5 minutes, with a line on what you do now. The bar on the board follows the steps done, not a guess in percent. " +
   "Before you end, go through the acceptance criteria as they are now, one by one, and say of each that isn't met that it isn't.";
 
 /** So that a skill is found by what the task is, without anyone naming it, and none is read for nothing. */
