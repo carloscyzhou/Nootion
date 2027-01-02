@@ -1176,12 +1176,15 @@ export function asOneAnswer(stdout: string): string {
       return JSON.stringify(events.map((e) => (e === end ? { ...e, result: answer, ...(hadToolCalls ? { cumulativeUsageOnly: true } : {}) } : e)));
     }
   }
+  const hasStepUsage = events.some((ev) => ev.event === "step_update" && Boolean(record(ev.step_update).usage));
   return JSON.stringify(
     events.map((e) => {
       if (e.event !== "result") return e;
       const r = record(e.result);
       const failed = r.status !== "SUCCESS";
       const contextWindow = readContextLimit(r) ?? readContextLimit(r.usage);
+      const usageRec = record(r.usage);
+      const explicitCtx = count(usageRec.context_tokens) || count(usageRec.contextTokens) || count(r.context_tokens) || count(r.contextTokens);
       return {
         type: "result",
         is_error: failed,
@@ -1190,6 +1193,8 @@ export function asOneAnswer(stdout: string): string {
         session_id: r.conversation_id,
         ...(typeof r.model === "string" && r.model ? { model: r.model } : {}),
         ...(contextWindow ? { contextWindow } : {}),
+        // Antigravity's result.usage alone does not include full cached context occupancy; hide window occupancy unless explicit context_tokens or step_update usage is reported.
+        ...(explicitCtx > 0 ? { contextTokens: explicitCtx } : hasStepUsage ? {} : { cumulativeUsageOnly: true }),
       };
     }),
   );

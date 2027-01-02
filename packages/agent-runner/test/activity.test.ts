@@ -902,6 +902,17 @@ describe("real-time activity flush throttling and serialization", () => {
       contextLimit: 1_000_000,
     });
 
+    // 2b. Antigravity stream-json without step_update usage: result.usage alone is not full cached context occupancy
+    const agyResultOnly = asOneAnswer(
+      lines(
+        { event: "init", conversation_id: "c-ctx-2", init: { model: "gemini-3.5-pro" } },
+        { event: "result", result: { status: "SUCCESS", response: "ok", usage: { input_tokens: 2_229, output_tokens: 120, total_tokens: 2_349 }, conversation_id: "c-ctx-2" } },
+      ),
+    );
+    const parsedAgyResultOnly = parseCliUsageAndOutput(agyResultOnly);
+    expect(parsedAgyResultOnly.contextTokens).toBeUndefined();
+    expect(parsedAgyResultOnly.cumulativeUsageOnly).toBe(true);
+
     // 3. Codex --json: input_tokens already includes cached_input_tokens (no double count) + known GPT-5 limit
     const codexStream = asOneAnswer(
       lines(
@@ -921,7 +932,7 @@ describe("real-time activity flush throttling and serialization", () => {
     const unknownStream = asOneAnswer(
       lines(
         { event: "init", conversation_id: "c-ctx-2", init: { model: "custom-local-llm-v9" } },
-        { event: "result", result: { status: "SUCCESS", response: "hi", usage: { input_tokens: 18_500, output_tokens: 120, total_tokens: 18_620 }, conversation_id: "c-ctx-2" } },
+        { event: "result", result: { status: "SUCCESS", response: "hi", usage: { input_tokens: 18_500, context_tokens: 18_500, output_tokens: 120, total_tokens: 18_620 }, conversation_id: "c-ctx-2" } },
       ),
     );
     const parsedUnknown = parseCliUsageAndOutput(unknownStream);
