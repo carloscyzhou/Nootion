@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { ChevronDown, ChevronRight, Code2 } from "lucide-react";
 import { t } from "@nootion/shared";
 import { renderMath, renderedNow, type Rendered } from "../editor/math";
@@ -12,7 +12,12 @@ import {
   type VisualBlock,
 } from "./visual";
 
+export interface LatexVisualEditorHandle {
+  getVisibleLine: () => number;
+}
+
 interface LatexVisualEditorProps {
+  ref?: Ref<LatexVisualEditorHandle>;
   content: string;
   readOnly: boolean;
   jumpLine?: { line: number; seq: number } | null;
@@ -21,6 +26,7 @@ interface LatexVisualEditorProps {
 }
 
 export function LatexVisualEditor({
+  ref,
   content,
   readOnly,
   jumpLine,
@@ -32,10 +38,44 @@ export function LatexVisualEditor({
   const [draftValue, setDraftValue] = useState("");
   const [preambleExpanded, setPreambleExpanded] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
+  const lastJumpSeqRef = useRef<number | null>(null);
 
-  // Scroll to target line when jumping from Outline or Reverse SyncTeX.
+  useImperativeHandle(
+    ref,
+    () => ({
+      getVisibleLine() {
+        const root = containerRef.current;
+        if (!root || !blocks.length) return 1;
+        const rootRect = root.getBoundingClientRect();
+        const anchorY = rootRect.top + rootRect.height * 0.35;
+        const nodes = root.querySelectorAll<HTMLElement>("[data-visual-block]");
+        let bestId: string | null = null;
+        let bestDist = Infinity;
+        nodes.forEach((node) => {
+          const r = node.getBoundingClientRect();
+          if (anchorY >= r.top && anchorY <= r.bottom) {
+            bestId = node.dataset.visualBlock ?? null;
+            bestDist = 0;
+          } else {
+            const dist = Math.min(Math.abs(anchorY - r.top), Math.abs(anchorY - r.bottom));
+            if (dist < bestDist) {
+              bestDist = dist;
+              bestId = node.dataset.visualBlock ?? null;
+            }
+          }
+        });
+        const match = bestId ? blocks.find((b) => b.id === bestId) : null;
+        return match?.startLine ?? 1;
+      },
+    }),
+    [blocks],
+  );
+
+  // Scroll to target line only once per distinct jump seq (never re-snap on clicks or edits).
   useEffect(() => {
     if (!jumpLine || !containerRef.current) return;
+    if (lastJumpSeqRef.current === jumpLine.seq) return;
+    lastJumpSeqRef.current = jumpLine.seq;
     const match = blocks.find((b) => jumpLine.line >= b.startLine && jumpLine.line <= b.endLine)
       ?? blocks.find((b) => b.startLine >= jumpLine.line);
     if (!match) return;

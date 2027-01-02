@@ -58,7 +58,7 @@ import {
 import { useComments } from "../comments/queries";
 import { LatexCommentsPanel } from "./LatexCommentsPanel";
 import { LatexCompilerMenu } from "./LatexCompilerMenu";
-import { LatexEditor, type EditorLineComment, type InlineCommentDraft, type JumpTarget } from "./LatexEditor";
+import { LatexEditor, type EditorLineComment, type InlineCommentDraft, type JumpTarget, type LatexEditorHandle } from "./LatexEditor";
 import { LatexFileTree } from "./LatexFileTree";
 import { LatexHistoryDialog } from "./LatexHistoryDialog";
 import { LatexOutline } from "./LatexOutline";
@@ -139,6 +139,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
   const workspaceRef = useRef<HTMLDivElement>(null);
   const leftPaneRef = useRef<HTMLDivElement>(null);
   const previewRef = useRef<LatexPreviewHandle>(null);
+  const editorRef = useRef<LatexEditorHandle>(null);
 
   useEffect(() => {
     if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
@@ -937,6 +938,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           className={`${mobileTab === "editor" ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col md:flex`}
         >
           <LatexEditor
+            ref={editorRef}
             pageId={page.id}
             file={activeFile}
             content={activeContent}
@@ -989,7 +991,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
               <button
                 type="button"
                 disabled={!data.pdf || !activeFile || !isTexFile(activeFile.path)}
-                onClick={() => activeFile && void handleForwardSync(activeFile.path, cursorLine)}
+                onClick={() => activeFile && void handleForwardSync(activeFile.path, editorRef.current?.getVisibleLine() ?? cursorLine)}
                 title={t("latex.syncToPdfHint")}
                 aria-label={t("latex.syncToPdf")}
                 data-latex-sync-forward

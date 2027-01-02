@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
-import { Download, File, FileCode2, LocateFixed, MessageSquarePlus, Users } from "lucide-react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { Download, File, FileCode2, MessageSquarePlus, Users } from "lucide-react";
 import { Compartment, EditorState, RangeSetBuilder, StateEffect, StateField } from "@codemirror/state";
 import {
   Decoration,
@@ -36,7 +36,7 @@ import { Empty } from "../ui/empty";
 import { latexRawUrl } from "./api";
 import { formatBytes, isBibFile, isImageFile, isTexFile } from "./tree";
 import { createYCollabExtension, listOnlinePeers, peerColorIndex, type CollabPeer } from "./yCollab";
-import { LatexVisualEditor } from "./LatexVisualEditor";
+import { LatexVisualEditor, type LatexVisualEditorHandle } from "./LatexVisualEditor";
 
 /** Lightweight BibTeX syntax tokenizer for .bib files. */
 const bibtexLanguage = StreamLanguage.define({
@@ -236,7 +236,12 @@ export interface InlineCommentDraft {
   quote: string;
 }
 
+export interface LatexEditorHandle {
+  getVisibleLine: () => number;
+}
+
 interface LatexEditorProps {
+  ref?: Ref<LatexEditorHandle>;
   pageId: string;
   file: LatexFile | null;
   content: string | null;
@@ -260,13 +265,13 @@ interface LatexEditorProps {
 }
 
 export function LatexEditor({
+  ref,
   pageId,
   file,
   content,
   loading,
   readOnly,
   canComment = false,
-  canSyncPdf = false,
   errors,
   warnings,
   comments = [],
@@ -284,6 +289,8 @@ export function LatexEditor({
   const { user } = useSession();
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  const visualRef = useRef<LatexVisualEditorHandle>(null);
+  const lastJumpSeqRef = useRef<number | null>(null);
   const readOnlyComp = useRef(new Compartment());
   const langComp = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
@@ -561,11 +568,31 @@ export function LatexEditor({
     view.dispatch(setDiagnostics(view.state, diags));
   }, [errors, warnings, isText, filePath, collabReady]);
 
+  useImperativeHandle(
+    ref,
+    () => ({
+      getVisibleLine() {
+        if (editorMode === "visual" && fileIsTex) {
+          return visualRef.current?.getVisibleLine() ?? 1;
+        }
+        const view = viewRef.current;
+        if (!view) return 1;
+        const scroller = view.scrollDOM;
+        const anchorY = scroller.scrollTop + scroller.clientHeight * 0.35;
+        const block = view.lineBlockAtHeight(Math.max(0, anchorY));
+        return view.state.doc.lineAt(block.from).number;
+      },
+    }),
+    [editorMode, fileIsTex],
+  );
+
   // Jump to target line (from diagnostics, reverse SyncTeX, or comment click) and optionally highlight.
   useEffect(() => {
     const view = viewRef.current;
     if (!view || !jumpTarget) return;
     if (jumpTarget.file && jumpTarget.file !== filePath) return;
+    if (lastJumpSeqRef.current === jumpTarget.seq) return;
+    lastJumpSeqRef.current = jumpTarget.seq;
     const lineNum = Math.min(Math.max(1, jumpTarget.line), view.state.doc.lines);
     const line = view.state.doc.line(lineNum);
     view.dispatch({
@@ -582,13 +609,6 @@ export function LatexEditor({
     }, 2200);
     return () => window.clearTimeout(timer);
   }, [jumpTarget, filePath, collabReady]);
-
-  const handleSyncClick = () => {
-    if (!onSyncToPdf || !filePath) return;
-    const view = viewRef.current;
-    const line = view ? view.state.doc.lineAt(view.state.selection.main.head).number : 1;
-    onSyncToPdf(filePath, line);
-  };
 
   const handleAddCommentClick = () => {
     if (!onAddComment || !filePath) return;
@@ -731,20 +751,6 @@ export function LatexEditor({
               </button>
             </div>
           )}
-          {fileIsTex && onSyncToPdf && (
-            <button
-              type="button"
-              onClick={handleSyncClick}
-              disabled={!canSyncPdf}
-              className={headerBtn}
-              title={t("latex.syncToPdfHint")}
-              aria-label={t("latex.syncToPdf")}
-              data-latex-sync-to-pdf
-            >
-              <LocateFixed className="size-3.5" />
-              <span className="hidden sm:inline">{t("latex.syncToPdf")}</span>
-            </button>
-          )}
           {canComment && onAddComment && (
             <button
               type="button"
@@ -779,6 +785,7 @@ export function LatexEditor({
           />
           {editorMode === "visual" && fileIsTex && (
             <LatexVisualEditor
+              ref={visualRef}
               content={liveDoc}
               readOnly={readOnly}
               jumpLine={jumpTarget && (!jumpTarget.file || jumpTarget.file === filePath) ? { line: jumpTarget.line, seq: jumpTarget.seq } : null}

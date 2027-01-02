@@ -149,31 +149,32 @@ export function LatexPreview({
         const root = viewportRef.current;
         if (!root || !numPages) return null;
         const rootRect = root.getBoundingClientRect();
-        const centerX = rootRect.left + rootRect.width / 2;
-        const centerY = rootRect.top + rootRect.height / 2;
+        const anchorY = rootRect.top + rootRect.height * 0.35;
         const nodes = root.querySelectorAll<HTMLElement>("[data-pdf-page]");
         let chosen: HTMLElement | null = null;
         let bestDist = Infinity;
         nodes.forEach((node) => {
           const r = node.getBoundingClientRect();
-          if (centerY >= r.top && centerY <= r.bottom) {
+          if (anchorY >= r.top && anchorY <= r.bottom) {
             chosen = node;
             bestDist = 0;
           } else {
-            const dist = Math.min(Math.abs(centerY - r.top), Math.abs(centerY - r.bottom));
+            const dist = Math.min(Math.abs(anchorY - r.top), Math.abs(anchorY - r.bottom));
             if (dist < bestDist) {
               bestDist = dist;
               chosen = node;
             }
           }
         });
-        if (!chosen) return { page: currentPage, xPt: 300, yPt: 400 };
+        if (!chosen) return { page: currentPage, xPt: 160, yPt: 300 };
         const el = chosen as HTMLElement;
         const pageNum = Number(el.dataset.pdfPage) || currentPage;
         const scale = Number(el.dataset.pdfScale) || 1;
         const rect = el.getBoundingClientRect();
-        const clampedX = Math.min(Math.max(centerX, rect.left + 8), rect.right - 8);
-        const clampedY = Math.min(Math.max(centerY, rect.top + 8), rect.bottom - 8);
+        // Sample at 28% of page width so two-column papers (ACL/IEEE) hit left-column text instead of the center gutter.
+        const targetX = rect.left + rect.width * 0.28;
+        const clampedX = Math.min(Math.max(targetX, rect.left + 12), rect.right - 12);
+        const clampedY = Math.min(Math.max(anchorY, rect.top + 12), rect.bottom - 12);
         const xPt = Number(((clampedX - rect.left) / scale).toFixed(2));
         const yPt = Number(((clampedY - rect.top) / scale).toFixed(2));
         return { page: pageNum, xPt, yPt };
@@ -203,8 +204,14 @@ export function LatexPreview({
     if (numPages > 0) {
       const clamped = Math.min(Math.max(1, targetPage), numPages);
       setCurrentPage(clamped);
-      const el = viewportRef.current?.querySelector<HTMLElement>(`[data-pdf-page="${clamped}"]`);
-      el?.scrollIntoView({ behavior: "smooth", block: "center" });
+      const root = viewportRef.current;
+      const el = root?.querySelector<HTMLElement>(`[data-pdf-page="${clamped}"]`);
+      if (root && el) {
+        const scale = Number(el.dataset.pdfScale) || 1;
+        const firstPlace = syncTarget.places[0]!;
+        const targetTop = Math.max(0, el.offsetTop + firstPlace.y * scale - root.clientHeight * 0.35);
+        root.scrollTo({ top: targetTop, behavior: "smooth" });
+      }
     }
     const timer = window.setTimeout(() => setActiveSyncPlaces([]), 2600);
     return () => window.clearTimeout(timer);
