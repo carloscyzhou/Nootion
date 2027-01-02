@@ -8,6 +8,7 @@ import {
   Link2,
   List,
   ListOrdered,
+  Mic,
   Minus,
   Paperclip,
   Quote,
@@ -76,6 +77,10 @@ export interface CommandContext {
   people: () => UserDirectoryEntry[];
   /** Groups who can be mentioned with "@" (everyone in them is told). */
   groups?: () => GroupSummary[];
+  /** Whether server-side voice input is enabled. */
+  voiceEnabled?: () => boolean;
+  /** Starts live voice transcription at the current cursor. */
+  onVoiceInput?: () => void;
 }
 
 const norm = (s: string) => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -86,7 +91,7 @@ const SECTIONS: [name: MessageKey, titles: string[]][] = [
     "slash.section.basic",
     ["Text", "Heading 1", "Heading 2", "Heading 3", "Bullet list", "Numbered list", "To-do list", "Toggle", "Page", "Callout", "Quote", "Table", "Divider", "Link to page"],
   ],
-  ["slash.section.media", ["Image", "Video", "Audio", "Code", "File"]],
+  ["slash.section.media", ["Image", "Video", "Audio", "Voice input", "Code", "File"]],
   ["slash.section.data", ["Database", "Linked view", "Calendar", "Database rows", "Chart", "Value"]],
   [
     "slash.section.advanced",
@@ -336,6 +341,16 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
       "widget carrousel diaporama slideshow gallery images",
     ),
     item("Link to page", t("command.link"), <FileSymlink size={20} />, (e, r) => del(e, r).insertContent("@").run(), "mention"),
+    item(
+      "Voice input",
+      t("command.voiceInput"),
+      <Mic size={20} />,
+      (e, r) => {
+        del(e, r).run();
+        ctx.onVoiceInput?.();
+      },
+      "voice speech dictate mic microphone asr 语音 输入 听写 麦克风",
+    ),
   ].filter((i) => !omit.has(i.title));
   const fromPlugins = [
     // Other places to pick files from (cloud drives…), from plugins (before their blocks: "/nextcloud" picks files, "/nextcloud link" a link block).
@@ -382,7 +397,8 @@ export function slashItems(ctx: CommandContext, omit: ReadonlySet<string> = new 
     if (q.length > 25) return [];
     // Searched in English and in the user's language. "/heading1" and "/heading 1" both match "Heading 1".
     const compact = q.replace(/[\s-]/g, "");
-    const found = all.filter(
+    const available = ctx.voiceEnabled?.() ? all : all.filter((i) => i.title !== "Voice input");
+    const found = available.filter(
       (i) => norm(`${i.title} ${i.label} ${i.hint} ${i.keywords}`).includes(q) || norm(`${i.title}|${i.label}|${i.hint}`).replace(/[\s-]/g, "").includes(compact),
     );
     // Names starting with what was typed come first: "/2 col" puts "2 columns" before "Toggle heading 2".

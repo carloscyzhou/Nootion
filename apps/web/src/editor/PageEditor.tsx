@@ -56,6 +56,8 @@ import { DRAG_TYPE, FAVORITE_TYPE } from "../components/PageTree";
 import { readDraggedSpace } from "../components/SpaceMove";
 import { askText } from "../lib/confirm";
 import { markNewPage } from "../lib/newPage";
+import { useAsrStatus, useVoiceInput } from "../lib/useVoiceInput";
+import { VoiceInputButton } from "../components/VoiceInputButton";
 
 /** What the editor needs to show comments: the threads, the open one, and what to do on a click or a new comment. */
 export interface EditorComments {
@@ -201,6 +203,49 @@ function CollabEditor({
   const shown = useShown();
   const commentsRef = useRef(comments);
   commentsRef.current = comments;
+  const asr = useAsrStatus();
+  const asrEnabledRef = useRef(asr.enabled);
+  asrEnabledRef.current = asr.enabled;
+  const voiceEditorRef = useRef<Editor | null>(null);
+  const voiceRangeRef = useRef<{ from: number; to: number } | null>(null);
+  const voice = useVoiceInput({
+    onStart: () => {
+      const ed = voiceEditorRef.current;
+      if (!ed) return;
+      ed.commands.focus();
+      const { from, to } = ed.state.selection;
+      voiceRangeRef.current = { from, to };
+    },
+    onPartial: (text) => {
+      const ed = voiceEditorRef.current;
+      if (!ed || !ed.isEditable) return;
+      const docSize = ed.state.doc.content.size;
+      const cur = voiceRangeRef.current ?? ed.state.selection;
+      const from = Math.max(0, Math.min(cur.from, docSize));
+      const to = Math.max(from, Math.min(cur.to, docSize));
+      ed.view.dispatch(ed.state.tr.insertText(text, from, to).scrollIntoView());
+      voiceRangeRef.current = { from, to: from + text.length };
+    },
+    onFinal: (text) => {
+      const ed = voiceEditorRef.current;
+      if (!ed || !ed.isEditable) return;
+      const docSize = ed.state.doc.content.size;
+      const cur = voiceRangeRef.current ?? ed.state.selection;
+      const from = Math.max(0, Math.min(cur.from, docSize));
+      const to = Math.max(from, Math.min(cur.to, docSize));
+      ed.view.dispatch(ed.state.tr.insertText(text, from, to).scrollIntoView());
+      const nextPos = from + text.length;
+      voiceRangeRef.current = { from: nextPos, to: nextPos };
+    },
+    onEnd: () => {
+      voiceRangeRef.current = null;
+    },
+    onError: (message) => {
+      void tell(message);
+    },
+  });
+  const voiceToggleRef = useRef(voice.toggle);
+  voiceToggleRef.current = voice.toggle;
 
   useEffect(() => {
     const onSynced = () => setSynced(true);
@@ -228,6 +273,8 @@ function CollabEditor({
       userId: user?.id ?? null,
       people: () => qc.getQueryData<UserDirectoryEntry[]>(keys.users) ?? [],
       groups: () => qc.getQueryData<GroupSummary[]>(keys.groups) ?? [],
+      voiceEnabled: () => asrEnabledRef.current,
+      onVoiceInput: () => voiceToggleRef.current(),
       onPageCreated: async (pageId) => {
         await refreshPages();
         if (!pageId || !nameNewPages.current) return;
@@ -348,6 +395,7 @@ function CollabEditor({
   const waiting = !synced && hasLocal !== true && connected;
   // A plugin shows its own view of the page (a translation) in place of it.
   const [pluginView, setPluginView] = useState(false);
+  voiceEditorRef.current = editor;
   useEffect(() => {
     editor?.setEditable(editable);
   }, [editor, editable]);
@@ -387,6 +435,15 @@ function CollabEditor({
   return (
     <div>
       <div className="mb-2 flex h-6 items-center justify-end gap-2 text-xs text-neutral-400">
+        {editor && canEdit && !touch && asr.enabled && (
+          <VoiceInputButton
+            size="sm"
+            showLabel={voice.active}
+            state={voice.state}
+            onClick={voice.toggle}
+            data-editor-voice=""
+          />
+        )}
         {peers.map((p) => (
           <span
             key={p.clientId}
@@ -413,7 +470,13 @@ function CollabEditor({
       )}
       {/* People who may only comment, and phones, get a menu with just "Comment". */}
       {editor && comments?.canComment && (touch || !canEdit) && <CommentMenu editor={editor} onComment={() => startComment(editor, comments)} />}
-      {editor && canEdit && touch && <MobileToolbar editor={editor} pageId={page.id} />}
+      {editor && canEdit && touch && (
+        <MobileToolbar
+          editor={editor}
+          pageId={page.id}
+          voice={{ enabled: asr.enabled, state: voice.state, onToggle: voice.toggle }}
+        />
+      )}
       {/* Round buttons of plugins at the bottom right (the AI assistant's chat…). */}
       {editor && shown && (
         <PagePanels editor={editor} pageId={page.id} title={page.title} canEdit={canEdit} touch={touch} ready={!waiting} onView={setPluginView} />

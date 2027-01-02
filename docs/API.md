@@ -363,3 +363,15 @@ res = requests.post(f"{API}/databases/{db}/query", headers=headers, json={
 for row in res.json()["rows"]:
     print(row["title"])
 ```
+
+## Real-time Speech Recognition (ASR)
+
+Administrators can configure Alibaba Cloud Bailian (DashScope) real-time ASR (`fun-asr-realtime` or
+`paraformer-realtime-v2`) with an encrypted API key under **Administration › Voice recognition**:
+
+- `GET /api/admin/asr` — admin only; returns `{ settings: { enabled, provider, model, hasKey } }` (never returns the key).
+- `PUT /api/admin/asr` — admin only; updates `{ enabled, provider, model, apiKey? }` (`null` removes the stored key, omitting keeps it).
+- `POST /api/admin/asr/test` — admin only; tests connectivity against DashScope real-time ASR WebSocket.
+- `GET /api/asr/status` — signed-in users; returns `{ status: { enabled, provider, model } }`.
+- `WS /api/asr/ws` — signed-in users (session cookie or `?token=` personal token); accepts binary 16 kHz 16-bit LE mono PCM audio frames and `{ "type": "stop" }`, and streams `{ "type": "ready" | "partial" | "final" | "finished" | "error", ... }` back.
+

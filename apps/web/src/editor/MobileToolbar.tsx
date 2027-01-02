@@ -25,6 +25,8 @@ import { selectionColors } from "./textColors";
 import { selectionMenus } from "../plugins/registry";
 import { runSelectionAction, SelectionMenuEntries } from "../plugins/SelectionMenus";
 import { askText } from "../lib/confirm";
+import type { VoiceInputState } from "../lib/useVoiceInput";
+import { VoiceInputButton } from "../components/VoiceInputButton";
 
 const LIST_ITEMS = ["listItem", "taskItem"];
 
@@ -86,7 +88,15 @@ function useKeyboardInset() {
  * Editing bar for touch screens, shown above the keyboard while the page is being edited:
  * the "/" menu, formatting, lists, indentation, moving blocks, undo.
  */
-export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: string }) {
+export function MobileToolbar({
+  editor,
+  pageId,
+  voice,
+}: {
+  editor: Editor;
+  pageId?: string;
+  voice?: { enabled: boolean; state: VoiceInputState; onToggle: () => void };
+}) {
   const inset = useKeyboardInset();
   const state = useEditorState({
     editor,
@@ -172,6 +182,7 @@ export function MobileToolbar({ editor, pageId }: { editor: Editor; pageId?: str
       <ToolButton label={t("toolbar.insert")} onClick={run(() => openBlockMenu(editor))}>
         <Plus size={20} />
       </ToolButton>
+      {voice?.enabled && <VoiceInputButton size="touch" state={voice.state} onClick={voice.onToggle} data-mobile-voice="" />}
       <Divider />
       <ToolButton label={t("editor.bold")} active={state.bold} onClick={run(() => editor.chain().focus().toggleBold().run())}>
         <Bold size={18} />

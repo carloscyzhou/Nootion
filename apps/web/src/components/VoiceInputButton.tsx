@@ -1,0 +1,72 @@
+import { Loader2, Mic, Square } from "lucide-react";
+import { t } from "@nootion/shared";
+import type { VoiceInputState } from "../lib/useVoiceInput";
+
+/** Compact microphone toggle button for chat composer and page editor toolbars. */
+export function VoiceInputButton({
+  state,
+  onClick,
+  disabled,
+  size = "default",
+  showLabel = false,
+  className = "",
+  ...data
+}: {
+  state: VoiceInputState;
+  onClick: () => void;
+  disabled?: boolean;
+  size?: "default" | "sm" | "touch";
+  showLabel?: boolean;
+  className?: string;
+  [data: `data-${string}`]: string;
+}) {
+  const active = state !== "idle";
+  const busy = state === "connecting" || state === "stopping";
+  const label =
+    state === "recording"
+      ? t("asr.stop")
+      : state === "connecting"
+        ? t("asr.connecting")
+        : state === "stopping"
+          ? t("asr.stopping")
+          : t("asr.start");
+
+  const sizeClass =
+    size === "touch"
+      ? "h-10 w-10 rounded-md"
+      : size === "sm"
+        ? showLabel
+          ? "h-6 rounded-md px-2 text-xs"
+          : "h-6 w-6 rounded-md"
+        : showLabel
+          ? "h-8 rounded-lg px-2.5 text-xs"
+          : "h-8 w-8 rounded-full";
+
+  const colorClass = active
+    ? "bg-accent text-white hover:bg-accent-hover"
+    : "text-dim hover:bg-fill hover:text-ink";
+
+  const iconSize = size === "touch" ? 18 : size === "sm" ? 14 : 16;
+
+  return (
+    <button
+      type="button"
+      {...data}
+      aria-label={label}
+      aria-pressed={active}
+      title={label}
+      disabled={disabled || state === "stopping"}
+      onClick={onClick}
+      className={`inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap transition-colors outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:cursor-not-allowed disabled:opacity-40 ${sizeClass} ${colorClass} ${className}`}
+    >
+      {busy ? (
+        <Loader2 size={iconSize} className="animate-spin shrink-0" aria-hidden />
+      ) : state === "recording" ? (
+        <Square size={Math.max(10, iconSize - 4)} className="fill-current shrink-0" aria-hidden />
+      ) : (
+        <Mic size={iconSize} className="shrink-0" aria-hidden />
+      )}
+      {showLabel && <span className="truncate">{state === "recording" ? t("asr.listening") : label}</span>}
+    </button>
+  );
+}
