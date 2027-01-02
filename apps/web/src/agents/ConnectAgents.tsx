@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { CheckCircle2, ChevronRight, Folder, Layers } from "lucide-react";
 import { AGENT_KINDS, t, type AgentInfo } from "@nootion/shared";
 import { Modal } from "../components/ui";
@@ -10,20 +10,23 @@ import { Pane, PaneBody, Section } from "./Split";
 export type ConnectWay = "chat";
 
 /** One-line MCP entry: the server address and the join instruction open only when asked. */
-export function McpAccessRow({ projectId }: { projectId: string | null }) {
+export function McpAccessRow({ projectId, action }: { projectId: string | null; /** Key management sits beside the MCP label. */ action?: ReactNode }) {
   const [open, setOpen] = useState(false);
   return (
     <div data-mcp-access>
-      <button
-        type="button"
-        className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
-        aria-expanded={open}
-        onClick={() => setOpen((v) => !v)}
-        data-mcp-toggle
-      >
-        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
-        <span className="min-w-0 flex-1 truncate">{t("agents.quota.mcp")}</span>
-      </button>
+      <div className="flex h-12 min-w-0 items-center gap-2 px-4">
+        <button
+          type="button"
+          className="flex h-12 min-w-0 flex-1 items-center gap-2 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+          aria-expanded={open}
+          onClick={() => setOpen((v) => !v)}
+          data-mcp-toggle
+        >
+          <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+          <span className="min-w-0 flex-1 truncate">{t("agents.quota.mcp")}</span>
+        </button>
+        {action}
+      </div>
       {open && (
         <div className="space-y-3 border-t border-line px-4 py-3">
           <JoinByChat projectId={projectId} />
