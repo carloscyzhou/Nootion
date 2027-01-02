@@ -268,6 +268,7 @@ export function AgentsPage() {
   const every = spaces.flatMap((s) => s.tasks);
   const all = project ? every.filter((x) => x.project?.id === project.id) : every;
   const team = agentsOf(spaces);
+  const allAgentsById = new Map(spaces.flatMap((s) => s.allAgents).map((a) => [a.id, a]));
   // Those made by another stand under it.
   const top = team.filter((a) => !a.agent.parentAgentId);
   const subsOf = (of: AgentInSpaces, among: AgentInSpaces[]) => among.filter((a) => of.members.some((m) => m.id === a.agent.parentAgentId)).sort(presentFirst);
@@ -487,14 +488,43 @@ export function AgentsPage() {
                       <Layers size={16} className="shrink-0 text-dim" />
                       <span className="truncate">{t("agents.board")}</span>
                     </RailRow>
-                    {threads.map((c) => (
-                      <RailRow key={c.id} active={here && params.get("chat") === c.id} onClick={() => openConversation(p.id, c.id)}
-                        data={{ "data-chat": c.id }} tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: CHAT, chat: c.id })}>
-                        <ChatOwnerAvatar chat={c} size={18} />
-                        <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
-                        {isChatActive(c) && <ChatRunningIcon active />}
-                      </RailRow>
-                    ))}
+                    {threads.map((c) => {
+                      const chatTasks = every.filter((x) => x.sourceChatId === c.id && stageOf(x) !== "closed");
+                      return (
+                        <div key={c.id}>
+                          <RailRow active={here && params.get("chat") === c.id && !task} onClick={() => openConversation(p.id, c.id)}
+                            data={{ "data-chat": c.id }} tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: CHAT, chat: c.id })}>
+                            <ChatOwnerAvatar chat={c} size={18} />
+                            <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
+                            {isChatActive(c) && <ChatRunningIcon active />}
+                          </RailRow>
+                          {chatTasks.length > 0 && (
+                            <div className="ml-5 border-l border-line pl-1" data-chat-tasks={c.id}>
+                              {chatTasks.map((x) => {
+                                const assignee = x.assigneeAgentId ? allAgentsById.get(x.assigneeAgentId) : undefined;
+                                return (
+                                  <RailRow
+                                    key={x.id}
+                                    active={task?.id === x.id}
+                                    onClick={() => openConversation(p.id, c.id, x.id)}
+                                    data={{ "data-chat-task": x.id }}
+                                    tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: x.id, chat: c.id })}
+                                  >
+                                    {assignee ? (
+                                      <AgentMark kind={assignee.kind} size={16} agent={assignee} />
+                                    ) : (
+                                      <Layers size={14} className="shrink-0 text-dim" />
+                                    )}
+                                    <span className="min-w-0 flex-1 truncate text-xs" title={x.title}>{x.title}</span>
+                                    {isAtWork(x) && <ChatRunningIcon active />}
+                                  </RailRow>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                     {projectAgents.length > 0 && (
                       <div className="border-t border-line pt-1">
                         <p className="truncate px-3 py-1 text-xs text-dim">{t("agents.chat.external")}</p>
@@ -562,19 +592,47 @@ export function AgentsPage() {
       >
         {conversations
           .filter((c) => !c.projectId)
-          .map((c) => (
-            <RailRow
-              key={c.id}
-              active={!project && !agent && !task && view === CHAT && (params.get("chat") ?? "") === c.id}
-              tabPath={buildAgentsPath({ space: explicitSpace, task: CHAT, chat: c.id })}
-              onClick={() => openConversation(null, c.id)}
-              data={{ "data-chat": c.id }}
-            >
-              <ChatOwnerAvatar chat={c} size={18} />
-              <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
-              {isChatActive(c) && <ChatRunningIcon active />}
-            </RailRow>
-          ))}
+          .map((c) => {
+            const chatTasks = every.filter((x) => x.sourceChatId === c.id && stageOf(x) !== "closed");
+            return (
+              <div key={c.id}>
+                <RailRow
+                  active={!project && !agent && !task && view === CHAT && (params.get("chat") ?? "") === c.id}
+                  tabPath={buildAgentsPath({ space: explicitSpace, task: CHAT, chat: c.id })}
+                  onClick={() => openConversation(null, c.id)}
+                  data={{ "data-chat": c.id }}
+                >
+                  <ChatOwnerAvatar chat={c} size={18} />
+                  <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
+                  {isChatActive(c) && <ChatRunningIcon active />}
+                </RailRow>
+                {chatTasks.length > 0 && (
+                  <div className="ml-5 border-l border-line pl-1" data-chat-tasks={c.id}>
+                    {chatTasks.map((x) => {
+                      const assignee = x.assigneeAgentId ? allAgentsById.get(x.assigneeAgentId) : undefined;
+                      return (
+                        <RailRow
+                          key={x.id}
+                          active={task?.id === x.id}
+                          onClick={() => openConversation(null, c.id, x.id)}
+                          data={{ "data-chat-task": x.id }}
+                          tabPath={buildAgentsPath({ space: explicitSpace, task: x.id, chat: c.id })}
+                        >
+                          {assignee ? (
+                            <AgentMark kind={assignee.kind} size={16} agent={assignee} />
+                          ) : (
+                            <Layers size={14} className="shrink-0 text-dim" />
+                          )}
+                          <span className="min-w-0 flex-1 truncate text-xs" title={x.title}>{x.title}</span>
+                          {isAtWork(x) && <ChatRunningIcon active />}
+                        </RailRow>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            );
+          })}
         {!conversations.some((c) => !c.projectId) && (
           <p className="px-2 py-1 text-xs text-dim">{t("agents.chat.none")}</p>
         )}

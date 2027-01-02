@@ -982,7 +982,8 @@ export function createAgentChats(app: FastifyInstance) {
     opts?: { limit?: number; beforeSeq?: number; afterSeq?: number },
   ) {
     const page = queryChatMessagesPage(chat.spaceId, chat.id, opts);
-    const { rows } = page;
+    // Collaborators only see completed turns so an unanswered question never appears stalled.
+    const rows = page.rows.filter((m) => !(m.fromType === "human" && !m.answeredAt));
     // Only link tasks still shared in this project.
     const tasks: Record<string, AgentTaskInfo[]> = {};
     const rowIds = rows.map((m) => m.id);
