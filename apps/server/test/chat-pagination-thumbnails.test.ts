@@ -247,6 +247,11 @@ describe("chat pagination (30/31 boundary, before/after, shared & archived)", ()
     expect((await read(spaceB.chat.id)).allTasks.map((x) => x.id)).toEqual([]);
     expect((await read(projectA.chat.id)).allTasks.map((x) => x.id)).toEqual([projectTask]);
     expect((await read(projectB.chat.id)).allTasks.map((x) => x.id)).toEqual([]);
+    for (const [id, expected] of [[spaceA.chat.id, [spaceTask]], [spaceB.chat.id, []], [projectA.chat.id, [projectTask]], [projectB.chat.id, []]] as const) {
+      const result = await admin.get(url(`/chats/${id}/messages`));
+      expect(result.statusCode).toBe(200);
+      expect(result.json().allTasks.map((task: { id: string }) => task.id)).toEqual(expected);
+    }
   });
 });
 

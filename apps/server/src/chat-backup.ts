@@ -15,11 +15,11 @@ import {
   isKnownKind,
   parseChatMentionRef,
   redactSecrets,
+  isPublicToolRecord,
   tIn,
   unanswered,
   type AgentChatInfo,
   type AgentMessageKind,
-  capChatTrace,
   type AgentToolUse,
   type ChatBackupFileKind,
   type ChatBackupMissingFile,
@@ -151,7 +151,7 @@ function sanitizeFilename(raw: string, fallback = "file"): string {
 
 function sanitizeToolUses(tools: readonly AgentToolUse[] | null | undefined, clean: (s: string) => string): AgentToolUse[] | null {
   if (!tools?.length) return null;
-  return capChatTrace([...tools]).map((item) => ({
+  return tools.filter(isPublicToolRecord).map((item) => ({
     ...item,
     name: clean(item.name).slice(0, 120),
     what: clean(item.what).slice(0, 300),

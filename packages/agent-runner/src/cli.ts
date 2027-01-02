@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { createInterface } from "node:readline/promises";
 import { connectComputer, runnerCommand, savedConnections } from "./connect.js";
 import { bindPersonalRunner, claimPersonalRunner, readControlConfig } from "./control.js";
 import { chooseProject, currentWorkDir, explicitSpaceProject, repositoryFinder, savedReposDir, saveReposDir } from "./projects.js";
@@ -28,13 +30,14 @@ import {
 import { accountOf } from "./account.js";
 import { detectAvailableClis, findCli, isolatedCliSpawnEnv, ownClis, saveOwnCli } from "./clis.js";
 import { Fleet } from "./fleet.js";
-import { formatLockConflictMessage, isInstanceLockLive, readInstanceLock } from "./lock.js";
+import { acquireInstanceLock, formatLockConflictMessage, isInstanceLockLive, readInstanceLock } from "./lock.js";
 import { checkCliGate } from "./cli-gate.js";
 import { enableImmediateLogs, runnerLogPath } from "./log.js";
 import { defaultDataDir, ensureProfileDirs, findProfile, listProfiles, pruneAccountProfiles, serviceProfileForUser, type RunnerProfile } from "./profile.js";
 import { AgentRunner, type AgentRunnerConfig } from "./runner.js";
 import { checkAndStageRunnerUpdate, installedRunnerPath, sha256File } from "./self-update.js";
 import { detectGuiSession } from "./session.js";
+import { codexArchiveFiles, sessionUsage } from "./session-archives.js";
 
 interface RunnerConfigFile {
   baseUrl?: string;
@@ -144,6 +147,66 @@ async function main() {
     const clis = detectAvailableClis(home);
     const session = detectGuiSession({ home });
     console.log(JSON.stringify({ availableClis: clis, session }, null, 2));
+    return;
+  }
+
+  if (args[0] === "sessions" && !args.includes("--help")) {
+    const target = resolveTargetProfile(home, profileArg, accountArg);
+    const account = target.managedAccount;
+    const cliHome = account?.environment === "host" ? undefined : account?.cliConfigDir ?? target.profile?.cliConfigDir;
+    const codex = cliHome ? path.join(cliHome, ".codex") : (process.env.CODEX_HOME || path.join(home, ".codex"));
+    const claude = cliHome ? path.join(cliHome, ".claude") : (process.env.CLAUDE_CONFIG_DIR || path.join(home, ".claude"));
+    const archive = path.join(codex, "archived_sessions");
+    if (args[1] === "inspect") {
+      const usage = {
+        codex: { sessions: sessionUsage(path.join(codex, "sessions")), archive: sessionUsage(archive) },
+        claude: { projects: sessionUsage(path.join(claude, "projects")) },
+      };
+      console.log(JSON.stringify(usage, null, 2));
+      if (account?.kind === "codex" && account.environment !== "host") {
+        console.table(codexArchiveFiles(archive).map(({ name, bytes }) => ({ name, bytes })));
+      }
+      return;
+    }
+    if (args[1] !== "clean") throw new Error(say("请使用 sessions inspect 或 sessions clean。", "Use sessions inspect or sessions clean."));
+    if (account?.kind !== "codex" || account.environment === "host") {
+      throw new Error(say("清理需指定隔离的 Codex 本地账号。", "Choose an isolated local Codex account for cleanup."));
+    }
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      throw new Error(say("请在终端中确认清理。", "Run cleanup from an interactive terminal to confirm."));
+    }
+    if (fs.realpathSync(archive) !== path.join(fs.realpathSync(account.cliConfigDir), ".codex", "archived_sessions")) {
+      throw new Error(say("无法确认存档目录属于该账号。", "Cannot verify that the archive belongs to this account."));
+    }
+    const selected = codexArchiveFiles(archive).find(({ name }) => name === args[2]);
+    if (!selected) throw new Error(say("请从 sessions inspect 选择一份可清理的存档。", "Choose an eligible file from sessions inspect."));
+    const prompt = createInterface({ input: process.stdin, output: process.stdout });
+    try {
+      const confirmed = await prompt.question(say(
+        `将永久删除 ${selected.name}（${selected.bytes} 字节）。输入完整文件名确认：`,
+        `Permanently delete ${selected.name} (${selected.bytes} bytes). Enter the full filename to confirm: `,
+      ));
+      if (confirmed !== selected.name) return;
+    } finally {
+      prompt.close();
+    }
+    const lock = await acquireInstanceLock({ dataDir: account.dataDir, userId: account.accountId });
+    if (!lock.acquired) throw new Error(say("账号仍在运行，请先停止。", "Stop the account before cleaning its archive."));
+    try {
+      const commands = execFileSync("ps", ["-A", "-o", "comm="], { encoding: "utf8" });
+      if (commands.split("\n").some((command) => /(?:^|[/\s])codex(?:[-.][^/\s]+)?$/i.test(command.trim()))) {
+        throw new Error(say("检测到 Codex 进程。退出后再清理。", "A Codex process is active. Close it before cleanup."));
+      }
+      const current = codexArchiveFiles(archive).find(({ name }) => name === selected.name);
+      if (!current || current.inode !== selected.inode || current.device !== selected.device || current.updatedAt !== selected.updatedAt
+          || fs.realpathSync(archive) !== path.join(fs.realpathSync(account.cliConfigDir), ".codex", "archived_sessions")) {
+        throw new Error(say("存档在确认后发生变化。", "The archive changed after confirmation."));
+      }
+      fs.unlinkSync(path.join(archive, selected.name));
+      console.log(say(`已删除 ${selected.name}`, `Deleted ${selected.name}`));
+    } finally {
+      await lock.release();
+    }
     return;
   }
 
@@ -707,6 +770,8 @@ async function main() {
   node ~/.nootion/runner.mjs accounts list | login --kind <cli> [--id <id>] [--label <name>] [--start] | connect <id> --url <url> --code <code> | start <id> | stop <id> | delete <id> [--clear-config] | restore
   node ~/.nootion/runner.mjs repos-dir [<path> | --clear]   (set the shared GitHub repositories folder for all agents on this computer)
   node ~/.nootion/runner.mjs profiles   (list isolated Nootion user profiles on this computer)
+  node ~/.nootion/runner.mjs sessions inspect [--profile <id> | --account <id>]
+  node ~/.nootion/runner.mjs sessions clean <archive filename> --account <isolated Codex account>
   node ~/.nootion/runner.mjs add <name> <command> <arguments with {prompt}>   (a command line not listed below)
   node ~/.nootion/runner.mjs [--profile <id> | --account <id>] [--takeover] [--repo </path/to/repo> [--space <name>]] [--kind <kind>]
   nootion-runner --url <https://nootion.example.com> --token <nta_...> --kind <${AGENT_CLI_KINDS.join("|")}> --repo </path/to/repo> [--name <name>] [--capabilities <a,b>]

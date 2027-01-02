@@ -1017,9 +1017,11 @@ export type AgentToolUseStatus = (typeof AGENT_TOOL_USE_STATUSES)[number];
 export const AGENT_TOOL_OUTPUT_STATES = ["captured", "empty", "uncollected"] as const;
 export type AgentToolOutputState = (typeof AGENT_TOOL_OUTPUT_STATES)[number];
 
-/** Before the id of a conversation, where the work of an agent is listed (runningTaskIds): answering takes a place too. */
+/** Before the id of a conversation, where the work of an agent is listed (runningTaskIds). Conversations are counted apart from tasks. */
 export const CHAT_WORK = "chat:";
 export const isChatWork = (id: string) => id.startsWith(CHAT_WORK);
+/** How many tasks and reviews an agent does now, without the conversations it answers. */
+export const tasksRunning = (agent: { runningTaskIds?: string[] }) => (agent.runningTaskIds ?? []).filter((id) => !isChatWork(id)).length;
 
 /** A part of the work as the agent planned it. */
 export interface AgentPlanStep {
@@ -1035,10 +1037,14 @@ export const PLAN_TOOL_ID = "plan";
  * @param use Trace item with optional id and name.
  * @returns True when the item should survive trimming.
  */
+/** Legacy private reasoning records must stay out of exported traces. */
+export const isPublicToolRecord = (use: { id?: string; name?: string }) =>
+  use.name !== "Thinking" || !/^(think|grok-think)/.test(use.id ?? "");
+
 export function keepTraceItem(use: { id?: string; name?: string }): boolean {
   if (use.id === PLAN_TOOL_ID) return true;
   if (use.id?.startsWith("said-")) return true;
-  return use.name === "Thinking" && !use.id?.startsWith("think") && !use.id?.startsWith("grok-think");
+  return use.name === "Thinking" && isPublicToolRecord(use);
 }
 
 /**
@@ -1056,27 +1062,8 @@ export function lastTools<T extends { id?: string; name?: string }>(tools: T[], 
   return tools.filter((use) => keep.has(use));
 }
 
-/** Ordinary tool calls kept in a chat trace, besides the plan and public thoughts. */
-export const CHAT_ORDINARY_TOOLS = 160;
-/** Hard cap on a chat trace, including pinned thoughts, so activity posts stay within the schema. */
+/** Maximum number of updates accepted in one chat activity request. */
 export const CHAT_ACTIVITY_MAX = 200;
-
-/**
- * Chat trace kept for the live view and for the finished reply.
- * Keeps {@link CHAT_ORDINARY_TOOLS} ordinary calls plus the plan and public thoughts.
- * If pinned thoughts still push the trace over {@link CHAT_ACTIVITY_MAX}, oldest items go first and the plan stays.
- * @param tools Full trace in chronological order.
- * @returns Trace that fits the chat activity schema.
- */
-export function capChatTrace<T extends { id?: string; name?: string }>(tools: T[]): T[] {
-  const kept = lastTools(tools, CHAT_ORDINARY_TOOLS);
-  if (kept.length <= CHAT_ACTIVITY_MAX) return kept;
-  const plan = kept.filter((use) => use.id === PLAN_TOOL_ID);
-  const rest = kept.filter((use) => use.id !== PLAN_TOOL_ID);
-  const room = Math.max(0, CHAT_ACTIVITY_MAX - plan.length);
-  const keep = new Set<T>([...plan, ...rest.slice(-room)]);
-  return kept.filter((use) => keep.has(use));
-}
 
 /**
  * A tool a command line used, updated in-place by `id` from "running" -> "success" | "error" | "timeout" | "interrupted".

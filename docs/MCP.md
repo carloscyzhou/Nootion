@@ -177,7 +177,9 @@ with a lower number, what is under way is finished first. Each task has a sessio
 its own, and never sees the others. **1 (or 0) means serial**: one task after the other, in the repository itself, on its current
 branch. A task already begun goes on where it was. In a folder that isn't a git repository there are no worktrees: tasks in it
 are done one after the other. The board shows how many are under way (*2/3*), and on a task that waits, why: its agent does as many
-as it may, or its plan is used up. `agent_list` tells `tasksAtOnce` and `runningTaskIds`.
+as it may, or its plan is used up. `agent_list` tells `tasksAtOnce` and `runningTaskIds`. Conversations
+are counted apart, up to the same number: a full load of tasks never holds up an answer, and a `chat:<id>` in `runningTaskIds` takes
+no task's place. Where a conversation waits for another one, it says so, with a link to it.
 
 **Who reviews.** Whoever gave the task: the person, or the agent that made it. Another agent does only when the giver names it
 (*Reviewer*, `reviewer_agent_id` of `task_create`); the agent that does the work can't choose. Conversations of the same person may
@@ -338,6 +340,12 @@ limit (300 requests a minute, `API_RATE_LIMIT`).
 ### Task execution history
 
 Use `task_get` for the official checklist, `message_thread` for exchanges and `task_tools` for retained public progress, calls and the last reported checklist per agent and round plus the last CLI plan per execution when available. The log keeps up to 200 ordinary records plus pinned public progress. Historical counters may include non-tool events. A task completion does not mark unreported steps done.
+
+The `chat_read` metadata includes `decisionMode`. The conversation owner can change it in the compose toolbar. The default is `ask`.
+
+Owned conversation messages returned by `chat_read` include retained tool records and public progress thoughts in `activity`. The conversation trace has no record-count cap. Raw reasoning is excluded.
+
+On the runner host, `sessions inspect` shows allocated bytes for Codex recordings and Claude project recordings. For an isolated Codex account, `sessions clean` accepts one eligible archived filename and requires typing it in the terminal. Cleanup is limited to archived files older than 30 days and checks for running Codex processes. These commands are local to the runner.
 
 For task activity, `task_get` exposes `activity.heartbeatAt` for the server's last receipt of an execution report and `activity.progressAt` for the last substantive progress. `updatedAt` tracks card changes. A task can have no report yet. The stalled-task threshold is five minutes without a task execution report, measured from claim until the first report.
 

@@ -827,6 +827,13 @@
       "when": 1798860000002,
       "tag": "0119_unselected_repositories",
       "breakpoints": true
+    },
+    {
+      "idx": 118,
+      "version": "6",
+      "when": 1798860000003,
+      "tag": "0120_chat_decision_mode",
+      "breakpoints": true
     }
   ]
 }

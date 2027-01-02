@@ -1006,19 +1006,27 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
       });
     }
     const fallbackCommits = chatId === "new" ? [] : chats.commitsOf(caller, spaceId, chatId);
-    return listWorkspaceChanges(root, { commit: req.query.commit, fallbackCommits, linkedOnly: req.query.summary === "1" });
+    return listWorkspaceChanges(root, { commit: req.query.commit, fallbackCommits, linkedOnly: true, chatId: chatId === "new" ? undefined : chatId });
   });
   app.get<InChat & { Querystring: { projectId?: string; repository?: string; path?: string; commit?: string } }>("/spaces/:spaceId/agents/chats/:chatId/file", async (req) => {
     const root = await chatRoot(req);
     const filePath = req.query.path?.trim();
     if (!filePath) throw new HttpError(400, "path_required", "Query parameter `path` is required.");
-    const caller = inPerson(req, req.params.spaceId);
+    const { chatId, spaceId } = req.params;
+    const caller = inPerson(req, spaceId);
+    let commit = req.query.commit;
+    if (commit) {
+      const fallbackCommits = chatId === "new" ? [] : chats.commitsOf(caller, spaceId, chatId);
+      const changes = await listWorkspaceChanges(root, { commit, fallbackCommits, linkedOnly: true, chatId: chatId === "new" ? undefined : chatId });
+      if (!changes.resolvedCommit) throw new HttpError(404, "commit_not_found", "This commit is not linked to the conversation.");
+      commit = changes.resolvedCommit.id;
+    }
     return {
       file: await openWorkspaceOrRemoteFile(app, {
         viewerId: caller.userId,
         rootDir: root,
         filePath,
-        commit: req.query.commit,
+        commit,
         agentId: chatAgentId(app, req.params.chatId),
       }),
     };

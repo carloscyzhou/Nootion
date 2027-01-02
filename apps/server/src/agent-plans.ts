@@ -4,6 +4,7 @@ import {
   explicitTaskSplit,
   quotaLow,
   quotaOut,
+  tasksRunning,
   type AgentInfo,
   type TaskPlan,
   type TaskPlanInput,
@@ -67,7 +68,7 @@ function instructions(text: string, team: AgentInfo[], named: string[], project:
     name: a.name,
     ...(a.duty ? { duty: a.duty } : {}),
     online: a.status !== "offline",
-    working_on: a.runningTaskIds.length,
+    working_on: tasksRunning(a),
     at_once: a.tasksAtOnce,
   });
   return [

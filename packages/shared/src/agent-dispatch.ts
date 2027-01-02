@@ -1,5 +1,5 @@
 /** Who does a task, with which model and how much thought: by what is left of the plans, and what the task is like. */
-import { agentKindTitle, isBuiltInCli, quotaOut, type AgentInfo, type AgentPlanWindow } from "./agents.js";
+import { agentKindTitle, isBuiltInCli, quotaOut, tasksRunning, type AgentInfo, type AgentPlanWindow } from "./agents.js";
 import { chosenModel, classifyTaskComplexity, lightModel, modelName, modelToRun, recommendModelAndEffort, type TaskComplexity, type TaskTierInput } from "./agent-models.js";
 
 /** At this much, in percent, or less, little is left. */
@@ -301,7 +301,7 @@ export function selectAutoHandoff<A extends AutoHandoffAgent>(
     const picked = chosenModel({ model: run.model, effort: run.effort, tuning: agent.tuning });
     const quotaScore = 0.55 * e5 + 0.35 * e7 + 0.1 * eMin;
     const savingPenalty = eMin <= SAVING ? -20 : 0;
-    const running = agent.runningTaskIds?.length ?? 0;
+    const running = tasksRunning(agent);
     const capacity = Math.max(1, agent.tasksAtOnce ?? 1);
     const loadPenalty = (agent.status === "busy" ? 5 : 0) + Math.min(12, (running / capacity) * 8);
     const strongEffort = ["high", "xhigh", "max", "ultra"].includes(picked.effort);

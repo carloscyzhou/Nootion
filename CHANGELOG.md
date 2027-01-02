@@ -12,6 +12,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI agents: conversations no longer wait for tasks. They are counted apart, and where one waits for another, it links to it.
+  Queued messages are numbered from #1, and a conversation that missed its name gets it with a later answer.
 - Agents write global and project rules when their person asks, in whatever words: the server no longer checks the wording of the message. Versions, roles and the history stay.
 - An agent opens another task card only for work that can be checked on its own and is worth tracking apart (`independent_delivery`, `split_benefit`); otherwise it goes on in the chat or on the card there is. A person may split as they like: with `/split` in a chat, or by creating the tasks proposed to them.
 - AI agents: on a phone a conversation opens on its newest messages, not on its tasks, and is found again where it was left.

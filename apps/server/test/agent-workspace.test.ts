@@ -236,6 +236,18 @@ it("only attributes linked commits to a chat, even with unrelated local edits", 
   expect((await listWorkspaceChanges(repoDir, { linkedOnly: true })).files).toEqual([]);
   const linked = await listWorkspaceChanges(repoDir, { linkedOnly: true, fallbackCommits: [{ id, title: "init" }] });
   expect(linked.files.map((f) => f.path)).toEqual(["src/app.ts"]);
+  fs.writeFileSync(path.join(repoDir, "own.txt"), "this conversation");
+  git("add", "own.txt");
+  git("commit", "-m", "Own change", "-m", "Nootion-Chat: chat-one");
+  const own = git("rev-parse", "HEAD").trim();
+  git("add", "other.txt");
+  git("commit", "-m", "Other change", "-m", "Nootion-Chat: chat-two");
+  const other = git("rev-parse", "HEAD").trim();
+  const scoped = await listWorkspaceChanges(repoDir, { linkedOnly: true, chatId: "chat-one" });
+  expect(scoped.files.map((f) => f.path)).toEqual(["own.txt"]);
+  expect(scoped.commits.map((c) => c.title)).toEqual(["Own change"]);
+  expect((await listWorkspaceChanges(repoDir, { linkedOnly: true, chatId: "chat-one", commit: own })).files).toEqual(scoped.files);
+  await expect(listWorkspaceChanges(repoDir, { linkedOnly: true, chatId: "chat-one", commit: other })).rejects.toMatchObject({ code: "commit_not_found" });
 });
 
 it("lists only a task's commits, and counts lines of untracked files", async () => {

@@ -895,7 +895,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const reviews = said.length
       ? db.select({ id: agentTasks.id }).from(agentTasks).where(and(inArray(agentTasks.id, said), eq(agentTasks.status, "in_review"), inArray(agentTasks.reviewerAgentId, ids))).all().length
       : 0;
-    const count = onTasks(identity.id).filter((t) => t.id !== taskId).length + reviews + said.filter(isChatWork).length;
+    const count = onTasks(identity.id).filter((t) => t.id !== taskId).length + reviews;
     if (count >= limit) throw new HttpError(409, "concurrency_limit_reached", `Agent "${agent.name}" already has ${count} active task(s) (limit: ${limit}).`);
   }
 

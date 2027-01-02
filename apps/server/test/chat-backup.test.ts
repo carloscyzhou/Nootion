@@ -285,6 +285,14 @@ describe("external MCP continuation & chat backup export/import", () => {
       body: `Reviewed [self](/agents?project=${proj}&task=chat&chat=${chat.id}&ref=messages&msgs=${m1.id}) and inline /api/attachments/${att1.id}`,
     });
     expect(r1.status).toBe(200);
+    const trace = Array.from({ length: 205 }, (_, i) => ({
+      id: `record-${i}`, at: new Date().toISOString(), name: "Read", what: `file-${i}`,
+      ...(i === 0 ? { output: "sk-ant-1234567890abcdefghijklmnop" } : {}),
+    }));
+    app.db.update(agentMessages).set({ activity: [
+      ...trace,
+      { id: "think-legacy", at: new Date().toISOString(), name: "Thinking", what: "legacy private stream" },
+    ] }).where(eq(agentMessages.id, r1.message.id)).run();
 
     // Summarize up to m1
     await aliceAgent.api("POST", url(spaceS, `/chats/${chat.id}/summary`), {
@@ -383,6 +391,9 @@ describe("external MCP continuation & chat backup export/import", () => {
     expect(importedNormal.length).toBeGreaterThanOrEqual(2);
     const newM1 = importedNormal[0]!;
     const newR1 = importedNormal[1]!;
+    expect(newR1.activity).toHaveLength(205);
+    expect(newR1.activity?.[0]?.output).not.toContain("sk-ant-1234567890abcdefghijklmnop");
+    expect(newR1.activity?.at(-1)?.id).toBe("record-204");
 
     expect(newM1.id).not.toBe(m1.id);
     expect(newM1.fromType).toBe("human");

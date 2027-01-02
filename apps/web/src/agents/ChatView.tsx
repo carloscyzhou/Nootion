@@ -40,6 +40,7 @@ import {
   CHAT_AUTO_COMPACT_MIN_THRESHOLD,
   CHAT_COMPACT,
   CHAT_WAKEUP_PREFIX,
+  isChatWork,
   CHAT_AUTO_COMPACT_TOKEN_RATIO,
   chosenModel,
   evaluateChatAutoCompact,
@@ -64,6 +65,7 @@ import {
   type ChatAutoCompactMode,
   type ChatAutoCompactUnit,
   type ChatBackupMode,
+  type ChatDecisionMode,
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
@@ -687,9 +689,11 @@ export function messageStates(
   const bySeq = [...messages].sort((a, b) => a.seq - b.seq);
   const byId = new Map(bySeq.map((m) => [m.id, m]));
   const open = unanswered(bySeq);
-  const { now, queued } = turnOf(bySeq, liveReplyToId);
+  const { now, queued: waitingAll } = turnOf(bySeq, liveReplyToId);
+  // Numbered as the queue below the messages is: without the automatic wake-ups nobody sees.
+  const queued = waitingAll.filter((m) => m.fromType === "human");
   const openIds = new Set(open.map((m) => m.id));
-  const mergedOpenCount = now ? open.filter((m) => m.id !== now.id && !queued.some((q) => q.id === m.id)).length : 0;
+  const mergedOpenCount = now ? open.filter((m) => m.id !== now.id && !waitingAll.some((q) => q.id === m.id)).length : 0;
 
   let pending: AgentMessageInfo[] = [];
   for (const m of bySeq) {
@@ -1125,6 +1129,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
 const sendingOf = (draft: string) => `${draft}:sending`;
 const NONE_SENT: OptimisticMessage[] = [];
 const NO_TUNE = {
+  decisionMode: "ask" as ChatDecisionMode,
   backupMode: "off" as ChatBackupMode,
   backupAgentId: null as string | null,
   backupModel: "",
@@ -1399,10 +1404,10 @@ function Conversation({
     },
   });
   const chatStamp = chat
-    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}:${chat.model}:${chat.contextTokens ?? ""}:${chat.contextLimit ?? ""}:${chat.autoCompactMode ?? ""}:${chat.autoCompactThreshold ?? ""}:${chat.autoCompactUnit ?? ""}:${chat.autoCompact?.chars ?? ""}:${chat.autoCompact?.messageCount ?? ""}`
+    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.decisionMode ?? "ask"}:${chat.agentId ?? ""}:${chat.model}:${chat.contextTokens ?? ""}:${chat.contextLimit ?? ""}:${chat.autoCompactMode ?? ""}:${chat.autoCompactThreshold ?? ""}:${chat.autoCompactUnit ?? ""}:${chat.autoCompact?.chars ?? ""}:${chat.autoCompact?.messageCount ?? ""}`
     : "";
   const readStamp = read.data
-    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}:${read.data.chat.model}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.contextLimit ?? ""}:${read.data.chat.autoCompactMode ?? ""}:${read.data.chat.autoCompactThreshold ?? ""}:${read.data.chat.autoCompactUnit ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}:${read.data.chat.autoCompact?.messageCount ?? ""}`
+    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.decisionMode ?? "ask"}:${read.data.chat.agentId ?? ""}:${read.data.chat.model}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.contextLimit ?? ""}:${read.data.chat.autoCompactMode ?? ""}:${read.data.chat.autoCompactThreshold ?? ""}:${read.data.chat.autoCompactUnit ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}:${read.data.chat.autoCompact?.messageCount ?? ""}`
     : "";
   useEffect(() => {
     if (!chat?.id || !read.data || read.isFetching) return;
@@ -1562,9 +1567,12 @@ function Conversation({
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const queuedPeople = queued.filter((m) => m.fromType === "human");
   const openTalks = (chat && mergedTalks[chat.id]) || NO_TALKS;
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
-  const queuedBehind = Boolean(answered && answeringAgent && !answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0);
+  // Only other conversations hold this one up, and only when as many run as the agent answers at once.
+  const queuedBehind = Boolean(answered && answeringAgent && !answeringAgent.runningTaskIds.includes(answered.threadId)
+    && answeringAgent.runningTaskIds.filter(isChatWork).length >= Math.max(1, answeringAgent.tasksAtOnce));
   const activeOtherChat = queuedBehind && (spaceChats.data ?? chats).find(
     (candidate) => candidate.id !== chat?.id && answeringAgent?.runningTaskIds.includes(`chat:${candidate.id}`),
   );
@@ -1588,6 +1596,14 @@ function Conversation({
   const otherReply = otherReceipt && otherTurn.data?.messages.find(
     (message) => message.fromType === "agent" && message.replyToId === otherReceipt.id,
   );
+  const openOtherChat = (other: AgentChatInfo) => setParams((params) => {
+    const next = new URLSearchParams(params);
+    next.set("chat", other.id);
+    next.delete("task");
+    if (other.projectId) next.set("project", other.projectId);
+    else next.delete("project");
+    return next;
+  });
   const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
@@ -1790,6 +1806,7 @@ function Conversation({
             body: {
               projectId,
               repository,
+              decisionMode: begun.decisionMode,
               agentId: agent!.id,
               backupMode: normalizeChatBackupMode(begun),
               backupAgentId: begun.backupAgentId,
@@ -1801,6 +1818,7 @@ function Conversation({
             },
           });
           id = made.id;
+          setBegun((now) => ({ ...now, decisionMode: "ask" }));
           if (normalizeChatBackupMode(begun) !== "off" || begun.backupAgentId || begun.backupModel || begun.backupEffort) {
             setBegun((now) => ({ ...now, backupMode: "off", backupAgentId: null, backupModel: "", backupEffort: "" }));
           }
@@ -2403,14 +2421,7 @@ function Conversation({
                           message={otherReceipt}
                           tasks={otherTurn.data?.tasks[otherReceipt.id] ?? NO_TASKS}
                           reply={otherReply}
-                          onOpenChat={() => setParams((params) => {
-                            const next = new URLSearchParams(params);
-                            next.set("chat", otherChat.id);
-                            next.delete("task");
-                            if (otherChat.projectId) next.set("project", otherChat.projectId);
-                            else next.delete("project");
-                            return next;
-                          })}
+                          onOpenChat={() => openOtherChat(otherChat)}
                           chatTitle={otherChat.title}
                         />
                       )}
@@ -2423,14 +2434,25 @@ function Conversation({
                             ) : (
                               <span className="truncate font-medium text-ink">{answeringAgent.name}</span>
                             )}
+                            {activeOtherChat && (
+                              <button
+                                type="button"
+                                className="min-w-0 truncate rounded font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                                title={activeOtherChat.title}
+                                onClick={() => openOtherChat(activeOtherChat)}
+                                data-chat-behind={activeOtherChat.id}
+                              >
+                                {activeOtherChat.title || t("agents.chat.new")}
+                              </button>
+                            )}
                             {(states.human.get(answered.id)?.mergedCount ?? 0) > 0 && (
                               <span className="truncate text-xs text-dim" data-chat-merging>
                                 {t("agents.chat.merging", { count: states.human.get(answered.id)!.mergedCount! })}
                               </span>
                             )}
-                            {queued.length > 0 && (
+                            {queuedPeople.length > 0 && (
                               <span className="truncate text-xs text-dim tabular-nums" data-chat-queue-ahead>
-                                {t("agents.chat.queueAhead", { count: queued.length })}
+                                {t("agents.chat.queueAhead", { count: queuedPeople.length })}
                               </span>
                             )}
                           </div>
@@ -2527,9 +2549,9 @@ function Conversation({
                     setQueueNotice(null);
                   }}
                 />
-                {chat && queued.filter((m) => m.fromType === "human").length > 0 && (
+                {chat && queuedPeople.length > 0 && (
                   <PendingQueueBar
-                    items={queued.filter((m) => m.fromType === "human")}
+                    items={queuedPeople}
                     busy={queueAct.isPending}
                     room={AGENT_MAX_FILES - files.items.length}
                     onRecall={(m) => void recall(m)}
@@ -2639,6 +2661,17 @@ function Conversation({
                         backupModel={set.backupModel ?? ""}
                         backupEffort={set.backupEffort ?? ""}
                         onChange={tune}
+                      />
+                      <Picker
+                        label={t("agents.chat.decision")}
+                        chip
+                        className="shrink-0"
+                        options={[
+                          { value: "ask", label: t("agents.chat.decision.ask") },
+                          { value: "autonomous", label: t("agents.chat.decision.autonomous") },
+                        ]}
+                        value={set.decisionMode ?? "ask"}
+                        onChange={([value]) => tune({ decisionMode: value === "autonomous" ? "autonomous" : "ask" })}
                       />
                       {hasActiveTurn && <SendMode mode={mode} onChange={(next) => setMode(() => next)} />}
                     </>
@@ -3631,7 +3664,7 @@ export const Said = memo(function Said({
             {humanState.status === "queued" && (
               <span className="inline-flex items-center gap-1 whitespace-nowrap text-warn tabular-nums" data-chat-queued>
                 <ListEnd size={12} className="shrink-0" aria-hidden />
-                {humanState.queuePosition && humanState.queuePosition > 1
+                {humanState.queuePosition
                   ? t("agents.chat.status.queuedAt", { position: humanState.queuePosition })
                   : t("agents.chat.queued")}
               </span>

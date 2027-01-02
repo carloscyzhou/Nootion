@@ -6,6 +6,7 @@ import {
   extraUsageCents,
   intlLocale,
   isChatWork,
+  tasksRunning,
   isKnownKind,
   leftOf,
   quotaLow,
@@ -123,10 +124,10 @@ export const holdsBack = (agent: AgentInfo) => !agent.paused && (outOf(agent) ||
 
 /** How many of the tasks and reviews a command line does at once it does now, as "2/3"; empty for a conversation, and while it is away. */
 export const loadOf = (agent: AgentInfo): string =>
-  agent.scope === "global" && !agent.parentAgentId && agent.status !== "offline" ? `${agent.runningTaskIds.length}/${agent.tasksAtOnce}` : "";
+  agent.scope === "global" && !agent.parentAgentId && agent.status !== "offline" ? `${tasksRunning(agent)}/${agent.tasksAtOnce}` : "";
 
 /** It does as many as it may: more wait until one is over. */
-export const isFull = (agent: AgentInfo) => agent.status !== "offline" && agent.runningTaskIds.length >= agent.tasksAtOnce;
+export const isFull = (agent: AgentInfo) => agent.status !== "offline" && tasksRunning(agent) >= agent.tasksAtOnce;
 
 /** It answers in a conversation now. */
 export const isChatting = (agent: AgentInfo) => !agent.paused && agent.status !== "offline" && agent.runningTaskIds.some(isChatWork);

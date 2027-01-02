@@ -285,6 +285,7 @@ export async function listWorkspaceChanges(
     fallbackCommits?: TaskCommit[];
     fallbackBranch?: string | null;
     linkedOnly?: boolean;
+    chatId?: string;
     preferFallbackCommit?: boolean;
     /** Only the commits this task recorded: unrelated repository history stays off the list. */
     taskCommitsOnly?: boolean;
@@ -318,20 +319,38 @@ export async function listWorkspaceChanges(
 
   const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || opts.fallbackBranch || null;
   const offset = opts.historyOffset ?? 0;
-  const base = offset ? null : await findBaseRef(resolvedRoot, branch);
-  const logArgs = opts.projectHistory
-    ? ["--all", `--skip=${offset}`, `-${PROJECT_COMMIT_PAGE_SIZE + 1}`]
-    : ["--no-merges", ...(base ? [`${base}..HEAD`] : []), "-20"];
-  let logRaw = (await tryGit(resolvedRoot, ["log", "--format=%h%x09%s", ...logArgs])) ?? "";
-  if (!logRaw.trim() && base && !opts.projectHistory) {
-    // Branch has no commits ahead of base (e.g. just merged or freshly branched): still expose recent branch history.
-    logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", "-20"])) ?? "";
-  }
-  const gitCommits = logRaw.split("\n").map(parseCommitLine).filter((c): c is TaskCommit => Boolean(c));
-  const nextHistoryOffset = gitCommits.length > PROJECT_COMMIT_PAGE_SIZE ? offset + PROJECT_COMMIT_PAGE_SIZE : undefined;
-  if (nextHistoryOffset !== undefined) gitCommits.pop();
-  if (opts.projectHistory && offset > 0 && !commit) {
-    return { available: true, rootLabel, branch, commits: gitCommits, files: [], nextHistoryOffset };
+  const base = offset || opts.linkedOnly ? null : await findBaseRef(resolvedRoot, branch);
+
+  let gitCommits: TaskCommit[];
+  let nextHistoryOffset: number | undefined;
+  if (opts.linkedOnly) {
+    const raw = opts.chatId ? await tryGit(resolvedRoot, [
+      "log", "--all", "HEAD", "-30", "--fixed-strings", `--grep=Nootion-Chat: ${opts.chatId}`,
+      "--format=%h%x09%s%x09%(trailers:key=Nootion-Chat,valueonly,separator=%x2C)",
+    ]) : null;
+    gitCommits = (raw ?? "").split("\n").flatMap((line) => {
+      const trailerAt = line.lastIndexOf("\t");
+      if (trailerAt < 0 || !line.slice(trailerAt + 1).split(",").includes(opts.chatId!)) return [];
+      const info = parseCommitLine(line.slice(0, trailerAt));
+      return info ? [info] : [];
+    });
+  } else {
+    const logArgs = opts.projectHistory
+      ? ["--all", `--skip=${offset}`, `-${PROJECT_COMMIT_PAGE_SIZE + 1}`]
+      : ["--no-merges", ...(base ? [`${base}..HEAD`] : []), "-20"];
+    let raw = (await tryGit(resolvedRoot, ["log", "--format=%h%x09%s", ...logArgs])) ?? "";
+    if (!raw.trim() && base && !opts.projectHistory) {
+      // Branch has no commits ahead of base (e.g. just merged or freshly branched): still expose recent branch history.
+      raw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", "-20"])) ?? "";
+    }
+    gitCommits = raw.split("\n").map(parseCommitLine).filter((item): item is TaskCommit => item !== null);
+    if (gitCommits.length > PROJECT_COMMIT_PAGE_SIZE) {
+      nextHistoryOffset = offset + PROJECT_COMMIT_PAGE_SIZE;
+      gitCommits.pop();
+    }
+    if (opts.projectHistory && offset > 0 && !commit) {
+      return { available: true, rootLabel, branch, commits: gitCommits, files: [], nextHistoryOffset };
+    }
   }
 
   const validFallbackCommits: TaskCommit[] = [];
@@ -348,8 +367,12 @@ export async function listWorkspaceChanges(
 
   // An answer cannot claim another turn's working tree or the repository HEAD.
   if (opts.linkedOnly) {
-    const linked = validFallbackCommits[0];
-    if (!linked) return { available: true, rootLabel, branch, commits: [], files: [] };
+    const selected = commit;
+    const linked = selected ? mergedCommits.find((entry) => sameCommitId(entry.id, selected)) : mergedCommits[0];
+    if (!linked) {
+      if (commit) throw new HttpError(404, "commit_not_found", "This commit is not linked to the conversation.");
+      return { available: true, rootLabel, branch, commits: [], files: [] };
+    }
     commit = linked.id;
   }
   // A task lists only the commits it recorded; a commit outside that list is ignored.
@@ -400,7 +423,7 @@ export async function listWorkspaceChanges(
     parseNumstat((await tryGit(resolvedRoot, ["show", "--first-parent", "--format=", "--numstat", commitId])) ?? "");
   };
 
-  const porcelain = (await tryGit(resolvedRoot, ["status", "--porcelain"])) ?? "";
+  const porcelain = opts.linkedOnly ? "" : (await tryGit(resolvedRoot, ["status", "--porcelain"])) ?? "";
   const hasUncommitted = porcelain.trim().length > 0;
   let diffMode: WorkspaceDiffMode = "working";
   let resolvedCommit: TaskCommit | null = null;
@@ -447,7 +470,7 @@ export async function listWorkspaceChanges(
     available: true,
     rootLabel,
     branch,
-    commits: opts.linkedOnly || opts.taskCommitsOnly ? validFallbackCommits : mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
+    commits: opts.taskCommitsOnly ? validFallbackCommits : mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
     nextHistoryOffset,
     files: [...fileMap.values()].slice(0, MAX_FILES),
     diffMode,

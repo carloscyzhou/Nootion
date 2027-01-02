@@ -23,12 +23,12 @@ import {
   mergeChatMentionRef,
   modelContextLimit,
   quotaOut,
-  capChatTrace,
   leastLeft,
   modelName,
   normalizeChatAutoCompactConfig,
   normalizeChatBackupMode,
   redactSecrets,
+  isPublicToolRecord,
   selectAutoHandoff,
   t,
   tIn,
@@ -400,6 +400,16 @@ export function createAgentChats(app: FastifyInstance) {
   const collab = app.agentCollab;
   /** In-memory live thinking/tool activity per active chat turn, cleared once persisted onto the reply message. */
   const liveActivity = new Map<string, AgentChatActivity>();
+  const keepInterruptedActivity = (chatId: string, cause: string, now: Date) => {
+    const live = liveActivity.get(chatId);
+    if (!live?.replyToId || !live.tools.length) return;
+    const activity = live.tools.map((tool) => tool.status === "running" || !tool.status
+      ? { ...tool, status: "interrupted" as const, statusReason: cause, finishedAt: now.toISOString() }
+      : tool,
+    );
+    db.update(agentMessages).set({ activity })
+      .where(and(eq(agentMessages.id, live.replyToId), eq(agentMessages.threadId, threadOf(chatId)))).run();
+  };
   /** In-memory unresponsive alert state per active waiting chat turn, cleared on recovery or turn settlement. */
   const unresponsiveState = new Map<string, { info: AgentUnresponsiveInfo; replyToId: string }>();
   /** Short-lived client idempotency key -> messageId map to prevent duplicate messages on retry. */
@@ -746,6 +756,7 @@ export function createAgentChats(app: FastifyInstance) {
       spaceId: chat.spaceId,
       projectId: chat.projectId,
       readOnly: true,
+      decisionMode: chat.decisionMode,
       title: clean(chat.title).trim() || chat.createdAt.toISOString().slice(0, 16).replace("T", " ") + " UTC",
       ...(owner ? { ownerName: owner.name, ownerAvatar: owner.avatar } : {}),
       agentId: null,
@@ -774,6 +785,28 @@ export function createAgentChats(app: FastifyInstance) {
 
   const DEFAULT_CHAT_PAGE_LIMIT = 30;
   const clampChatLimit = (limit?: number) => Math.max(1, Math.min(200, Math.round(limit ?? DEFAULT_CHAT_PAGE_LIMIT) || DEFAULT_CHAT_PAGE_LIMIT));
+
+  const linkedChatTasks = (caller: AgentCaller, spaceId: string, id: string): AgentTaskInfo[] => db
+    .selectDistinct({ id: agentTasks.id })
+    .from(agentTasks)
+    .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
+    .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTaskChats.chatId, id)))
+    .orderBy(asc(agentTasks.createdAt))
+    .all()
+    .map((task) => collab.getTask(spaceId, task.id, caller));
+
+  /** Still named by its first sentence: neither its agent nor a person gave it a name. */
+  const hasDefaultTitle = (chat: Row): boolean => {
+    if (!chat.title) return true;
+    const first = db
+      .select({ body: agentMessages.body })
+      .from(agentMessages)
+      .where(and(eq(agentMessages.threadId, threadOf(chat.id)), eq(agentMessages.fromType, "human")))
+      .orderBy(asc(agentMessages.seq))
+      .limit(1)
+      .get();
+    return chat.title === firstTitle(first?.body ?? "");
+  };
 
   function turnFields(id: string) {
     return db.select({
@@ -1342,6 +1375,15 @@ export function createAgentChats(app: FastifyInstance) {
           recipientName: m.toAgentId ? (ownAgentNames.get(m.toAgentId) ?? null) : null,
           kind: m.kind,
           body: isPeer ? shared!.cleanText(m.body) : m.body,
+          ...(!isPeer && m.activity?.length ? { activity: m.activity.filter(isPublicToolRecord).map((tool) => ({
+            ...tool,
+            name: redactSecrets(tool.name),
+            what: redactSecrets(tool.what),
+            ...(tool.statusReason ? { statusReason: redactSecrets(tool.statusReason) } : {}),
+            ...(tool.input ? { input: redactSecrets(tool.input) } : {}),
+            ...(tool.output ? { output: redactSecrets(tool.output) } : {}),
+            ...(tool.steps ? { steps: tool.steps.map((step) => ({ ...step, title: redactSecrets(step.title) })) } : {}),
+          })) } : {}),
           files: agentFilesOf(db, m.fileIds),
           attachmentUrl: m.attachmentUrl,
           replyToId: m.replyToId,
@@ -1367,6 +1409,7 @@ export function createAgentChats(app: FastifyInstance) {
       return {
         chat: { ...base, agents: agentsList, ...(isPeer ? {} : { compactionDriver: driver }) },
         messages,
+        ...(!isPeer && !input.ref ? { allTasks: linkedChatTasks(caller, spaceId, id) } : {}),
         total,
         hasMore: page.hasMore,
         oldestSeq: page.oldestSeq,
@@ -1523,7 +1566,7 @@ export function createAgentChats(app: FastifyInstance) {
         }
         return result;
       });
-      if (compactChanged || modelChanged || agentChanged || titleChanged) {
+      if (compactChanged || modelChanged || agentChanged || titleChanged || input.decisionMode !== undefined) {
         app.liveEvents?.notifyAgentsChanged(spaceId);
       }
 
@@ -1575,14 +1618,7 @@ export function createAgentChats(app: FastifyInstance) {
     /** A name found by its agent, instead of the first sentence: never of one a person named. */
     name(caller: AgentCaller, spaceId: string, id: string, title: string): AgentChatInfo {
       const chat = answered(caller, spaceId, id);
-      const first = db
-        .select({ body: agentMessages.body })
-        .from(agentMessages)
-        .where(and(eq(agentMessages.threadId, threadOf(id)), eq(agentMessages.fromType, "human")))
-        .orderBy(asc(agentMessages.seq))
-        .limit(1)
-        .get();
-      if (chat.title && chat.title !== firstTitle(first?.body ?? "")) return toInfo(chat);
+      if (!hasDefaultTitle(chat)) return toInfo(chat);
       const named = toInfo(db.update(agentChats).set({ title, updatedAt: new Date() }).where(eq(agentChats.id, id)).returning().get());
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return named;
@@ -1697,20 +1733,7 @@ export function createAgentChats(app: FastifyInstance) {
           (tasks[message.id] ??= []).push(collab.getTask(spaceId, taskId, caller));
         }
       }
-      const allLinked = db
-        .select({ id: agentTasks.id })
-        .from(agentTasks)
-        .innerJoin(agentTaskChats, eq(agentTaskChats.taskId, agentTasks.id))
-        .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTaskChats.chatId, id)))
-        .orderBy(asc(agentTasks.createdAt))
-        .all();
-      const seenAll = new Set<string>();
-      const allTasks: AgentTaskInfo[] = [];
-      for (const link of allLinked) {
-        if (seenAll.has(link.id)) continue;
-        seenAll.add(link.id);
-        allTasks.push(collab.getTask(spaceId, link.id, caller));
-      }
+      const allTasks = linkedChatTasks(caller, spaceId, id);
       const runningTasksCount = allTasks.filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
       const threadRows = db
@@ -1836,6 +1859,7 @@ export function createAgentChats(app: FastifyInstance) {
         ).now;
         const switchedAwayBefore = Boolean(busy && answeringBefore?.toAgentId && answeringBefore.toAgentId !== chat.agentId);
         if ((!busy || mode === "interrupt" || replaceId) && !switchedAwayBefore) {
+          if (busy) keepInterruptedActivity(id, "human_steer", now);
           liveActivity.delete(id);
           unresponsiveState.delete(id);
         }
@@ -2106,6 +2130,7 @@ export function createAgentChats(app: FastifyInstance) {
       const requestedSkills = requestedSkillsOf(app.skills, chat.ownerUserId, turnTexts);
       return {
         chat: toInfo(chat),
+        untitled: hasDefaultTitle(chat),
         recentQuestions,
         pendingIds: pending.filter((m) => caller.type === "agent" && m.toAgentId === caller.agentId && !isArchivedFor(chat.ownerUserId, chat.id)).map((m) => m.id),
         checkpoint: tools?.slice(-15).map((t) => [t.status, t.name, t.what, t.steps].map((v) => typeof v === "object" ? JSON.stringify(v) : v).join(" ")).join("\n").slice(-3000),
@@ -2368,33 +2393,46 @@ export function createAgentChats(app: FastifyInstance) {
       // Late telemetry from a withdrawn turn must not overwrite its successor.
       if (input.replyToId && !db.select({ id: agentMessages.id }).from(agentMessages)
         .where(and(eq(agentMessages.id, input.replyToId), eq(agentMessages.threadId, threadOf(id)))).get()) return { ok: true, count: 0 };
-      const prevActivity = liveActivity.get(id);
-      const prev = prevActivity?.tools ?? [];
-      const byId = new Map<string, number>();
-      const merged: AgentToolUse[] = prev.map((t, idx) => {
-        if (t.id) byId.set(t.id, idx);
-        return { ...t };
-      });
+      const current = liveActivity.get(id);
+      const sameTurn = !input.replyToId || !current?.replyToId || current.replyToId === input.replyToId;
+      const prevActivity = sameTurn ? current : undefined;
+      const target = input.messageId ? db.select({
+        activity: agentMessages.activity,
+        id: agentMessages.id,
+        replyToId: agentMessages.replyToId,
+      }).from(agentMessages).where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id)))).get() : undefined;
+      if (input.messageId && (!target || (input.replyToId && target.id !== input.replyToId && target.replyToId !== input.replyToId))) {
+        return { ok: true, count: 0 };
+      }
+      if (!target && input.replyToId && current?.replyToId !== input.replyToId) {
+        const turns = turnFields(id);
+        const active = chatTurnOf(turns, current?.replyToId).now;
+        const reported = unanswered(turns).find((turn) => turn.id === input.replyToId);
+        if (!reported || (active && reported.seq < active.seq)) return { ok: true, count: 0 };
+      }
+      const merged = [...(target?.activity ?? prevActivity?.tools ?? [])];
+      const keyOfTool = (tool: AgentToolUse) => tool.id ?? JSON.stringify([tool.at, tool.name, tool.what]);
+      const byId = new Map(merged.map((tool, idx) => [keyOfTool(tool), idx]));
       let toolsChanged = false;
       for (const item of input.tools) {
         const clean: AgentToolUse = {
           at: item.at,
-          name: item.name,
-          what: item.what,
+          name: redactSecrets(item.name).slice(0, 80),
+          what: redactSecrets(item.what).slice(0, 200),
           ...(item.id ? { id: item.id } : {}),
           ...(item.status ? { status: item.status } : {}),
-          ...(item.statusReason !== undefined ? { statusReason: item.statusReason } : {}),
+          ...(item.statusReason !== undefined ? { statusReason: item.statusReason === null ? null : redactSecrets(item.statusReason).slice(0, 120) } : {}),
           ...(item.exitCode !== undefined ? { exitCode: item.exitCode } : {}),
           ...(item.outputState ? { outputState: item.outputState } : {}),
           ...(item.startedAt ? { startedAt: item.startedAt } : {}),
           ...(item.finishedAt !== undefined ? { finishedAt: item.finishedAt } : {}),
           ...(item.durationMs !== undefined ? { durationMs: item.durationMs } : {}),
-          ...(item.input !== undefined ? { input: item.input } : {}),
-          ...(item.output !== undefined ? { output: item.output } : {}),
+          ...(item.input !== undefined ? { input: redactSecrets(item.input).slice(0, item.input.length) } : {}),
+          ...(item.output !== undefined ? { output: redactSecrets(item.output).slice(0, item.output.length) } : {}),
           ...(item.truncated !== undefined ? { truncated: item.truncated } : {}),
-          ...(item.steps ? { steps: item.steps } : {}),
+          ...(item.steps ? { steps: item.steps.map((step) => ({ ...step, title: redactSecrets(step.title).slice(0, 200) })) } : {}),
         };
-        const existingIdx = clean.id ? byId.get(clean.id) : undefined;
+        const existingIdx = byId.get(keyOfTool(clean));
         if (existingIdx !== undefined) {
           const cur = merged[existingIdx]!;
           const next: AgentToolUse = {
@@ -2417,27 +2455,25 @@ export function createAgentChats(app: FastifyInstance) {
           merged[existingIdx] = next;
         } else {
           toolsChanged = true;
-          if (clean.id) byId.set(clean.id, merged.length);
+          byId.set(keyOfTool(clean), merged.length);
           merged.push(clean);
         }
       }
-      const trimmed = capChatTrace(merged);
-      if (input.last) {
-        const finalized = trimmed.map((t) =>
-          t.status === "running" || !t.status
-            ? { ...t, status: "success" as const, finishedAt: t.finishedAt ?? input.at }
-            : t,
-        );
-        if (input.messageId && finalized.length) {
-          db.update(agentMessages)
-            .set({ activity: finalized })
-            .where(and(eq(agentMessages.id, input.messageId), eq(agentMessages.threadId, threadOf(id))))
-            .run();
+      if (target || input.last) {
+        const tools = input.last ? merged.map((tool) =>
+          tool.status === "running" || !tool.status
+            ? { ...tool, status: "success" as const, finishedAt: tool.finishedAt ?? input.at }
+            : tool,
+        ) : merged;
+        if (target && tools.length) {
+          db.update(agentMessages).set({ activity: tools }).where(eq(agentMessages.id, target.id)).run();
         }
-        liveActivity.delete(id);
-        unresponsiveState.delete(id);
+        if (input.last && sameTurn) {
+          liveActivity.delete(id);
+          unresponsiveState.delete(id);
+        }
         app.liveEvents?.notifyAgentsChanged(spaceId);
-        return { ok: true, count: finalized.length };
+        return { ok: true, count: tools.length };
       }
       const clampedAt = new Date(Math.min(Date.parse(input.at) || now.getTime(), now.getTime())).toISOString();
       const prevProgressAt = prevActivity?.progressAt ?? (prevActivity?.tools.length ? prevActivity.at : undefined);
@@ -2452,7 +2488,7 @@ export function createAgentChats(app: FastifyInstance) {
         unresponsiveState.delete(id);
         const owner = db.select({ locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get();
         const locale = (owner?.locale ?? "zh") as Locale;
-        const progressText = describeToolsProgress(trimmed, locale);
+        const progressText = describeToolsProgress(merged, locale);
         const recId = `chat-rec-${createHash("sha256").update(`${id}:${stalled.replyToId}:${stalled.info.since}`).digest("hex").slice(0, 24)}`;
         insertChatStatusMessage(chat, recId, tIn(locale, "agents.chat.recoveredNote", { progress: progressText }), now);
       }
@@ -2463,11 +2499,11 @@ export function createAgentChats(app: FastifyInstance) {
         ...(nextProgressAt ? { progressAt: nextProgressAt } : {}),
         heartbeatAt: clampedAt,
         ...(currentStalled ? { unresponsive: currentStalled } : {}),
-        tools: trimmed,
+        tools: merged,
         ...(replyToId ? { replyToId } : {}),
       });
       app.liveEvents?.notifyAgentsChanged(spaceId);
-      return { ok: true, count: trimmed.length };
+      return { ok: true, count: merged.length };
     },
 
     /**
@@ -2480,7 +2516,7 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       if (!live?.tools.length) return;
       const nowIso = now.toISOString();
-      const finalized = capChatTrace(live.tools).map((tool) =>
+      const finalized = live.tools.map((tool) =>
         tool.status === "running" || !tool.status
           ? { ...tool, status: "success" as const, finishedAt: tool.finishedAt ?? nowIso }
           : tool,
@@ -2659,9 +2695,10 @@ export function createAgentChats(app: FastifyInstance) {
       // promote: withdraw old queued row and re-post as immediate interrupting message so runner preempts right away.
       if (!chat.agentId) throw new HttpError(409, "no_agent", "Choose who answers first.");
       const interruptAfterSeq = chatTurnOf(all, live?.replyToId).now?.seq ?? null;
-      liveActivity.delete(id);
-      unresponsiveState.delete(id);
       const promoted = db.transaction(() => {
+        keepInterruptedActivity(id, "human_steer", now);
+        liveActivity.delete(id);
+        unresponsiveState.delete(id);
         db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();
         const address = chatAddressOf(collab.mentionedIn(spaceId, target.body), chat.agentId!, teamOf(chat.ownerUserId, spaceId).map((agent) => agent.id));
         const message = collab.sendMessage(

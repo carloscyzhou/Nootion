@@ -13,8 +13,6 @@ import {
   CHAT_WAKEUP_PREFIX,
   evaluateChatAutoCompact,
   isQuotaThresholdReached,
-  capChatTrace,
-  CHAT_ACTIVITY_MAX,
   lightModel,
   modelContextLimit,
   PLAN_TOOL_ID,
@@ -315,6 +313,8 @@ export class AgentRunner {
   private answering = false;
   /** Conversations being answered now. Different conversations run together, up to `tasksAtOnce`. */
   private readonly answeringThreads = new Set<string>();
+  /** Conversations whose name is being found. */
+  private readonly naming = new Set<string>();
   private pumpingAnswers = false;
   private reading: Promise<void> | null = null;
   private readAgain = false;
@@ -1311,9 +1311,9 @@ export class AgentRunner {
     return agents.some((a) => a.id === message.fromAgentId && a.ownerUserId === me.ownerUserId);
   }
 
-  /** How many more conversations can start beside the work already running. */
+  /** How many more conversations can start. Tasks are counted apart: a full load of them never holds up an answer. */
   private chatRoom(): number {
-    const busy = new Set([...this.slots.keys(), ...this.answeringThreads]);
+    const busy = new Set([...[...this.slots.values()].filter((s) => s.kind === "chat").map((s) => s.taskId), ...this.answeringThreads]);
     return Math.max(1, this.tasksAtOnce) - busy.size;
   }
 
@@ -1415,7 +1415,7 @@ export class AgentRunner {
     let folder: string | null = null;
     try {
       if (message.threadId.startsWith("chat:")) {
-        // Someone waits for it: it takes a place, but never waits for one itself. No new task begins in that place meanwhile.
+        // Conversations run beside the tasks and take none of their places.
         const abort = new AbortController();
         this.slots.set(message.threadId, { taskId: message.threadId, chatMessageIds: [message.id], title: `${message.senderName}: ${short(message.body)}`, kind: "chat", dir: "", abort });
         const tell = () => void this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
@@ -1594,6 +1594,7 @@ export class AgentRunner {
     // Track live thinking & tool calls during this chat turn with serialized leading+trailing flush (<=400ms cooldown).
     const liveTools: AgentToolUse[] = [];
     const liveById = new Map<string, number>();
+    const changedTools = new Set<number>();
     let liveDirty = false;
     let liveFlushedOnce = false;
     let liveLastFlushAt = 0;
@@ -1610,27 +1611,40 @@ export class AgentRunner {
       liveLastFlushAt = Date.now();
       const nowIso = new Date().toISOString();
       const progressed = Boolean(liveProgressAt && liveProgressAt !== liveProgressSent);
-      if (progressed) liveProgressSent = liveProgressAt;
-      try {
-        await this.api("POST", `${chatUrl}/activity`, {
-          at: nowIso,
-          ...(progressed && liveProgressAt ? { progressAt: liveProgressAt } : {}),
-          substantive: progressed,
-          tools: capChatTrace(liveTools).filter((tool) => tool.name.trim()),
-          last,
-          replyToId: message.id,
-          ...(messageId ? { messageId } : {}),
-        });
-      } catch (err) {
-        // Restore dirty flag on transient network/5xx errors so progress flushes after reconnect.
-        if (!last && !(err instanceof HttpStatusError && err.status < 500)) {
-          liveDirty = true;
-          scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
-        } else if (!last) {
-          this.log("warn", `Couldn't report conversation progress: ${short((err as Error).message)}`);
-        } else {
-          this.log("warn", `Couldn't keep the conversation process: ${short((err as Error).message)}`);
+      const progressAt = liveProgressAt;
+      // Bound each request even when the CLI emits many updates at once.
+      do {
+        const indices = [...changedTools].slice(0, 20);
+        const tools = indices.map((i) => liveTools[i]!);
+        for (const i of indices) changedTools.delete(i);
+        try {
+          await this.api("POST", `${chatUrl}/activity`, {
+            at: nowIso,
+            ...(progressed && progressAt ? { progressAt } : {}),
+            substantive: progressed,
+            tools,
+            last: last && changedTools.size === 0,
+            replyToId: message.id,
+            ...(messageId ? { messageId } : {}),
+          });
+          if (progressed) liveProgressSent = progressAt;
+        } catch (err) {
+          if (!last && !(err instanceof HttpStatusError && err.status < 500)) {
+            // Updates may have arrived while the request was in flight. Retry their latest values in order.
+            const pending = [...changedTools];
+            changedTools.clear();
+            for (const i of [...indices, ...pending]) changedTools.add(i);
+            liveDirty = true;
+            scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
+          } else {
+            this.log("warn", `Couldn't keep the conversation process: ${short((err as Error).message)}`);
+          }
+          return;
         }
+      } while (last && changedTools.size);
+      if (changedTools.size) {
+        liveDirty = true;
+        scheduleChatFlush(CHAT_FLUSH_COOLDOWN_MS);
       }
     };
     const scheduleChatFlush = (delayMs = CHAT_FLUSH_COOLDOWN_MS) => {
@@ -1705,6 +1719,7 @@ export class AgentRunner {
       }
       let statusChanged = idx === undefined;
       if (idx !== undefined) {
+        changedTools.add(idx);
         const cur = liveTools[idx]!;
         const startedMs = Date.parse(cur.startedAt ?? cur.at);
         const isDone = update.status && update.status !== "running";
@@ -1724,7 +1739,7 @@ export class AgentRunner {
           startedAt: nowIso,
           name: update.name,
           what: update.what,
-          ...(update.id ? { id: update.id } : {}),
+          id: update.id ?? randomUUID(),
           ...(update.status ? { status: update.status } : {}),
           ...(update.statusReason !== undefined ? { statusReason: update.statusReason } : {}),
           ...(update.exitCode !== undefined ? { exitCode: update.exitCode } : {}),
@@ -1734,15 +1749,9 @@ export class AgentRunner {
           ...(update.truncated !== undefined ? { truncated: update.truncated } : {}),
           ...(update.steps ? { steps: update.steps } : {}),
         };
-        if (entry.id) liveById.set(entry.id, liveTools.length);
+        if (update.id) liveById.set(update.id, liveTools.length);
+        changedTools.add(liveTools.length);
         liveTools.push(entry);
-        if (liveTools.length > CHAT_ACTIVITY_MAX) {
-          liveTools.splice(0, liveTools.length, ...capChatTrace(liveTools));
-          liveById.clear();
-          liveTools.forEach((item, i) => {
-            if (item.id) liveById.set(item.id, i);
-          });
-        }
       }
       liveDirty = true;
       liveProgressAt = nowIso;
@@ -1954,12 +1963,17 @@ export class AgentRunner {
         this.setTaskSession(this.config.kind, sessionKey, JSON.stringify(session));
       } else session = null;
     } catch (err) {
-      if (signal.aborted || err instanceof QuotaError) {
-        const at = new Date().toISOString();
-        for (const [i, u] of liveTools.entries()) if (u.status === "running") liveTools[i] = { ...u, status: "interrupted", statusReason: signal.aborted ? "human_steer" : "quota_exhausted", finishedAt: at };
-        // What it had done stays with the question it was for.
-        await flushChatActivity(true, message.id);
+      const at = new Date().toISOString();
+      const status = signal.aborted || err instanceof QuotaError ? "interrupted" : "error";
+      const reason = signal.aborted ? "human_steer" : err instanceof QuotaError ? "quota_exhausted" : "cli_error";
+      for (const [i, tool] of liveTools.entries()) {
+        if (tool.status !== "running") continue;
+        liveTools[i] = { ...tool, status, statusReason: reason, finishedAt: at };
+        changedTools.add(i);
       }
+      // A failed or interrupted turn still keeps the process with the question.
+      if (signal.aborted) void flushChatActivity(true, message.id);
+      else await flushChatActivity(true, message.id);
       throw err;
     } finally {
       if (folder) removeFolder(folder);
@@ -1992,7 +2006,10 @@ export class AgentRunner {
     const sent = await reply(shown.text, shown.fileIds);
     // It ended by itself: the step it was at is done, those it never came to stay open.
     const plan = liveTools.findIndex((u) => u.id === PLAN_TOOL_ID);
-    if (plan >= 0) liveTools[plan] = { ...liveTools[plan]!, steps: liveTools[plan]!.steps?.map((s) => (s.status === "running" ? { ...s, status: "done" } : s)) };
+    if (plan >= 0) {
+      liveTools[plan] = { ...liveTools[plan]!, steps: liveTools[plan]!.steps?.map((s) => (s.status === "running" ? { ...s, status: "done" } : s)) };
+      changedTools.add(plan);
+    }
     await flushChatActivity(true, sent?.message?.id);
     // Its own answer it knows.
     if (session && sent?.message) this.setTaskSession(this.config.kind, sessionKey, JSON.stringify({ ...session, seq: sent.message.seq }));
@@ -2003,8 +2020,11 @@ export class AgentRunner {
         .finally(() => this.updatingHandoffs.delete(sessionKey));
     }
     this.log("info", `Answered ${message.senderName}: ${short(said)}`);
-    if (ctx.chat.summary || before.some((m) => m.fromType === "agent") || now.id.startsWith(CHAT_WAKEUP_PREFIX)) return;
-    // The first answer: what it is about is known now. Nobody waits for the name.
+    // An older server doesn't say whether the name is still the default one.
+    const untitled = ctx.untitled ?? !(ctx.chat.summary || before.some((m) => m.fromType === "agent"));
+    if (!untitled || now.id.startsWith(CHAT_WAKEUP_PREFIX) || this.naming.has(message.threadId)) return;
+    this.naming.add(message.threadId);
+    // What it is about is known now. Nobody waits for the name; where this fails, the next answer tries again.
     const light = lightModel(me.tuning);
     // Naming must outlive this turn: the reply is already sent, and a later interrupt must not cancel it.
     void ask(buildTitlePrompt(together.map((m) => m.body).join("\n"), said), light ? modelToRun(me.tuning, light.id, "low") : tune, undefined, { signal: new AbortController().signal })
@@ -2012,7 +2032,8 @@ export class AgentRunner {
         const title = readTitle(named);
         if (title) await this.api("PATCH", chatUrl, { title });
       })
-      .catch((err) => this.log("info", `The conversation keeps its first name: ${short((err as Error).message)}`));
+      .catch((err) => this.log("info", `The conversation keeps its first name: ${short((err as Error).message)}`))
+      .finally(() => this.naming.delete(message.threadId));
   }
 
   /**
@@ -2050,7 +2071,7 @@ export class AgentRunner {
   }
 
   private get full(): boolean {
-    return this.slots.size >= this.tasksAtOnce;
+    return [...this.slots.values()].filter((s) => s.kind !== "chat").length >= this.tasksAtOnce;
   }
 
   /** Does something in a place of its own among the others, says so, and looks for more once it is over. */
