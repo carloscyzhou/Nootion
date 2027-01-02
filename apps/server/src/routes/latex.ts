@@ -296,6 +296,7 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     compiling.add(page.id);
     try {
       const run = await compileLatex(app.config, {
+        pageId: page.id,
         compiler,
         mainFile,
         files: latexSources(db, dataDir, page.id, (p) => readLatexCollabText(app.collab, page.id, p)),

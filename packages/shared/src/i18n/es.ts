@@ -4723,4 +4723,7 @@ export const es: Catalogue = {
   "latex.outline": "Esquema del archivo",
   "latex.outlineEmpty": "No se encontraron secciones en este archivo.",
   "latex.resizeOutline": "Ajustar altura del esquema",
+  "latex.recompile": "Recompilar",
+  "latex.staleBanner": "El PDF está desactualizado. Vuelve a compilar.",
+  "latex.staleBannerFrom": "El PDF está desactualizado (de {file}). Vuelve a compilar.",
 };

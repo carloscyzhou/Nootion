@@ -4722,4 +4722,7 @@ export const it: Catalogue = {
   "latex.outline": "Struttura del file",
   "latex.outlineEmpty": "Nessuna sezione trovata in questo file.",
   "latex.resizeOutline": "Ridimensiona struttura",
+  "latex.recompile": "Ricompila",
+  "latex.staleBanner": "Il PDF non è aggiornato. Ricompila.",
+  "latex.staleBannerFrom": "Il PDF non è aggiornato (da {file}). Ricompila.",
 };

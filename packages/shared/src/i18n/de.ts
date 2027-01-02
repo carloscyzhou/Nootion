@@ -4727,4 +4727,7 @@ export const de: Catalogue = {
   "latex.outline": "Dateigliederung",
   "latex.outlineEmpty": "Keine Abschnitte in dieser Datei gefunden.",
   "latex.resizeOutline": "Höhe der Gliederung anpassen",
+  "latex.recompile": "Neu kompilieren",
+  "latex.staleBanner": "PDF ist veraltet. Bitte neu kompilieren.",
+  "latex.staleBannerFrom": "PDF ist veraltet (aus {file}). Bitte neu kompilieren.",
 };

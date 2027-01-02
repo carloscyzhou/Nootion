@@ -4698,4 +4698,7 @@ export const en = {
   "latex.outline": "File outline",
   "latex.outlineEmpty": "No sections found in this file.",
   "latex.resizeOutline": "Resize outline panel",
+  "latex.recompile": "Recompile",
+  "latex.staleBanner": "PDF is outdated. Please recompile.",
+  "latex.staleBannerFrom": "PDF is outdated (from {file}). Please recompile.",
 } as const;
