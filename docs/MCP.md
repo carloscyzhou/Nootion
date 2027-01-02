@@ -338,6 +338,12 @@ limit (300 requests a minute, `API_RATE_LIMIT`).
 
 Use `task_get` for the official checklist, `message_thread` for exchanges and `task_tools` for retained public progress, calls and the last reported checklist per agent and round plus the last CLI plan per execution when available. The log keeps up to 200 ordinary records plus pinned public progress. Historical counters may include non-tool events. A task completion does not mark unreported steps done.
 
+The `chat_read` metadata includes `decisionMode`. The conversation owner can change it in the compose toolbar. The default is `ask`.
+
+Owned conversation messages returned by `chat_read` include retained tool records and public progress thoughts in `activity`. The conversation trace has no record-count cap. Raw reasoning is excluded.
+
+On the runner host, `sessions inspect` shows allocated bytes for Codex recordings and Claude project recordings. For an isolated Codex account, `sessions clean` accepts one eligible archived filename and requires typing it in the terminal. Cleanup is limited to archived files older than 30 days and checks for running Codex processes. These commands are local to the runner.
+
 For task activity, `task_get` exposes `activity.heartbeatAt` for the server's last receipt of an execution report and `activity.progressAt` for the last substantive progress. `updatedAt` tracks card changes. A task can have no report yet. The stalled-task threshold is five minutes without a task execution report, measured from claim until the first report.
 
 Before resuming Codex tasks the Runner requests native compaction at 75% of a known valid local context window. Missing or out-of-range readings skip the request. Other CLIs manage their own contexts. Chat controls apply only to chats.

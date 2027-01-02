@@ -64,6 +64,7 @@ import {
   type ChatAutoCompactMode,
   type ChatAutoCompactUnit,
   type ChatBackupMode,
+  type ChatDecisionMode,
   type WorkspaceChangesResponse,
 } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
@@ -1081,6 +1082,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
 const sendingOf = (draft: string) => `${draft}:sending`;
 const NONE_SENT: OptimisticMessage[] = [];
 const NO_TUNE = {
+  decisionMode: "ask" as ChatDecisionMode,
   backupMode: "off" as ChatBackupMode,
   backupAgentId: null as string | null,
   backupModel: "",
@@ -1342,10 +1344,10 @@ function Conversation({
     },
   });
   const chatStamp = chat
-    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.agentId ?? ""}:${chat.model}:${chat.contextTokens ?? ""}:${chat.contextLimit ?? ""}:${chat.autoCompactMode ?? ""}:${chat.autoCompactThreshold ?? ""}:${chat.autoCompactUnit ?? ""}:${chat.autoCompact?.chars ?? ""}:${chat.autoCompact?.messageCount ?? ""}`
+    ? `${chat.waiting ? "1" : "0"}:${chat.updatedAt}:${chat.title}:${chat.decisionMode ?? "ask"}:${chat.agentId ?? ""}:${chat.model}:${chat.contextTokens ?? ""}:${chat.contextLimit ?? ""}:${chat.autoCompactMode ?? ""}:${chat.autoCompactThreshold ?? ""}:${chat.autoCompactUnit ?? ""}:${chat.autoCompact?.chars ?? ""}:${chat.autoCompact?.messageCount ?? ""}`
     : "";
   const readStamp = read.data
-    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.agentId ?? ""}:${read.data.chat.model}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.contextLimit ?? ""}:${read.data.chat.autoCompactMode ?? ""}:${read.data.chat.autoCompactThreshold ?? ""}:${read.data.chat.autoCompactUnit ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}:${read.data.chat.autoCompact?.messageCount ?? ""}`
+    ? `${read.data.chat.waiting ? "1" : "0"}:${read.data.chat.updatedAt}:${read.data.chat.title}:${read.data.chat.decisionMode ?? "ask"}:${read.data.chat.agentId ?? ""}:${read.data.chat.model}:${read.data.chat.contextTokens ?? ""}:${read.data.chat.contextLimit ?? ""}:${read.data.chat.autoCompactMode ?? ""}:${read.data.chat.autoCompactThreshold ?? ""}:${read.data.chat.autoCompactUnit ?? ""}:${read.data.chat.autoCompact?.chars ?? ""}:${read.data.chat.autoCompact?.messageCount ?? ""}`
     : "";
   useEffect(() => {
     if (!chat?.id || !read.data || read.isFetching) return;
@@ -1659,6 +1661,7 @@ function Conversation({
             method: "POST",
             body: {
               projectId,
+              decisionMode: begun.decisionMode,
               agentId: agent!.id,
               backupMode: normalizeChatBackupMode(begun),
               backupAgentId: begun.backupAgentId,
@@ -1670,6 +1673,7 @@ function Conversation({
             },
           });
           id = made.id;
+          setBegun((now) => ({ ...now, decisionMode: "ask" }));
           if (normalizeChatBackupMode(begun) !== "off" || begun.backupAgentId || begun.backupModel || begun.backupEffort) {
             setBegun((now) => ({ ...now, backupMode: "off", backupAgentId: null, backupModel: "", backupEffort: "" }));
           }
@@ -2457,6 +2461,17 @@ function Conversation({
                         backupModel={set.backupModel ?? ""}
                         backupEffort={set.backupEffort ?? ""}
                         onChange={tune}
+                      />
+                      <Picker
+                        label={t("agents.chat.decision")}
+                        chip
+                        className="shrink-0"
+                        options={[
+                          { value: "ask", label: t("agents.chat.decision.ask") },
+                          { value: "autonomous", label: t("agents.chat.decision.autonomous") },
+                        ]}
+                        value={set.decisionMode ?? "ask"}
+                        onChange={([value]) => tune({ decisionMode: value === "autonomous" ? "autonomous" : "ask" })}
                       />
                       {hasActiveTurn && <SendMode mode={mode} onChange={(next) => setMode(() => next)} />}
                     </>

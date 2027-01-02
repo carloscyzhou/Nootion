@@ -140,6 +140,11 @@ export const buildSummaryPrompt = (summary: string, older: Said) =>
     ...older.map((m) => `[${m.id}] ${line(m)}`),
   ].join("\n");
 
+const commitRule = (chatId: string) => `For a commit you make directly for this conversation, include this Git commit trailer to link its changes here: Nootion-Chat: ${chatId}`;
+const decisionRule = (chat: AgentChatInfo) => chat.decisionMode === "autonomous"
+  ? "Decision mode: make reasonable choices within the person's request and report consequential assumptions. Ask for authorization when an action requires it."
+  : "Decision mode: when a choice or ambiguity could materially change the outcome, ask the person before acting on that part. Give clear options and a recommendation. Continue independent work that does not depend on the answer.";
+
 export function buildChatPrompt(
   ctx: AgentChatContext,
   input: {
@@ -164,6 +169,8 @@ export function buildChatPrompt(
     fullCli
       ? "Address every request in the current turn clearly and concisely in the person’s language. You have full CLI capabilities in this workspace: read and edit files, run commands/tests/git directly, and report concrete changes (including file paths, line numbers, and command results) in your reply. Others may have answered before you: continue from what was said."
       : "Address every request in the current turn briefly in the person’s language. Read files here, or Nootion, when that takes it. Others may have answered before you: go on from what was said.",
+    decisionRule(ctx.chat),
+    commitRule(ctx.chat.id),
     ...peerContext(ctx),
     ...(fullCli ? ["", PLAN_RULE, PROGRESS_RULE] : []),
     "Read relevant linked pages with read_page when needed. Cite Nootion pages in replies as [title](/page/ID) using the real page ID.",
@@ -270,6 +277,8 @@ export function buildChatFollowUp(ctx: AgentChatContext, session: ChatSession, i
     "The conversation goes on, with the same rules as before for what you may do and how you ask for tasks and memory.",
     `Current chat_id: "${ctx.chat.id}", message_id: "${input.message.id}".`,
     PROGRESS_RULE,
+    decisionRule(ctx.chat),
+    commitRule(ctx.chat.id),
     ...peerContext(ctx),
     ...changed.flatMap(([name, part]) => ["", `## ${name}, as it is now`, part || "(none)"]),
     ...(since.length ? ["", "## Said since", ...since.map(line)] : []),

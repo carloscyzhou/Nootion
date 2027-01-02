@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentTaskInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
 import { redactSecrets } from "./agent-redact.js";
 import { t } from "./i18n/index.js";
 
@@ -253,8 +253,13 @@ export function normalizeChatBackupMode(chat: { backupMode?: ChatBackupMode | nu
   return "off";
 }
 
+const chatDecisionModeSchema = z.enum(["ask", "autonomous"]);
+export type ChatDecisionMode = z.infer<typeof chatDecisionModeSchema>;
+
 /** A conversation of a person with one of their agents, about a project or, without one, about all tasks. */
 export interface AgentChatInfo {
+  /** The owner's decision preference. Older clients default to asking. */
+  decisionMode?: ChatDecisionMode;
   readOnly?: boolean;
   id: string;
   spaceId: string;
@@ -417,6 +422,7 @@ export function chatTurnOf<T extends ChatTurnFields>(messages: T[], liveReplyToI
 const id = z.string().trim().min(1).max(64);
 
 export const agentChatInput = z.object({
+  decisionMode: chatDecisionModeSchema.default("ask"),
   projectId: id.nullable().default(null),
   title: z.string().trim().max(120).default(""),
   agentId: id,
@@ -431,6 +437,7 @@ export const agentChatInput = z.object({
   autoCompactUnit: chatAutoCompactUnitSchema.optional(),
 });
 export const agentChatUpdateInput = z.object({
+  decisionMode: chatDecisionModeSchema.optional(),
   title: z.string().trim().min(1).max(120).optional(),
   agentId: id.optional(),
   backupMode: chatBackupModeSchema.optional(),
@@ -571,6 +578,7 @@ export interface AgentChatQueryResponse {
 
 export interface AgentChatMessagesResponse {
   chat: AgentChatListItem;
+  allTasks?: AgentTaskInfo[];
   messages: AgentMessageInfo[];
   total: number;
   hasMore: boolean;
@@ -880,7 +888,7 @@ export const chatExportMessageSchema = z.object({
   pageId: z.string().trim().max(64).nullable().optional(),
   createdAt: z.string().datetime({ offset: true }),
   interrupt: z.boolean().optional(),
-  activity: z.array(toolUseInputSchema).max(CHAT_ACTIVITY_MAX).nullable().optional(),
+  activity: z.array(toolUseInputSchema).nullable().optional(),
 });
 export type ChatExportMessage = z.infer<typeof chatExportMessageSchema>;
 

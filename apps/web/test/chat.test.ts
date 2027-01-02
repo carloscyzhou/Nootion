@@ -3,7 +3,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, type Location } from "react-router-dom";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { capChatTrace, chatAddressOf, evaluateChatAutoCompact, lastTools, unanswered, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { chatAddressOf, evaluateChatAutoCompact, lastTools, unanswered, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
   applyChatTune,
@@ -843,7 +843,7 @@ it("keeps the step checklist free of an expand arrow", () => {
   expect(opened.indexOf("Step 1")).toBeLessThan(opened.indexOf("Step 2"));
 });
 
-it("keeps earlier public thoughts when a chat trace grows past the tool cap", () => {
+it("keeps earlier public thoughts when selecting recent tool records", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tools: AgentToolUse[] = [
     { id: "plan", at, name: "Plan", what: "", status: "running" },
@@ -858,9 +858,20 @@ it("keeps earlier public thoughts when a chat trace grows past the tool cap", ()
   expect(kept.filter((u) => u.name === "Read")).toHaveLength(60);
   expect(kept.some((u) => u.id === "t0")).toBe(false);
   expect(kept.some((u) => u.id === "t60")).toBe(true);
-  const capped = capChatTrace(tools);
-  expect(capped.map((u) => u.id)).toContain("said-1");
-  expect(capped.length).toBeLessThanOrEqual(200);
+});
+
+it("keeps both ends of a long finished trace in the scrolling process panel", () => {
+  const at = "2026-12-30T00:00:00.000Z";
+  const tools: AgentToolUse[] = [
+    { id: "said-first", at, name: "Thinking", what: "First public thought", output: "First public thought", status: "success" },
+    ...Array.from({ length: 205 }, (_, i) => ({ id: `tool-${i}`, at, name: "Read", what: `file-${i}`, status: "success" as const })),
+    { id: "said-last", at, name: "Thinking", what: "Last public thought", output: "Last public thought", status: "success" },
+  ];
+  const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
+  expect(opened).toContain("data-chat-process-list");
+  expect(opened).toContain("overflow-y-auto");
+  expect(opened).toContain("First public thought");
+  expect(opened).toContain("Last public thought");
 });
 
 it("folds the whole process once the reply is out", () => {

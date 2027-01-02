@@ -230,11 +230,13 @@ it("answers one after the other, or stops at once for a message that interrupts;
     const last = ["slow one", "waits", "stop that"].filter((x) => turn.includes(x)).at(-1)!;
     if (last === "stop that") expect(prompt).not.toContain("waits");
     asked.push(last);
-    if (asked.length === 1)
-      await new Promise<void>((done, fail) => {
-        release = done;
-        signal?.addEventListener("abort", () => fail(new Error("aborted")));
+    if (last === "slow one") {
+      await new Promise<void>((_done, fail) => {
+        if (signal?.aborted) fail(new Error("aborted"));
+        else signal?.addEventListener("abort", () => fail(new Error("aborted")), { once: true });
       });
+    }
+    if (last === "stop that") await new Promise<void>((done) => { release = done; });
     return result(`did: ${last}`);
   });
   const slow = await say("slow one");
@@ -389,6 +391,69 @@ it("streams live thinking/tool activity with replyToId and persists it onto the 
       ["Thinking", "Verifying the render", "success"], ["Read", "ToolLog.tsx", "success"],
     ]);
   });
+});
+
+it("retains a multi-batch conversation trace on the finished reply and through MCP", async () => {
+  const { chat, say, read, baseUrl } = await begin(async ({ prompt, onActivity }) => {
+    if (naming(prompt)) return result("完整对话记录");
+    onActivity?.({ id: "said-first", name: "Thinking", what: "First public thought" });
+    for (let i = 0; i < 205; i++) onActivity?.({ id: `tool-${i}`, name: "Read", what: `file-${i}`, status: "running" });
+    onActivity?.({ id: "tool-0", name: "Read", what: "file-0", status: "success" });
+    onActivity?.({ id: "said-last", name: "Thinking", what: "Last public thought" });
+    return result("检查完毕");
+  });
+  const asked = await say("保留完整记录");
+  const reply = await soon(async () => {
+    const state = await read();
+    expect(state.chat.waiting).toBe(false);
+    const message = state.messages.find((m) => m.replyToId === asked.id);
+    expect(message?.activity).toHaveLength(207);
+    return message!;
+  });
+  expect(reply.activity?.slice(0, 2)).toMatchObject([{ id: "said-first" }, { id: "tool-0", status: "success" }]);
+  expect(reply.activity?.at(-1)?.id).toBe("said-last");
+  const client = new McpClient({ name: "chat-trace", version: "1.0.0" });
+  const mcpToken = (await admin.post("/api/tokens", { name: "mcp", workspaceIds: [space], readOnly: false, expiresInDays: null })).json().token as string;
+  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", baseUrl), {
+    requestInit: { headers: { authorization: `Bearer ${mcpToken}` } },
+  }));
+  try {
+    const mcp = await callMcp(client, "chat_read", { chat_id: chat.id, space_id: space, ref: "messages", message_ids: [reply.id] });
+    expect(mcp.error).toBe(false);
+    const messages = mcp.json().messages as AgentMessageInfo[];
+    expect(messages[0]?.activity).toHaveLength(207);
+  } finally {
+    await client.close();
+  }
+});
+
+it("defaults to asking, persists the owner's decision mode, and tells the runner and MCP", async () => {
+  const prompts: string[] = [];
+  const { chat, say, read, baseUrl } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("协作决策方式");
+    prompts.push(prompt ?? "");
+    return result("已收到");
+  });
+  expect((await read()).chat.decisionMode).toBe("ask");
+  await say("First question");
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+  expect(prompts[0]).toContain("ask the person before acting");
+  const changed = await admin.patch(url(`/chats/${chat.id}`), { decisionMode: "autonomous" });
+  expect(changed.statusCode).toBe(200);
+  expect((await read()).chat.decisionMode).toBe("autonomous");
+  await say("Next question");
+  await soon(async () => expect((await read()).chat.waiting).toBe(false));
+  expect(prompts[1]).toContain("make reasonable choices");
+  const client = new McpClient({ name: "chat-decision-mode", version: "1.0.0" });
+  const mcpToken = (await admin.post("/api/tokens", { name: "mcp", workspaceIds: [space], readOnly: true, expiresInDays: null })).json().token as string;
+  await client.connect(new StreamableHTTPClientTransport(new URL("/mcp", baseUrl), { requestInit: { headers: { authorization: `Bearer ${mcpToken}` } } }));
+  try {
+    const mcp = await callMcp(client, "chat_read", { chat_id: chat.id, space_id: space, ref: "summary" });
+    expect(mcp.error).toBe(false);
+    expect(mcp.json().chat).toMatchObject({ decisionMode: "autonomous" });
+  } finally {
+    await client.close();
+  }
 });
 
 it("supports pausing an active chat turn and managing queued messages (reorder, remove, promote)", async () => {
