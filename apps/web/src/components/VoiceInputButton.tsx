@@ -1,4 +1,4 @@
-import { Loader2, Mic, Square } from "lucide-react";
+import { Loader2, Mic, Square, X } from "lucide-react";
 import { t } from "@nootion/shared";
 import type { VoiceInputState } from "../lib/useVoiceInput";
 
@@ -68,5 +68,32 @@ export function VoiceInputButton({
       )}
       {showLabel && <span className="truncate">{state === "recording" ? t("asr.listening") : label}</span>}
     </button>
+  );
+}
+
+/** Floating single-line live dictation preview bar so partial ASR text never jitters the user's cursor while editing. */
+export function VoicePreviewBar({ text, onDiscard }: { text: string; onDiscard: () => void }) {
+  if (!text) return null;
+  return (
+    <div
+      className="flex h-8 items-center gap-2 rounded-lg border border-line bg-card px-2.5 text-xs text-ink shadow-md"
+      role="status"
+      aria-live="polite"
+      data-voice-preview=""
+    >
+      <span className="size-1.5 shrink-0 animate-pulse rounded-full bg-accent" aria-hidden />
+      <span className="min-w-0 flex-1 truncate" title={text}>
+        {text}
+      </span>
+      <button
+        type="button"
+        onClick={onDiscard}
+        aria-label={t("common.cancel")}
+        title={t("common.cancel")}
+        className="inline-flex size-5 shrink-0 items-center justify-center rounded text-dim hover:bg-fill hover:text-ink"
+      >
+        <X size={13} aria-hidden />
+      </button>
+    </div>
   );
 }

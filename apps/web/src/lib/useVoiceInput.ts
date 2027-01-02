@@ -1,7 +1,64 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
+import rnnoiseWorkletUrl from "@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url";
+import rnnoiseWasmUrl from "@sapphi-red/web-noise-suppressor/rnnoise.wasm?url";
+import rnnoiseSimdWasmUrl from "@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url";
 import { t, type AsrServerMessage, type AsrStatus } from "@nootion/shared";
 import { api } from "./api";
+
+const RNNOISE_SAMPLE_RATE = 48000;
+let rnnoiseBinaryPromise: Promise<ArrayBuffer> | null = null;
+
+/**
+ * Connects a 120Hz high-pass filter + local RNNoise neural denoiser (48kHz AudioWorklet)
+ * with graceful fallback to high-pass only if WASM/Worklet is unavailable.
+ */
+async function attachLocalDenoiser(
+  ctx: AudioContext,
+  source: MediaStreamAudioSourceNode,
+): Promise<{ output: AudioNode; destroy: () => void }> {
+  const highpass = ctx.createBiquadFilter();
+  highpass.type = "highpass";
+  highpass.frequency.value = 120;
+  highpass.Q.value = 0.707;
+  source.connect(highpass);
+
+  let rnnoiseNode: (AudioWorkletNode & { destroy?: () => void }) | null = null;
+  if (typeof AudioWorkletNode !== "undefined" && ctx.audioWorklet && Math.abs(ctx.sampleRate - RNNOISE_SAMPLE_RATE) < 100) {
+    try {
+      const { loadRnnoise, RnnoiseWorkletNode } = await import("@sapphi-red/web-noise-suppressor");
+      if (!rnnoiseBinaryPromise) {
+        rnnoiseBinaryPromise = loadRnnoise({ url: rnnoiseWasmUrl, simdUrl: rnnoiseSimdWasmUrl }).catch((err) => {
+          rnnoiseBinaryPromise = null;
+          throw err;
+        });
+      }
+      const wasmBinary = await rnnoiseBinaryPromise;
+      await ctx.audioWorklet.addModule(rnnoiseWorkletUrl);
+      rnnoiseNode = new RnnoiseWorkletNode(ctx, { maxChannels: 1, wasmBinary });
+      highpass.connect(rnnoiseNode);
+    } catch {
+      rnnoiseNode = null;
+    }
+  }
+
+  return {
+    output: rnnoiseNode ?? highpass,
+    destroy: () => {
+      try {
+        rnnoiseNode?.disconnect();
+        rnnoiseNode?.destroy?.();
+      } catch {
+        // Ignore.
+      }
+      try {
+        highpass.disconnect();
+      } catch {
+        // Ignore.
+      }
+    },
+  };
+}
 
 export const ASR_STATUS_KEY = ["asr", "status"] as const;
 const TARGET_SAMPLE_RATE = 16000;
@@ -133,7 +190,7 @@ export type VoiceInputState = "idle" | "connecting" | "recording" | "stopping";
 
 export interface UseVoiceInputOptions {
   onStart?: () => void;
-  onPartial: (text: string) => void;
+  onPartial?: (text: string) => void;
   onFinal: (text: string) => void;
   onEnd?: () => void;
   onError?: (message: string) => void;
@@ -145,6 +202,7 @@ function asrWsUrl(): string {
 
 export function useVoiceInput(opts: UseVoiceInputOptions) {
   const [state, setState] = useState<VoiceInputState>("idle");
+  const [partialText, setPartialText] = useState("");
   const [error, setError] = useState<string | null>(null);
   const optsRef = useRef(opts);
   optsRef.current = opts;
@@ -153,12 +211,19 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
   const streamRef = useRef<MediaStream | null>(null);
   const audioCtxRef = useRef<AudioContext | null>(null);
   const processorRef = useRef<AudioNode | null>(null);
+  const denoiserDestroyRef = useRef<(() => void) | null>(null);
   const stopTimerRef = useRef<number | null>(null);
   const stopTailTimerRef = useRef<number | null>(null);
   const pcmQueueRef = useRef<Int16Array[]>([]);
   const pcmQueuedSamplesRef = useRef(0);
+  const discardedCurrentSentenceRef = useRef(false);
   const stateRef = useRef<VoiceInputState>("idle");
   stateRef.current = state;
+
+  const discardPartial = useCallback(() => {
+    discardedCurrentSentenceRef.current = true;
+    setPartialText("");
+  }, []);
 
   const flushPcmBuffer = useCallback((force = false) => {
     const ws = wsRef.current;
@@ -203,6 +268,8 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
       // Ignore.
     }
     processorRef.current = null;
+    denoiserDestroyRef.current?.();
+    denoiserDestroyRef.current = null;
     if (streamRef.current) {
       for (const track of streamRef.current.getTracks()) track.stop();
       streamRef.current = null;
@@ -234,6 +301,8 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
         }
       }
       const wasActive = stateRef.current !== "idle";
+      discardedCurrentSentenceRef.current = false;
+      setPartialText("");
       setState("idle");
       if (notifyEnd && wasActive) optsRef.current.onEnd?.();
     },
@@ -297,10 +366,12 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
 
     const setupAudio = async () => {
       const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+      const ctx = new AudioCtx({ sampleRate: RNNOISE_SAMPLE_RATE });
       audioCtxRef.current = ctx;
       if (ctx.state === "suspended") await ctx.resume();
       const source = ctx.createMediaStreamSource(stream);
+      const denoiser = await attachLocalDenoiser(ctx, source);
+      denoiserDestroyRef.current = denoiser.destroy;
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
       silentGain.connect(ctx.destination);
@@ -314,7 +385,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
           workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
             if (ev.data instanceof Float32Array) sendFloatChunk(ev.data, ctx.sampleRate);
           };
-          source.connect(workletNode);
+          denoiser.output.connect(workletNode);
           workletNode.connect(silentGain);
           processorRef.current = workletNode;
         } catch {
@@ -329,7 +400,7 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
         scriptNode.onaudioprocess = (ev) => {
           sendFloatChunk(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
         };
-        source.connect(scriptNode);
+        denoiser.output.connect(scriptNode);
         scriptNode.connect(silentGain);
         processorRef.current = scriptNode;
       }
@@ -352,9 +423,15 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
       if (msg.type === "ready") {
         if (stateRef.current === "connecting") setState("recording");
       } else if (msg.type === "partial") {
-        optsRef.current.onPartial(msg.text);
+        if (!discardedCurrentSentenceRef.current) {
+          setPartialText(msg.text);
+          optsRef.current.onPartial?.(msg.text);
+        }
       } else if (msg.type === "final") {
-        optsRef.current.onFinal(msg.text);
+        const discarded = discardedCurrentSentenceRef.current;
+        discardedCurrentSentenceRef.current = false;
+        setPartialText("");
+        if (!discarded) optsRef.current.onFinal(msg.text);
       } else if (msg.type === "finished") {
         cleanup(true);
       } else if (msg.type === "error") {
@@ -414,6 +491,8 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
   return {
     state,
     active: state !== "idle",
+    partialText,
+    discardPartial,
     error,
     clearError: useCallback(() => setError(null), []),
     start,
@@ -643,6 +722,7 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
   let stream: MediaStream | null = null;
   let audioCtx: AudioContext | null = null;
   let processor: AudioNode | null = null;
+  let denoiserDestroy: (() => void) | null = null;
   let stopTimer: number | null = null;
   let stopTailTimer: number | null = null;
   let pcmQueue: Int16Array[] = [];
@@ -660,6 +740,8 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
       // Ignore.
     }
     processor = null;
+    denoiserDestroy?.();
+    denoiserDestroy = null;
     if (stream) {
       for (const track of stream.getTracks()) track.stop();
       stream = null;
@@ -763,10 +845,12 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
 
     const setupAudio = async () => {
       const AudioCtx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new AudioCtx({ sampleRate: TARGET_SAMPLE_RATE });
+      const ctx = new AudioCtx({ sampleRate: RNNOISE_SAMPLE_RATE });
       audioCtx = ctx;
       if (ctx.state === "suspended") await ctx.resume();
       const source = ctx.createMediaStreamSource(stream!);
+      const denoiser = await attachLocalDenoiser(ctx, source);
+      denoiserDestroy = denoiser.destroy;
       const silentGain = ctx.createGain();
       silentGain.gain.value = 0;
       silentGain.connect(ctx.destination);
@@ -779,7 +863,7 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
           workletNode.port.onmessage = (ev: MessageEvent<Float32Array>) => {
             if (ev.data instanceof Float32Array) sendFloat(ev.data, ctx.sampleRate);
           };
-          source.connect(workletNode);
+          denoiser.output.connect(workletNode);
           workletNode.connect(silentGain);
           processor = workletNode;
         } catch {
@@ -791,7 +875,7 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
       if (!workletNode) {
         const scriptNode = ctx.createScriptProcessor(2048, 1, 1);
         scriptNode.onaudioprocess = (ev) => sendFloat(ev.inputBuffer.getChannelData(0), ctx.sampleRate);
-        source.connect(scriptNode);
+        denoiser.output.connect(scriptNode);
         scriptNode.connect(silentGain);
         processor = scriptNode;
       }
@@ -811,7 +895,7 @@ export function createVoiceSession(opts: UseVoiceInputOptions & { onState?: (s: 
       if (msg.type === "ready") {
         if (state === "connecting") setState("recording");
       } else if (msg.type === "partial") {
-        opts.onPartial(msg.text);
+        opts.onPartial?.(msg.text);
       } else if (msg.type === "final") {
         opts.onFinal(msg.text);
       } else if (msg.type === "finished") {

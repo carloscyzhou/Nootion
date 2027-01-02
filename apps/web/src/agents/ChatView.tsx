@@ -91,8 +91,8 @@ import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
 import { useInstalledSkills } from "./skillsQuery";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
-import { mergeVoiceText, useAsrStatus, useVoiceInput, useVoicePushToTalk, type VoiceMergeAnchor } from "../lib/useVoiceInput";
-import { VoiceInputButton } from "../components/VoiceInputButton";
+import { useAsrStatus, useVoiceInput, useVoicePushToTalk } from "../lib/useVoiceInput";
+import { VoiceInputButton, VoicePreviewBar } from "../components/VoiceInputButton";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText, TASK_STATUS_COL } from "./parts";
@@ -1323,44 +1323,32 @@ function Conversation({
   const bodyRef = useRef(body);
   bodyRef.current = body;
   const asr = useAsrStatus();
-  const voiceAnchorRef = useRef<VoiceMergeAnchor | null>(null);
-  const applyVoiceText = useCallback(
-    (text: string, isFinal: boolean) => {
+  const insertFinalVoiceText = useCallback(
+    (text: string) => {
+      if (!text) return;
       const prev = bodyRef.current;
       const el = box.current;
       const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
       const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
-      const merged = mergeVoiceText(prev, voiceAnchorRef.current, text, isFinal, { start: selStart, end: selEnd });
-      bodyRef.current = merged.next;
-      voiceAnchorRef.current = merged.anchor;
-      if (merged.next !== prev) {
-        setBody(() => merged.next);
-        requestAnimationFrame(() => {
-          if (box.current && document.activeElement === box.current) {
-            box.current.setSelectionRange(merged.caret, merged.caret);
-          }
-        });
-      }
+      const start = Math.max(0, Math.min(selStart, prev.length));
+      const end = Math.max(start, Math.min(selEnd, prev.length));
+      const next = `${prev.slice(0, start)}${text}${prev.slice(end)}`;
+      const caret = start + text.length;
+      bodyRef.current = next;
+      setBody(() => next);
+      requestAnimationFrame(() => {
+        if (box.current && document.activeElement === box.current) {
+          box.current.setSelectionRange(caret, caret);
+        }
+      });
     },
     [setBody],
   );
   const voice = useVoiceInput({
     onStart: () => {
-      const el = box.current;
-      if (el) {
-        el.focus();
-        const start = el.selectionStart ?? el.value.length;
-        const end = el.selectionEnd ?? start;
-        voiceAnchorRef.current = { start, len: Math.max(0, end - start), lastRaw: "", detached: false };
-      } else {
-        voiceAnchorRef.current = null;
-      }
+      box.current?.focus();
     },
-    onPartial: (text) => applyVoiceText(text, false),
-    onFinal: (text) => applyVoiceText(text, true),
-    onEnd: () => {
-      voiceAnchorRef.current = null;
-    },
+    onFinal: insertFinalVoiceText,
   });
   useVoicePushToTalk({
     id: `chat:${chat?.id ?? "new"}`,
@@ -2736,6 +2724,11 @@ function Conversation({
                         {t("agents.chat.context.compactNow")}
                       </button>
                     ) : null}
+                  </div>
+                )}
+                {voice.partialText && (
+                  <div className="pointer-events-auto absolute inset-x-0 bottom-full z-20 mb-2">
+                    <VoicePreviewBar text={voice.partialText} onDiscard={voice.discardPartial} />
                   </div>
                 )}
                 <ComposerErrorBar
