@@ -33,6 +33,7 @@ import {
   createManualLatexSnapshot,
   diffLatexVersion,
   latestLatexPdf,
+  pickMainLatexFile,
   latexFile,
   latexPdfUrl,
   latexProject,
@@ -275,7 +276,17 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     const { user, page } = access(req, "editor");
     const input = parseBody(compileLatexInput, req.body ?? {});
     const project = latexProject(db, page.id);
-    const mainFile = input.mainFile ?? project.mainFile;
+    let mainFile = input.mainFile ?? project.mainFile;
+    if (!input.mainFile) {
+      const existing = listLatexFiles(db, page.id).find((f) => f.path === mainFile && f.kind === "text");
+      if (!existing) {
+        const fallback = pickMainLatexFile(db, page.id);
+        if (fallback) {
+          mainFile = fallback;
+          updateLatexProject(db, page.id, { mainFile });
+        }
+      }
+    }
     const compiler = input.compiler ?? project.compiler;
     if (latexFile(db, page.id, mainFile).kind !== "text") throw new HttpError(400, "bad_path", t("latex.error.badPath", { path: mainFile }));
     if (compiling.has(page.id)) throw new HttpError(409, "compiling", t("latex.error.compiling"));

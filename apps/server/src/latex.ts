@@ -56,6 +56,20 @@ export function createLatexProject(db: DbLike, pageId: string, userId: string) {
     .run();
 }
 
+/** Picks the best main .tex file in the project: shallowest document with \documentclass, else first .tex file. */
+export function pickMainLatexFile(db: DbLike, pageId: string): string | null {
+  const rows = db
+    .select({ path: latexFiles.path, content: latexFiles.content })
+    .from(latexFiles)
+    .where(and(eq(latexFiles.pageId, pageId), eq(latexFiles.kind, "text")))
+    .all()
+    .filter((f) => /\.(tex|ltx|latex)$/i.test(f.path));
+  if (!rows.length) return null;
+  const byDepth = (a: { path: string }, b: { path: string }) => a.path.split("/").length - b.path.split("/").length || a.path.localeCompare(b.path);
+  const docs = rows.filter((f) => f.content && /^[^%\n]*\\documentclass/m.test(f.content)).sort(byDepth);
+  return docs[0]?.path ?? rows.sort(byDepth)[0]!.path;
+}
+
 /** Its settings. A project that came without (synced from elsewhere) has those of a new one. */
 export function latexProject(db: DbLike, pageId: string): LatexProject {
   return db.select().from(latexProjects).where(eq(latexProjects.pageId, pageId)).get() ?? { pageId, mainFile: "main.tex", compiler: "pdflatex", autoCompile: false };
@@ -183,9 +197,16 @@ class ProjectFiles {
 
   remove(path: string): void {
     this.at(path);
+    const project = latexProject(this.tx, this.pageId);
+    let removedMain = false;
     for (const f of this.within(path)) {
+      if (f.path === project.mainFile) removedMain = true;
       this.tx.delete(latexFiles).where(eq(latexFiles.id, f.id)).run();
       this.byKey.delete(key(f.path));
+    }
+    if (removedMain) {
+      const next = pickMainLatexFile(this.tx, this.pageId);
+      if (next) updateLatexProject(this.tx, this.pageId, { mainFile: next });
     }
   }
 

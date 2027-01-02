@@ -172,6 +172,12 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
     [data?.files],
   );
 
+  const effectiveMainFile = useMemo(() => {
+    if (!data) return "";
+    if (texFiles.includes(data.project.mainFile)) return data.project.mainFile;
+    return texFiles[0] ?? data.project.mainFile;
+  }, [data, texFiles]);
+
   // Filter diagnostics matching the currently open file.
   const activeErrors = useMemo(() => {
     if (!activeFile || !data?.lastCompile) return [];
@@ -632,7 +638,7 @@ export function LatexWorkbench({ page }: { page: PageDetail }) {
           </select>
 
           <select
-            value={data.project.mainFile}
+            value={effectiveMainFile}
             disabled={!canEdit || texFiles.length === 0}
             onChange={(e) => void handleChangeMainFile(e.target.value)}
             aria-label={t("latex.mainFileLabel")}
