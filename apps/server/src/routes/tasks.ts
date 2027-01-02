@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { randomUUID } from "node:crypto";
 import {
+  hasNoText,
   addTaskInput,
   agendaQuery,
   checkTaskInput,
@@ -11,7 +12,7 @@ import {
   zonedInstant,
   type AgendaItem,
 } from "@nootion/shared";
-import { forbidden, HttpError, parseBody, requireUser } from "../http.js";
+import { noText, forbidden, HttpError, parseBody, requireUser } from "../http.js";
 import { and, eq, isNull } from "drizzle-orm";
 import { pages } from "../db/schema.js";
 import { getPageRole, requirePageRole } from "../permissions.js";
@@ -74,7 +75,7 @@ export const taskRoutes: FastifyPluginAsync = async (app) => {
     }
     const pageId = input.pageId ?? (await openDailyNote(db, app.collab, app.config.dataDir, user.id, input.today ?? dayString(new Date()))).page.id;
     const { page } = requirePageRole(db, user.id, pageId, "editor");
-    if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    if (hasNoText(page.kind)) throw noText(page.kind);
     const line: ProseMirrorNode[] = [{ type: "text", text: input.date ? `${input.text} ` : input.text }];
     if (input.date) line.push({ type: "dateMention", attrs: { id: randomUUID(), ...dateAttrs(input.date, input.reminder ?? null, user.id, input.timeZone) } });
     const item = { type: "taskItem", attrs: { checked: false, ...(input.repeat ? { repeat: input.repeat } : {}) }, content: [{ type: "paragraph", content: line }] };

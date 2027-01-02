@@ -13,6 +13,8 @@ export class HttpError extends Error {
 }
 
 export const notFound = () => new HttpError(404, "not_found", t("error.notFound"));
+/** For what only a page with a text of its own has. */
+export const noText = (kind: string) => new HttpError(400, "not_a_page", t(kind === "latex" ? "latex.error.noText" : "error.notAPage"));
 export const forbidden = () => new HttpError(403, "forbidden", t("error.forbidden"));
 export const unauthorized = () => new HttpError(401, "unauthorized", t("error.unauthorized"));
 

@@ -17,6 +17,7 @@ import { createCoverSearch, type CoverEndpoints, type CoverSearch } from "./cove
 import { createAsr, type AsrService } from "./asr.js";
 import { asrRoutes } from "./routes/asr.js";
 import { databaseRoutes } from "./routes/databases.js";
+import { latexRoutes } from "./routes/latex.js";
 import { cleanOrphanFiles } from "./attachments.js";
 import { configureFileStore, fileStore } from "./files.js";
 import { DEFAULT_TRUST_PROXY, type Config } from "./config.js";
@@ -529,6 +530,7 @@ export async function buildApp(opts: {
   await app.register(coverRoutes, { prefix: "/api" });
   await app.register(asrRoutes, { prefix: "/api" });
   await app.register(databaseRoutes, { prefix: "/api/databases" });
+  await app.register(latexRoutes, { prefix: "/api/latex" });
   await app.register(exportRoutes, { prefix: "/api" });
   await app.register(searchRoutes, { prefix: "/api/search" });
   await app.register(notionRoutes, { prefix: "/api/import/notion" });

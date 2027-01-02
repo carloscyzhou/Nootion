@@ -223,6 +223,7 @@ export const MCP_TOOL_GROUPS = {
     "add_database_row",
     "update_database_row",
   ],
+  latex: ["latex_list_files", "latex_read_file", "latex_write_file", "latex_delete_file", "latex_compile"],
   github: ["list_github_repositories", "read_github_repository", "read_github_file", "add_github_to_page", "update_github_file"],
   skills: ["skill_list", "skill_get", "skill_add", "skill_update", "skill_delete", "skill_import_url"],
   connectors: ["connector_list", "connector_call", "connector_add", "connector_update", "connector_check", "connector_delete"],

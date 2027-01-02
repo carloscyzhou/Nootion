@@ -6,6 +6,7 @@ import type { Db } from "./db/index.js";
 import { attachments, databaseProperties, databaseViews, pages } from "./db/schema.js";
 import { fileStore, holdFiles } from "./files.js";
 import { encodeContent, setProsemirrorJSON, writeContent, type Collab, type ProseMirrorNode } from "./collab.js";
+import { copyLatexProjects, latexStoredFiles } from "./latex.js";
 import { listDescendants } from "./pages.js";
 
 export interface CopyTarget {
@@ -82,6 +83,9 @@ export async function copyTree(
     .all();
   const files = db.select().from(attachments).where(inArray(attachments.pageId, pageIds)).all();
   for (const x of [...props, ...views, ...files]) ids.set(x.id, randomUUID());
+  const latex = sources.filter((p) => p.kind === "latex").map((p) => p.id);
+  const latexStored = latexStoredFiles(db, latex);
+  for (const id of latexStored) ids.set(id, randomUUID());
 
   const pattern = new RegExp([...ids.keys()].map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|"), "g");
   const remap = <T>(value: T): T =>
@@ -92,7 +96,7 @@ export async function copyTree(
   // rows are in.
   const store = fileStore(dataDir);
   const copied = new Set<string>();
-  const newFileIds = files.map((f) => ids.get(f.id)!);
+  const newFileIds = [...files.map((f) => f.id), ...latexStored].map((id) => ids.get(id)!);
   const writeRows = () => {
     db.transaction((tx) => {
       for (const p of sources) {
@@ -135,6 +139,7 @@ export async function copyTree(
           })
           .run();
       }
+      copyLatexProjects(tx, latex, ids, target.userId);
       for (const prop of props) {
         const config = { ...(prop.config as Record<string, unknown>) };
         // A two-way relation to a database left out of the copy stays one-way.
@@ -203,6 +208,7 @@ export async function copyTree(
 
   await holdFiles(newFileIds, async () => {
     for (const f of files) if (await store.copy(f.id, ids.get(f.id)!)) copied.add(f.id);
+    for (const id of latexStored) await store.copy(id, ids.get(id)!);
     writeRows();
   });
 

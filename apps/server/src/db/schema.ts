@@ -50,6 +50,9 @@ import type {
   CoverCredit,
   CustomTheme,
   DatabaseFormConfig,
+  LatexCompiler,
+  LatexProblem,
+  LatexVersion,
   MemoryConfidence,
   MemoryKind,
   MemoryScope,
@@ -259,7 +262,7 @@ export const pages = sqliteTable(
     parentId: text("parent_id"),
     // "database": the page is a database (its rows are its children). "row": a database row. "block": the content of a
     // synced block, under the page where it was made (synced-blocks.ts).
-    kind: text("kind", { enum: ["page", "database", "row", "block"] })
+    kind: text("kind", { enum: ["page", "database", "row", "block", "latex"] })
       .notNull()
       .default("page"),
     title: text("title").notNull().default(""),
@@ -2176,4 +2179,88 @@ export const agentRuleVersions = sqliteTable(
     uniqueIndex("agent_rule_versions_scope_ver_unique").on(t.spaceId, t.scopeKey, t.version),
     index("agent_rule_versions_lookup_idx").on(t.spaceId, t.scopeKey, t.createdAt),
   ],
+);
+
+/** LaTeX projects (latex.ts): the settings of a page of kind "latex". */
+export const latexProjects = sqliteTable("latex_projects", {
+  pageId: text("page_id")
+    .primaryKey()
+    .references(() => pages.id, { onDelete: "cascade" }),
+  mainFile: text("main_file").notNull().default("main.tex"),
+  compiler: text("compiler").$type<LatexCompiler>().notNull().default("pdflatex"),
+  autoCompile: integer("auto_compile", { mode: "boolean" }).notNull().default(false),
+});
+
+/** The files and folders of a LaTeX project, by their whole path. */
+export const latexFiles = sqliteTable(
+  "latex_files",
+  {
+    id: text("id").primaryKey(),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    path: text("path").notNull(),
+    kind: text("kind", { enum: ["text", "binary", "folder"] }).notNull(),
+    // Text files only.
+    content: text("content"),
+    // Binary files only: their id in the file store. The stored file never changes: versions share it.
+    fileId: text("file_id"),
+    mimeType: text("mime_type"),
+    size: integer("size").notNull().default(0),
+    version: integer("version").notNull().default(1),
+    updatedBy: text("updated_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(unixepoch('subsec') * 1000)`),
+  },
+  (t) => [uniqueIndex("latex_files_path_unique").on(t.pageId, t.path)],
+);
+
+export const latexCompiles = sqliteTable(
+  "latex_compiles",
+  {
+    id: text("id").primaryKey(),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    status: text("status", { enum: ["success", "error", "timeout"] }).notNull(),
+    compiler: text("compiler").$type<LatexCompiler>().notNull(),
+    mainFile: text("main_file").notNull(),
+    durationMs: integer("duration_ms").notNull(),
+    errors: text("errors", { mode: "json" }).$type<LatexProblem[]>().notNull(),
+    warnings: text("warnings", { mode: "json" }).$type<LatexProblem[]>().notNull(),
+    log: text("log").notNull(),
+    // Ids in the file store, for the latest PDF only.
+    pdfFileId: text("pdf_file_id"),
+    pdfSize: integer("pdf_size"),
+    synctexFileId: text("synctex_file_id"),
+    createdBy: text("created_by").references(() => users.id, { onDelete: "set null" }),
+    createdAt: createdAt(),
+  },
+  (t) => [index("latex_compiles_page_idx").on(t.pageId, t.createdAt)],
+);
+
+/** A LaTeX project as it was before a change. */
+export const latexSnapshots = sqliteTable(
+  "latex_snapshots",
+  {
+    id: text("id").primaryKey(),
+    pageId: text("page_id")
+      .notNull()
+      .references(() => pages.id, { onDelete: "cascade" }),
+    // Gzipped JSON of its files (LatexSnapshotFile[]), and its hash, to tell whether anything changed since.
+    files: blob("files", { mode: "buffer" }).notNull(),
+    hash: text("hash").notNull(),
+    fileCount: integer("file_count").notNull(),
+    // Files of the store it needs, which the cleaner then keeps.
+    fileIds: text("file_ids", { mode: "json" }).$type<string[]>().notNull(),
+    mainFile: text("main_file").notNull(),
+    compiler: text("compiler").$type<LatexCompiler>().notNull(),
+    change: text("change").$type<LatexVersion["change"]>().notNull(),
+    authorId: text("author_id").references(() => users.id, { onDelete: "set null" }),
+    agent: text("agent"),
+    createdAt: createdAt(),
+  },
+  (t) => [index("latex_snapshots_page_idx").on(t.pageId, t.createdAt)],
 );

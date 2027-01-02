@@ -59,7 +59,7 @@ const MAX_NODES = 100_000;
 /** Folders and files tools keep for themselves: their settings, the trash, the system's files. */
 const SKIPPED = /(^|\/)(__MACOSX|\.obsidian|\.trash|\.git|\.vscode|\.idea|node_modules|\.DS_Store|Thumbs\.db|desktop\.ini)(\/|$)|(^|\/)\._/i;
 
-const MIME: Record<string, string> = {
+export const MIME: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -137,7 +137,7 @@ const decodeName = (raw: Buffer, utf8: boolean) => {
  * Unpacks an archive into `workDir`, entry by entry, counting the bytes really written: an archive cannot claim
  * small sizes and grow beyond the limits. Entries are stored under numbered names, never under their own path.
  */
-async function unzip(
+export async function unzip(
   file: string,
   prefix: string,
   workDir: string,

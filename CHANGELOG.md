@@ -7,6 +7,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Added
 
+- LaTeX projects, a kind of page of their own: files and folders, import and export as `.zip`, compiling with pdfLaTeX, XeLaTeX or
+  LuaLaTeX with errors by file and line, SyncTeX and versions, through the API ([docs/API.md](docs/API.md#latex-projects)) and the
+  `latex_*` tools of agents. The interface comes next. Compiling needs TeX Live ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md#latex)).
 - Deploying `develop` by itself on a Windows computer, back to the version before when the new one doesn't answer
   ([docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)).
 

@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
-import { createSyncedBlockInput, t } from "@nootion/shared";
-import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { hasNoText, createSyncedBlockInput, t } from "@nootion/shared";
+import { noText, HttpError, notFound, parseBody, requireUser } from "../http.js";
 import { requirePageRole } from "../permissions.js";
 import { assertUnlocked } from "../locks.js";
 import { checkContent } from "../markdown-in.js";
@@ -15,7 +15,7 @@ export const syncedBlockRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { pageId: string } }>("/pages/:pageId/synced-blocks", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.pageId, "editor");
-    if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    if (hasNoText(page.kind)) throw noText(page.kind);
     assertUnlocked(page);
     const input = parseBody(createSyncedBlockInput, req.body ?? {});
     let content: ProseMirrorNode[] | undefined;

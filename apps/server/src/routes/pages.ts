@@ -3,6 +3,7 @@ import { newPageWidth } from "../users.js";
 import type { FastifyPluginAsync } from "fastify";
 import {
   createPageInput,
+  hasNoText,
   inviteGuestInput,
   isLocale,
   movePageInput,
@@ -34,7 +35,7 @@ import { siteInfo } from "../sites.js";
 import { getInstanceSettings } from "../settings.js";
 import { attachments, effectivePagePermissions, groups, invitations, pageGroupPermissions, pagePermissions, pages, publicLinks, users } from "../db/schema.js";
 import { findGroup, memberCounts, requireGroup } from "../groups.js";
-import { HttpError, notFound, parseBody, requireUser } from "../http.js";
+import { HttpError, notFound, noText, parseBody, requireUser } from "../http.js";
 import {
   CAN_CREATE_ROOT_PAGES,
   getChain,
@@ -69,6 +70,7 @@ import { toMarkdown } from "../markdown.js";
 import { fromAutomation, rowSnapshot } from "../automations.js";
 import { checkContent, parseMarkdown } from "../markdown-in.js";
 import { assertUnlocked, lockedError } from "../locks.js";
+import { createLatexProject } from "../latex.js";
 import { releaseCoverFile } from "../covers.js";
 import { canReadSynced, inlineSyncedBlocks } from "../synced-blocks.js";
 import { audit, personTarget } from "../audit.js";
@@ -96,24 +98,32 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const { page: parent } = requirePageRole(db, user.id, input.parentId, "editor");
       if (parent.workspaceId !== input.workspaceId) throw notFound();
       if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.addRowInstead"));
+      if (parent.kind === "latex") throw new HttpError(400, "latex_parent", t("latex.error.parent"));
     } else {
       requireWorkspaceRole(db, user.id, input.workspaceId, CAN_CREATE_ROOT_PAGES);
     }
-    const page = db
-      .insert(pages)
-      .values({
-        id: randomUUID(),
-        workspaceId: input.workspaceId,
-        parentId: input.parentId,
-        title: input.title,
-        icon: input.icon ?? null,
-        position: nextPosition(db, input.workspaceId, input.parentId),
-        fullWidth: newPageWidth(db, user.id),
-        folder: input.folder ?? false,
-        createdBy: user.id,
-      })
-      .returning()
-      .get();
+    const latex = input.kind === "latex";
+    if (latex && (input.folder || contentInput(req.body, user.id, true))) throw noText("latex");
+    const page = db.transaction((tx) => {
+      const made = tx
+        .insert(pages)
+        .values({
+          id: randomUUID(),
+          kind: input.kind,
+          workspaceId: input.workspaceId,
+          parentId: input.parentId,
+          title: input.title,
+          icon: input.icon ?? null,
+          position: nextPosition(db, input.workspaceId, input.parentId),
+          fullWidth: newPageWidth(db, user.id),
+          folder: input.folder ?? false,
+          createdBy: user.id,
+        })
+        .returning()
+        .get();
+      if (latex) createLatexProject(tx, made.id, user.id);
+      return made;
+    });
     // Content given at once (API): Markdown or editor JSON.
     const body = contentInput(req.body, user.id, true);
     if (body) {
@@ -143,7 +153,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.get<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "viewer");
-    if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    if (hasNoText(page.kind)) throw noText(page.kind);
     const content = readContent(app.collab, db, page.id);
     const base = app.config.appUrl;
     // Synced blocks are written out in the Markdown; the JSON keeps them as they are.
@@ -158,7 +168,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.put<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
-    if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    if (hasNoText(page.kind)) throw noText(page.kind);
     assertUnlocked(page);
     const doc = contentInput(req.body, user.id)!;
     recordSnapshot(db, page.id, { content: readContent(app.collab, db, page.id), force: true });
@@ -171,7 +181,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string } }>("/:id/content", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
-    if (page.kind === "database") throw new HttpError(400, "not_a_page", t("error.notAPage"));
+    if (hasNoText(page.kind)) throw noText(page.kind);
     assertUnlocked(page);
     const doc = contentInput(req.body, user.id)!;
     const { beforeBlankLine } = parseBody(contentBody, req.body ?? {});
@@ -314,7 +324,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId/restore", async (req) => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
-    if (page.kind === "database") throw notFound();
+    if (hasNoText(page.kind)) throw notFound();
     assertUnlocked(page);
     const snapshot = getSnapshot(db, req.params.id, req.params.versionId);
     if (!snapshot) throw notFound();
@@ -331,7 +341,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Params: { id: string; versionId: string } }>("/:id/history/:versionId/restore-block", async (req): Promise<RestoreBlockResult> => {
     const user = requireUser(req);
     const { page } = requirePageRole(db, user.id, req.params.id, "editor");
-    if (page.kind === "database") throw notFound();
+    if (hasNoText(page.kind)) throw notFound();
     assertUnlocked(page);
     const input = parseBody(restoreBlockInput, req.body);
     const snapshot = getSnapshot(db, page.id, req.params.versionId);
@@ -461,6 +471,7 @@ export const pageRoutes: FastifyPluginAsync = async (app) => {
       const { page: parent, chain } = requirePageRole(db, user.id, input.parentId, "editor");
       if (parent.workspaceId !== to) throw notFound();
       if (parent.kind === "database") throw new HttpError(400, "database_parent", t("error.moveIntoDatabase"));
+      if (parent.kind === "latex") throw new HttpError(400, "latex_parent", t("latex.error.parent"));
       if (chain.some((c) => c.id === page.id)) {
         throw new HttpError(400, "cycle", t("error.moveCycle"));
       }

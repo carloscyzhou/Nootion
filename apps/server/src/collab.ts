@@ -9,6 +9,7 @@ import { pages } from "./db/schema.js";
 import { findSessionUser, SESSION_COOKIE } from "./auth/sessions.js";
 import { guestsAllowed, isGuest } from "./guests.js";
 import { getPageRole } from "./permissions.js";
+import { getPageMeta } from "./pages.js";
 import { recordSnapshot } from "./history.js";
 import { syncReminders } from "./reminders.js";
 import { isLocked } from "./locks.js";
@@ -157,6 +158,8 @@ export function createCollab(db: Db) {
     async onAuthenticate({ context, documentName, connectionConfig }) {
       const role = getPageRole(db, context.userId, documentName);
       if (!atLeast(role, "viewer")) throw new Error("forbidden");
+      // A LaTeX project has files, no text of its own.
+      if (getPageMeta(db, documentName)?.kind === "latex") throw new Error("no_text");
       // Viewers and commenters receive updates but cannot send any; nor can anyone while the page is locked.
       connectionConfig.readOnly = !atLeast(role, "editor") || isLocked(db, documentName);
     },

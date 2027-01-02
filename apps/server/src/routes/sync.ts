@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
-import { coverCreditSchema, DESCRIPTION_MAX, pageFontSchema, propertiesDisplaySchema, t } from "@nootion/shared";
+import { coverCreditSchema, DESCRIPTION_MAX, PAGE_KINDS, pageFontSchema, propertiesDisplaySchema, t } from "@nootion/shared";
 import { fileStore } from "../files.js";
 import { attachments } from "../db/schema.js";
 import { HttpError, parseBody, requireUser } from "../http.js";
@@ -14,7 +14,7 @@ const page = z.object({
   id,
   workspaceId: id,
   parentId: id.nullable(),
-  kind: z.enum(["page", "database", "row", "block"]),
+  kind: z.enum(PAGE_KINDS),
   title: z.string().max(2000),
   icon: z.string().max(10_000).nullable(),
   fullWidth: z.boolean(),

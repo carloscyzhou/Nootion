@@ -63,7 +63,10 @@ Agents that only know OAuth connect as Claude does above.
 | `read_github_repository`, `read_github_file` | A GitHub repository's files, and one file's text. |
 | `add_github_to_page` | Shows a GitHub repository, or one of its files, in a new page or at the end of an existing one. |
 | `update_github_file` | Commits a new version of a file to GitHub, with your own access token. |
-| `create_page`, `create_folder` | A new page, with its content in Markdown; a new folder. |
+| `create_page`, `create_folder` | A new page, with its content in Markdown; a new folder. With `latex: true`, a LaTeX project. |
+| `latex_list_files`, `latex_read_file` | The files of a LaTeX project (by the id of its page) with its main file, compiler and last compilation; the text of one file, or some of its lines, with its version. |
+| `latex_write_file`, `latex_delete_file` | Creates or changes a file: whole (`content`, or `base64` for a picture) or in part (`replace`: texts that occur exactly once). `baseVersion` refuses a write over a version it hasn't read. Deletes a file or a folder. The project before is kept in its history, under the agent's name. |
+| `latex_compile` | Compiles on the server: `success`, `errors` and `warnings` with their file and line, and a command that downloads the PDF for some minutes. The server needs TeX Live ([DEPLOYMENT.md](DEPLOYMENT.md#latex)). |
 | `duplicate_page` | A copy of a page or a database. |
 | `attach_file` | Uploads a picture or a file (at most 20 MB): at the end of a page, or in a file column of a row. |
 | `add_comment`, `update_comment`, `delete_comment` | Comments on a page, answers a thread, closes it; rewrites or deletes one of its own or yours (deleting: never with an agent's own token). |

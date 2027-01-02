@@ -199,6 +199,8 @@ const ALLOWED: [methods: string, path: RegExp][] = [
   ["GET", /^\/api\/github\/(repos|repo|file|source|raw|clone-credential)$/],
   ["PUT", /^\/api\/github\/(source|page)$/],
   ["GET POST PUT PATCH DELETE", /^\/api\/databases\/[^/]+(\/.*)?$/],
+  // LaTeX projects. Agents may delete files too: the version before each deletion is kept.
+  ["GET POST PUT PATCH DELETE", /^\/api\/latex\/[^/]+(\/.*)?$/],
   // The MCP servers & reusable skills of the person: agents may read, use, update, refresh, and add/import them when asked (deleting: never with an agent's own token).
   ["GET POST", /^\/api\/connectors$/],
   ["POST", /^\/api\/connectors\/[^/]+\/(call|check)$/],
@@ -271,6 +273,14 @@ const ACTIONS: Record<string, AgentAction> = {
   "POST /api/tasks": "content.append",
   "PATCH /api/tasks": "content.append",
   "POST /api/tasks/check": "content.append",
+  "PATCH /api/latex/:id": "page.update",
+  "PUT /api/latex/:id/file": "content.replace",
+  "DELETE /api/latex/:id/file": "content.replace",
+  "POST /api/latex/:id/folder": "content.replace",
+  "POST /api/latex/:id/move": "content.replace",
+  "POST /api/latex/:id/upload": "file.upload",
+  "POST /api/latex/:id/import": "file.upload",
+  "POST /api/latex/:id/history/:versionId/restore": "page.restoreVersion",
   "POST /api/databases": "database.create",
   "POST /api/databases/:id/rows": "row.create",
   "PATCH /api/databases/:id/rows/:rowId": "row.update",

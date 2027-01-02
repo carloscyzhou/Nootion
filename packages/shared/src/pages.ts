@@ -36,8 +36,11 @@ export const WORKSPACE_ROLE_TO_PAGE_ROLE: Record<WorkspaceRole, PageRole> = {
  * "block": the content of a synced block, shown in several pages. It lives in a hidden page of its own, under the page
  * where it was made, absent from page trees and from search results (which show its host page instead).
  */
-export const PAGE_KINDS = ["page", "database", "row", "block"] as const;
+export const PAGE_KINDS = ["page", "database", "row", "block", "latex"] as const;
 export type PageKind = (typeof PAGE_KINDS)[number];
+
+/** Pages without a text of their own, nor pages under them as subpages: databases hold rows, LaTeX projects files. */
+export const hasNoText = (kind: PageKind) => kind === "database" || kind === "latex";
 
 export interface PageSummary {
   id: string;
@@ -166,6 +169,8 @@ export const createPageInput = z.object({
   linkInParent: z.boolean().default(true),
   /** A folder rather than a page (see PageSummary.folder). */
   folder: z.boolean().optional(),
+  /** "latex": a LaTeX project (latex.ts). */
+  kind: z.enum(["page", "latex"]).default("page"),
 });
 export type CreatePageInput = z.infer<typeof createPageInput>;
 
@@ -257,7 +262,7 @@ export interface SearchResult {
   id: string;
   title: string;
   icon: string | null;
-  kind: "page" | "database" | "row";
+  kind: "page" | "database" | "row" | "latex";
   /** Titles of the parent pages the user can see, from the top. */
   path: string[];
   /** Extract of the content; matched words are between \u0001 and \u0002. */

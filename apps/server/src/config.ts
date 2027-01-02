@@ -45,6 +45,16 @@ export interface Config {
   desktop?: { token: string; userName: string } | null;
   /** Attached files in an S3-compatible bucket (FILES_S3_*) rather than in the data folder. */
   files?: S3Settings | null;
+  /** How LaTeX projects are compiled (LATEX_*, see latex-engine.ts). */
+  latex?: {
+    /** An image with TeX Live and latexmk: compiles in a container of it, with the server's `docker` command. */
+    dockerImage: string | null;
+    /** Where latexmk is, when it isn't in the PATH. */
+    binDir: string | null;
+    /** Compiles without the system's sandbox: only where every editor is trusted with the server. */
+    unsandboxed: boolean;
+    timeoutSec: number;
+  };
   /** Notifications of the phone apps through Apple (APNS_*) and Google (FCM_*). */
   push?: PushSettings;
 }
@@ -100,6 +110,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     notionApiUrl: (env.NOTION_API_URL ?? "https://api.notion.com").replace(/\/+$/, ""),
     desktop: desktopConfig(env),
     files: s3SettingsFromEnv(env),
+    latex: {
+      dockerImage: env.LATEX_DOCKER_IMAGE?.trim() || null,
+      binDir: env.LATEX_BIN_DIR?.trim() || null,
+      unsandboxed: env.LATEX_UNSANDBOXED === "true",
+      timeoutSec: Math.max(1, Number(env.LATEX_TIMEOUT) || 60),
+    },
     push: pushSettingsFromEnv(env),
   };
 }

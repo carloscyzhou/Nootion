@@ -23,6 +23,7 @@ import type { Db } from "./db/index.js";
 import { attachments, pages } from "./db/schema.js";
 import { frontMatter, toMarkdown } from "./markdown.js";
 import { canReadSynced, inlineSyncedBlocks } from "./synced-blocks.js";
+import { latexProject, latexSources } from "./latex.js";
 import { listDescendants, type PageMeta } from "./pages.js";
 import { getPageRole } from "./permissions.js";
 
@@ -198,7 +199,9 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
   );
 
   const zip = new yazl.ZipFile();
-  const fileOf = (p: PageMeta) => `${paths.get(p.id)}.${p.kind === "database" ? "csv" : "md"}`;
+  // A LaTeX project is a folder of its sources: links go to its main file.
+  const fileOf = (p: PageMeta) =>
+    p.kind === "latex" ? `${paths.get(p.id)}/${latexProject(db, p.id).mainFile}` : `${paths.get(p.id)}.${p.kind === "database" ? "csv" : "md"}`;
   const relative = (from: string, to: string) => path.posix.relative(path.posix.dirname(from), to);
   const databases = new Map<string, DatabaseData>();
   const databaseOf = (id: string) => {
@@ -213,6 +216,12 @@ export function exportPagesZip(db: Db, dataDir: string, userId: string, roots: P
   for (const p of readable.values()) {
     if (!paths.has(p.id)) continue;
     const file = fileOf(p);
+    if (p.kind === "latex") {
+      for (const f of latexSources(db, dataDir, p.id)) {
+        if (f.kind === "file") zip.addReadStreamLazy(`${paths.get(p.id)}/${f.path}`, (cb) => void f.data().then((data) => cb(null, Readable.from([Buffer.from(data ?? "")])), (err) => cb(err, Readable.from([]))));
+      }
+      continue;
+    }
     if (p.kind === "database") {
       const data = databaseOf(p.id);
       zip.addBuffer(Buffer.from(databaseCsv(data)), file);
