@@ -1,13 +1,15 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type Ref } from "react";
 import {
   AlertCircle,
   AlertTriangle,
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   ChevronUp,
   Clock,
+  Copy,
   Download,
   FileText,
   Loader2,
@@ -80,6 +82,8 @@ export function LatexPreview({
   const [containerWidth, setContainerWidth] = useState(640);
   const [logsOpen, setLogsOpen] = useState(false);
   const [logTab, setLogTab] = useState<"problems" | "log">("problems");
+  const [logsHeight, setLogsHeight] = useState(208);
+  const [copiedLog, setCopiedLog] = useState(false);
   const [activeSyncPlaces, setActiveSyncPlaces] = useState<LatexPdfPlace[]>([]);
   const [elapsedMs, setElapsedMs] = useState(0);
 
@@ -261,6 +265,40 @@ export function LatexPreview({
   const errors = lastCompile?.errors ?? [];
   const warnings = lastCompile?.warnings ?? [];
   const problemCount = errors.length + warnings.length;
+
+  const startLogsResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const startH = logsHeight;
+    const onMove = (ev: PointerEvent) => {
+      const maxH = Math.max(240, Math.floor(window.innerHeight * 0.65));
+      setLogsHeight(Math.min(maxH, Math.max(120, startH + (startY - ev.clientY))));
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const handleCopyLogs = async () => {
+    const text =
+      logTab === "problems"
+        ? [
+            ...errors.map((p) => `[Error] ${p.file ?? ""}${p.line ? `:${p.line}` : ""} ${p.message}`.trim()),
+            ...warnings.map((p) => `[Warning] ${p.file ?? ""}${p.line ? `:${p.line}` : ""} ${p.message}`.trim()),
+          ].join("\n")
+        : (compileLog.data?.log ?? "");
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedLog(true);
+      window.setTimeout(() => setCopiedLog(false), 1800);
+    } catch {
+      // ignore clipboard errors
+    }
+  };
   const staleMessage = stale
     ? stale.reason === "mainFile"
       ? t("latex.staleBannerFrom", { file: baseName(stale.compiledFrom) })
@@ -441,6 +479,15 @@ export function LatexPreview({
       </div>
 
       <div className="shrink-0 border-t border-line bg-card" data-latex-logs-panel>
+        {logsOpen && (
+          <div
+            role="separator"
+            aria-orientation="horizontal"
+            onPointerDown={startLogsResize}
+            className="h-1.5 w-full cursor-row-resize bg-transparent transition-colors hover:bg-accent/50"
+            data-latex-logs-resize
+          />
+        )}
         <button
           type="button"
           onClick={() => setLogsOpen((o) => !o)}
@@ -502,27 +549,40 @@ export function LatexPreview({
         </button>
 
         {logsOpen && (
-          <div className="flex h-52 flex-col border-t border-line">
-            <div className="flex h-8 shrink-0 items-center gap-1 border-b border-line px-2">
+          <div className="flex flex-col border-t border-line" style={{ height: logsHeight }}>
+            <div className="flex h-8 shrink-0 items-center justify-between gap-1 border-b border-line px-2">
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => setLogTab("problems")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    logTab === "problems" ? "bg-fill text-ink" : "text-dim hover:text-ink"
+                  }`}
+                  data-latex-tab-problems
+                >
+                  {t("latex.problems")} ({problemCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setLogTab("log")}
+                  className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
+                    logTab === "log" ? "bg-fill text-ink" : "text-dim hover:text-ink"
+                  }`}
+                  data-latex-tab-log
+                >
+                  {t("latex.rawLog")}
+                </button>
+              </div>
               <button
                 type="button"
-                onClick={() => setLogTab("problems")}
-                className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                  logTab === "problems" ? "bg-fill text-ink" : "text-dim hover:text-ink"
-                }`}
-                data-latex-tab-problems
+                onClick={() => void handleCopyLogs()}
+                disabled={logTab === "problems" ? problemCount === 0 : !compileLog.data?.log}
+                className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink disabled:opacity-40"
+                title={t("common.copy")}
+                data-latex-copy-logs
               >
-                {t("latex.problems")} ({problemCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setLogTab("log")}
-                className={`rounded-md px-2 py-1 text-xs font-medium transition-colors ${
-                  logTab === "log" ? "bg-fill text-ink" : "text-dim hover:text-ink"
-                }`}
-                data-latex-tab-log
-              >
-                {t("latex.rawLog")}
+                {copiedLog ? <Check className="size-3.5 text-good" /> : <Copy className="size-3.5" />}
+                <span>{copiedLog ? t("common.copied") : t("common.copy")}</span>
               </button>
             </div>
 
