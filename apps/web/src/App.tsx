@@ -3,11 +3,32 @@ import { Navigate, Route, Routes, useLocation, type Location } from "react-route
 import { t } from "@nootion/shared";
 import { useSession } from "./lib/session";
 import { AppShell } from "./components/AppShell";
+import { ErrorBoundary, isChunkLoadError } from "./components/ErrorBoundary";
 import { TabPanes } from "./components/TabPanes";
 import { domainSiteToken } from "./lib/site";
 
+const CHUNK_RELOAD_KEY = "nootion:chunk-reload";
+
 function lazyNamed<T extends Record<string, unknown>, K extends keyof T>(loader: () => Promise<T>, key: K) {
-  return lazy(() => loader().then((m) => ({ default: m[key] as ComponentType })));
+  return lazy(() =>
+    loader()
+      .then((m) => ({ default: m[key] as ComponentType }))
+      .catch((err: unknown) => {
+        if (isChunkLoadError(err) && typeof window !== "undefined") {
+          try {
+            const last = Number(sessionStorage.getItem(CHUNK_RELOAD_KEY) || "0");
+            if (!last || Date.now() - last > 15_000) {
+              sessionStorage.setItem(CHUNK_RELOAD_KEY, String(Date.now()));
+              window.location.reload();
+              return new Promise<{ default: ComponentType }>(() => {});
+            }
+          } catch {
+            // sessionStorage unavailable; fall through to ErrorBoundary.
+          }
+        }
+        throw err;
+      }),
+  );
 }
 
 const SetupPage = lazyNamed(() => import("./pages/SetupPage"), "SetupPage");
@@ -152,24 +173,27 @@ function PrivateApp() {
 /** The pages shown beside the sidebar, at the place of a tab. */
 function ShellRoutes({ location }: { location: Location }) {
   const { user } = useSession();
+  const routeKey = `${location.pathname}${location.search}`;
   return (
-    <Suspense fallback={<RouteFallback />}>
-      <Routes location={location}>
-        <Route index element={user?.role === "guest" ? <GuestHomePage /> : <HomePage />} />
-        <Route path="/page/:id" element={<PagePage />} />
-        <Route path="/workspace/:id" element={<WorkspacePage />} />
-        <Route path="/trash" element={<TrashPage />} />
-        <Route path="/pages" element={<LibraryPage />} />
-        <Route path="/graph" element={<GraphPage />} />
-        <Route path="/reminders" element={<RemindersPage />} />
-        <Route path="/tasks" element={<TasksPage />} />
-        <Route path="/agents/*" element={<AgentsPage />} />
-        <Route path="/capture" element={<CapturePage />} />
-        <Route path="/account" element={<AccountPage />} />
-        <Route path="/sync" element={<SyncPage />} />
-        {user?.role === "admin" && <Route path="/admin/:section?" element={<AdminPage />} />}
-        <Route path="*" element={<Navigate to="/" replace />} />
-      </Routes>
-    </Suspense>
+    <ErrorBoundary scope="route" resetKey={routeKey}>
+      <Suspense fallback={<RouteFallback />}>
+        <Routes location={location}>
+          <Route index element={user?.role === "guest" ? <GuestHomePage /> : <HomePage />} />
+          <Route path="/page/:id" element={<PagePage />} />
+          <Route path="/workspace/:id" element={<WorkspacePage />} />
+          <Route path="/trash" element={<TrashPage />} />
+          <Route path="/pages" element={<LibraryPage />} />
+          <Route path="/graph" element={<GraphPage />} />
+          <Route path="/reminders" element={<RemindersPage />} />
+          <Route path="/tasks" element={<TasksPage />} />
+          <Route path="/agents/*" element={<AgentsPage />} />
+          <Route path="/capture" element={<CapturePage />} />
+          <Route path="/account" element={<AccountPage />} />
+          <Route path="/sync" element={<SyncPage />} />
+          {user?.role === "admin" && <Route path="/admin/:section?" element={<AdminPage />} />}
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </Suspense>
+    </ErrorBoundary>
   );
 }

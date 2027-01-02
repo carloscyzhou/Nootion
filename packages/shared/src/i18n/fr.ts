@@ -4503,4 +4503,10 @@ export const fr: Messages = {
   "agents.chat.missing.restrictedPath": "Chemin restreint",
   "agents.chat.missing.tooLarge": "Trop volumineux",
   "agents.chat.missing.notFound": "Introuvable",
+  "errorBoundary.title": "Une erreur est survenue sur cette page",
+  "errorBoundary.unknown": "Une erreur inattendue s'est produite.",
+  "errorBoundary.chunkTitle": "Ressources de la page mises à jour",
+  "errorBoundary.chunkHint": "Impossible de charger les dernières ressources de cette page. Rechargez pour obtenir la nouvelle version.",
+  "errorBoundary.retry": "Réessayer",
+  "errorBoundary.reload": "Recharger la page",
 };

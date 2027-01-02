@@ -4500,4 +4500,10 @@ export const es: Catalogue = {
   "agents.chat.missing.restrictedPath": "Ruta restringida",
   "agents.chat.missing.tooLarge": "Supera el tamaño máximo",
   "agents.chat.missing.notFound": "No encontrado",
+  "errorBoundary.title": "Algo salió mal en esta página",
+  "errorBoundary.unknown": "Ocurrió un error inesperado.",
+  "errorBoundary.chunkTitle": "Recursos de la página actualizados",
+  "errorBoundary.chunkHint": "No se pudieron cargar los recursos más recientes. Recarga la página para obtener la versión actualizada.",
+  "errorBoundary.retry": "Reintentar",
+  "errorBoundary.reload": "Recargar página",
 };

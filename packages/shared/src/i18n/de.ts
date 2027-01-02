@@ -4504,4 +4504,10 @@ export const de: Catalogue = {
   "agents.chat.missing.restrictedPath": "Gesperrter Pfad",
   "agents.chat.missing.tooLarge": "Größenlimit überschritten",
   "agents.chat.missing.notFound": "Nicht gefunden",
+  "errorBoundary.title": "Auf dieser Seite ist ein Fehler aufgetreten",
+  "errorBoundary.unknown": "Ein unerwarteter Fehler ist aufgetreten.",
+  "errorBoundary.chunkTitle": "Seitenressourcen aktualisiert",
+  "errorBoundary.chunkHint": "Die neuesten Ressourcen dieser Seite konnten nicht geladen werden. Bitte neu laden.",
+  "errorBoundary.retry": "Erneut versuchen",
+  "errorBoundary.reload": "Seite neu laden",
 };

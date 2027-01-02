@@ -4475,4 +4475,10 @@ export const en = {
   "agents.chat.missing.restrictedPath": "Restricted path",
   "agents.chat.missing.tooLarge": "Exceeds size limit",
   "agents.chat.missing.notFound": "Not found",
+  "errorBoundary.title": "Something went wrong on this page",
+  "errorBoundary.unknown": "An unexpected error occurred.",
+  "errorBoundary.chunkTitle": "Page assets updated",
+  "errorBoundary.chunkHint": "This page could not load its latest resources. Reload to get the updated version.",
+  "errorBoundary.retry": "Try again",
+  "errorBoundary.reload": "Reload page",
 } as const;

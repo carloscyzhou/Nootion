@@ -4412,4 +4412,10 @@ export const zh: Catalogue = {
   "agents.chat.missing.restrictedPath": "受限敏感路径",
   "agents.chat.missing.tooLarge": "超出大小限制",
   "agents.chat.missing.notFound": "未找到",
+  "errorBoundary.title": "页面加载出错",
+  "errorBoundary.unknown": "发生了未知错误。",
+  "errorBoundary.chunkTitle": "页面资源已更新",
+  "errorBoundary.chunkHint": "当前页面无法加载最新资源，请刷新页面以获取最新版本。",
+  "errorBoundary.retry": "重试",
+  "errorBoundary.reload": "刷新页面",
 };

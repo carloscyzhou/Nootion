@@ -4499,4 +4499,10 @@ export const it: Catalogue = {
   "agents.chat.missing.restrictedPath": "Percorso riservato",
   "agents.chat.missing.tooLarge": "Supera il limite di dimensione",
   "agents.chat.missing.notFound": "Non trovato",
+  "errorBoundary.title": "Si è verificato un errore in questa pagina",
+  "errorBoundary.unknown": "Si è verificato un errore imprevisto.",
+  "errorBoundary.chunkTitle": "Risorse della pagina aggiornate",
+  "errorBoundary.chunkHint": "Impossibile caricare le risorse più recenti. Ricarica la pagina per ottenere la versione aggiornata.",
+  "errorBoundary.retry": "Riprova",
+  "errorBoundary.reload": "Ricarica pagina",
 };

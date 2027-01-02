@@ -9,6 +9,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { SessionProvider } from "./lib/session";
 import { ConfirmHost } from "./lib/confirm";
 import { UndoHost } from "./lib/undo";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { App } from "./App";
 import "./index.css";
 
@@ -42,11 +43,13 @@ createRoot(document.getElementById("root")!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrowserRouter>
-        <SessionProvider>
-          <App />
-          <ConfirmHost />
-          <UndoHost />
-        </SessionProvider>
+        <ErrorBoundary scope="app">
+          <SessionProvider>
+            <App />
+            <ConfirmHost />
+            <UndoHost />
+          </SessionProvider>
+        </ErrorBoundary>
       </BrowserRouter>
     </QueryClientProvider>
   </StrictMode>,
