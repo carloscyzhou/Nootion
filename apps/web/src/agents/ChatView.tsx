@@ -327,7 +327,8 @@ export function resolveChatAgent(
     }
   }
   const recent = recentAgentId ? team.find((a) => a.id === recentAgentId && !a.revokedAt) : undefined;
-  return isNew ? (team.find((a) => agentIds?.includes(a.id)) ?? recent ?? team[0]) : undefined;
+  const recentAllowed = recent && (!agentIds?.length || agentIds.includes(recent.id)) ? recent : undefined;
+  return isNew ? (recentAllowed ?? team.find((a) => agentIds?.includes(a.id)) ?? recent ?? team[0]) : undefined;
 }
 
 /** Flattens, deduplicates, overlays live state, and orders tasks dispatched from a conversation (active first, then newest). */
