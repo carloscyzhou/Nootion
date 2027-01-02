@@ -3900,7 +3900,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Append or edit global or project rules",
       description:
-        "Appends, patches, or replaces global or project standing rules ONLY when the authorized person explicitly requests it in a verifiable Nootion chat message (source_kind: \"chat\" with chat_id + message_id) or human-authored task (source_kind: \"task\" with task_id, plus message_id if from a task message). The server verifies scope, operation, and content against that human record. Always call rules_read first and pass expected_version. Never modifies other space settings.",
+        "Appends, patches, or replaces global or project standing rules ONLY when the authorized person explicitly requests it in a verifiable Nootion chat message (source_kind: \"chat\" with chat_id + message_id) or human-authored task (source_kind: \"task\" with task_id, plus message_id if from a task message). The server verifies scope, operation, and content against that human record. Append: when the person states a rule in their own words and says to put it in the global or project rules, word it yourself, faithfully and briefly, and pass the id of that message; a rule given word for word (after a colon or in quotes) is added as it stands. Patch, replace and removal need the exact words. Never ask the person to repeat a request in a set phrase before you tried. Always call rules_read first and pass expected_version. Never modifies other space settings.",
       inputSchema: {
         scope: z.enum(AGENT_RULE_SCOPES).describe('"global" for this person\'s own rules or "project" for project-level rules.'),
         project_id: z.string().max(64).optional().describe('Required when scope is "project".'),

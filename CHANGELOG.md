@@ -36,6 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: a rule said in plain words goes into the global or project rules when asked ("no paging! Put that in the global
+  rules!"), without a set phrase. Changing or removing a rule still needs its exact words.
 - AI agents: the runner of a computer whose agents all run as separate accounts updates itself again. It looked for the
   server among its own agents, had none, and never checked. It waits for sign-ins and CLI installs to end first.
 - AI agents: choosing a model brings its thinking effort along instead of leaving it blank. In the settings of a project nothing
