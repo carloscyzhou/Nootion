@@ -871,8 +871,9 @@ export class PersonalRunnerControl {
 
     if (cmd.type === "workspace_file_read") {
       const filePath = typeof payload.path === "string" ? payload.path : "";
+      const repo = typeof payload.repo === "string" ? payload.repo : "";
       try {
-        const file = readRemoteFile(filePath, this.opts.home);
+        const file = readRemoteFile(filePath, this.opts.home, repo || undefined);
         await this.updateCommand(cmd.id, {
           status: "succeeded",
           progress: file.exists ? "File read" : "File missing",

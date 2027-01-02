@@ -3025,6 +3025,7 @@ function Conversation({
         <WorkspaceFilesDrawer
           spaceId={spaceId}
           scope={scope}
+          repositories={repositories}
           open={filesOpen}
           target={fileTarget}
           onSelectTarget={setFileTarget}

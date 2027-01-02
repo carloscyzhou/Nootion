@@ -33,16 +33,17 @@ const STATUS_META: Record<WorkspaceChangedFile["status"], { code: string; tone: 
 };
 
 /** Whose workspace: that of a task or a conversation; of one not begun yet ("new"), that of its project. */
-export type FileScope = { kind: "task"; id: string } | { kind: "chat"; id: string; projectId?: string | null; repository?: string; projectHistory?: boolean };
+export type FileScope = { kind: "task"; id: string; repository?: string } | { kind: "chat"; id: string; projectId?: string | null; repository?: string; projectHistory?: boolean };
 
 const pathIn = (spaceId: string, scope: FileScope, what: string, query: Record<string, string | null | undefined> = {}) => {
-  const all = Object.entries({ ...query, ...(scope.kind === "chat" && scope.id === "new" ? { projectId: scope.projectId, repository: scope.repository, history: scope.projectHistory ? "1" : undefined } : {}) }).filter(([, v]) => v) as [
-    string,
-    string,
-  ][];
+  const all = Object.entries({
+    ...query,
+    ...(scope.kind === "chat" && scope.id === "new" ? { projectId: scope.projectId, repository: scope.repository, history: scope.projectHistory ? "1" : undefined } : {}),
+    ...(query.repo || (scope.kind === "chat" && scope.id !== "new" && scope.repository) ? { repo: query.repo ?? (scope.kind === "chat" ? scope.repository : undefined) } : {}),
+  }).filter(([, v]) => v) as [string, string][];
   return spacePath(spaceId, `/${scope.kind}s/${scope.id}/${what}${all.length ? `?${new URLSearchParams(all)}` : ""}`);
 };
-const scopeKey = (scope: FileScope) => `${scope.kind}:${scope.id}:${(scope.kind === "chat" && scope.projectId) || ""}:${(scope.kind === "chat" && scope.repository) || ""}:${scope.kind === "chat" && !!scope.projectHistory}`;
+const scopeKey = (scope: FileScope) => `${scope.kind}:${scope.id}:${(scope.kind === "chat" && scope.projectId) || ""}:${scope.repository || ""}:${scope.kind === "chat" && !!scope.projectHistory}`;
 
 /** All files of the workspace. */
 export const useWorkspaceTree = (spaceId: string, scope: FileScope, enabled = true) =>
@@ -202,6 +203,7 @@ export function WorkspaceFilesDrawer({
   onClose,
   onQuote,
   repositoryPicker,
+  repositories = [],
 }: {
   spaceId: string;
   scope: FileScope;
@@ -212,6 +214,8 @@ export function WorkspaceFilesDrawer({
   /** Puts the file, or the lines selected in it, into the message being written. */
   onQuote?: (text: string) => void;
   repositoryPicker?: ReactNode;
+  /** Project repositories; the switcher appears only when there is more than one. */
+  repositories?: string[];
 }) {
   const shown = useShown();
   const [viewport, setViewport] = useState(() => globalThis.innerWidth || 1024);
@@ -232,25 +236,29 @@ export function WorkspaceFilesDrawer({
   const [typed, setTyped] = useState("");
   const [lines, setLines] = useState<{ line: number; endLine: number } | null>(null);
   const code = useRef<HTMLDivElement>(null);
+  const fallbackRepo = scope.repository || repositories[0] || "";
+  const [repo, setRepo] = useState(fallbackRepo);
 
-  const currentScopeKey = scopeKey(scope);
+  const baseScopeKey = scopeKey(scope);
+  const currentScopeKey = `${baseScopeKey}:${repo}`;
   useEffect(() => {
     setCommit("");
     setChosen(null);
     setListed(null);
-  }, [currentScopeKey]);
+    setRepo(fallbackRepo);
+  }, [baseScopeKey, fallbackRepo]);
 
   const projectHistory = scope.kind === "chat" && scope.projectHistory;
   const history = useInfiniteQuery({
     queryKey: ["agents", spaceId, "workspace-history", currentScopeKey],
-    queryFn: ({ pageParam }) => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { historyOffset: String(pageParam) })),
+    queryFn: ({ pageParam }) => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { historyOffset: String(pageParam), repo })),
     initialPageParam: 0,
     getNextPageParam: (page) => page.nextHistoryOffset,
     enabled: open && !!projectHistory,
   });
   const selectedChanges = useQuery({
     queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-files", currentScopeKey, commit],
-    queryFn: () => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { commit })),
+    queryFn: () => api<WorkspaceChangesResponse>(pathIn(spaceId, scope, "files", { commit, repo })),
     enabled: open && (!projectHistory || !!commit),
   });
   const changesQuery = projectHistory && !commit
@@ -267,7 +275,14 @@ export function WorkspaceFilesDrawer({
       ? <Button onClick={() => void history.fetchNextPage()}>{t("agents.chat.outputsRetry")}</Button>
       : history.isFetchingNextPage ? <div role="status" className="flex h-8 items-center px-2.5 text-xs text-dim">{t("common.loading")}</div> : undefined,
   };
-  const treeQuery = useWorkspaceTree(spaceId, scope, open);
+  const treeScope = scope.kind === "chat" ? { ...scope, repository: repo || scope.repository } : scope;
+  const treeQuery = useQuery({
+    queryKey: ["agents", spaceId, "workspace-tree", currentScopeKey],
+    queryFn: () => api<WorkspaceTreeResponse>(pathIn(spaceId, treeScope, "tree", { repo })),
+    enabled: open,
+    staleTime: 30_000,
+    retry: false,
+  });
   const tree = treeQuery.data?.files ?? NO_FILES;
 
   const files = changesQuery.data?.files ?? [];
@@ -293,8 +308,8 @@ export function WorkspaceFilesDrawer({
   }, [open, shown, onClose]);
 
   const fileQuery = useQuery({
-    queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-file", scopeKey(scope), activePath, effectiveCommit],
-    queryFn: async () => (await api<{ file: WorkspaceFileDetail }>(pathIn(spaceId, scope, "file", { path: activePath, commit: effectiveCommit }))).file,
+    queryKey: ["agents", spaceId, scope.kind, scope.id, "workspace-file", currentScopeKey, activePath, effectiveCommit],
+    queryFn: async () => (await api<{ file: WorkspaceFileDetail }>(pathIn(spaceId, scope, "file", { path: activePath, commit: effectiveCommit, repo }))).file,
     enabled: open && Boolean(activePath) && (changesQuery.data?.available !== false || Boolean(target)),
   });
 
@@ -349,6 +364,24 @@ export function WorkspaceFilesDrawer({
           <FolderTree size={16} className="shrink-0 text-dim" aria-hidden />
           <h2 className="min-w-0 truncate text-sm font-semibold text-ink">{t("agents.files.workspace")}</h2>
           {repositoryPicker}
+          {repositories.length > 1 && (
+            <div className="hidden max-w-44 min-w-0 @xl:flex">
+              <Picker
+                label={t("agents.project.repository")}
+                className="mx-0 h-8 max-w-full min-w-0"
+                options={repositories.map((value) => ({ value, label: value }))}
+                value={repo}
+                onChange={([value]) => {
+                  if (!value) return;
+                  setRepo(value);
+                  setCommit("");
+                  setChosen(null);
+                  setListed(null);
+                  onSelectTarget(null);
+                }}
+              />
+            </div>
+          )}
           {changesQuery.data?.branch && (
             <Badge className="hidden shrink-0 font-mono @xl:inline-flex">
               <GitBranch size={12} className="mr-1" aria-hidden />
@@ -388,6 +421,25 @@ export function WorkspaceFilesDrawer({
             <X size={16} />
           </IconButton>
         </div>
+
+        {repositories.length > 1 && (
+          <div className="flex h-10 shrink-0 items-center border-b border-line bg-card px-3 @xl:hidden">
+            <Picker
+              label={t("agents.project.repository")}
+              className="mx-0 h-8 w-full min-w-0"
+              options={repositories.map((value) => ({ value, label: value }))}
+              value={repo}
+              onChange={([value]) => {
+                if (!value) return;
+                setRepo(value);
+                setCommit("");
+                setChosen(null);
+                setListed(null);
+                onSelectTarget(null);
+              }}
+            />
+          </div>
+        )}
 
         {/* Narrow: commit selector when commits exist */}
         {commits.length > 0 && (
@@ -588,7 +640,7 @@ export function WorkspaceFilesDrawer({
                   action={<Button onClick={() => void changesQuery.refetch()}>{t("connectors.retry")}</Button>}
                 />
               ) : changesQuery.data?.available === false && !target ? (
-                <Empty icon={FileText} title={t("agents.files.unavailable")} />
+                <Empty icon={FileText} title={t(repo && repositories.length > 1 ? "agents.files.repoMissing" : "agents.files.unavailable")} />
               ) : !activePath ? (
                 <Empty icon={mode === "diff" ? FileDiff : FileText} title={mode === "diff" ? noDiff : t("agents.files.pick")} />
               ) : fileQuery.isLoading ? (

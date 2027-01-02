@@ -6,6 +6,35 @@ import { useWorkspacePages } from "../lib/queries";
 import { buildTree, pageTitle, type TreeNode } from "../lib/tree";
 import { useAgentSpace } from "./data";
 
+/**
+ * Pages shown as checked because a parent is checked. Explicit ids stay in `selected`.
+ * @param pages Flat pages of the space.
+ * @param selected Explicitly checked page ids.
+ */
+export function inheritedPageIds(pages: Pick<PageSummary, "id" | "parentId">[], selected: Iterable<string>): Set<string> {
+  const byId = new Map(pages.map((page) => [page.id, page]));
+  const chosen = new Set(selected);
+  const inherited = new Set<string>();
+  for (const page of pages) {
+    for (let parent = page.parentId; parent; parent = byId.get(parent)?.parentId ?? null) {
+      if (chosen.has(parent)) {
+        inherited.add(page.id);
+        break;
+      }
+    }
+  }
+  return inherited;
+}
+
+/**
+ * Adds or removes one explicit page id. Checking a parent does not copy child ids.
+ * @param selected Current explicit ids.
+ * @param id Page toggled.
+ */
+export function togglePageId(selected: string[], id: string): string[] {
+  return selected.includes(id) ? selected.filter((value) => value !== id) : [...selected, id];
+}
+
 /** The pages whose title has the words searched, with the ones above them. */
 export function matching(nodes: TreeNode[], needle: string): TreeNode[] {
   return nodes.flatMap((node) => {
@@ -46,8 +75,9 @@ export function PageTree({
   const needle = query.trim().toLocaleLowerCase();
   const shown = needle ? matching(tree, needle) : tree;
   const isOpen = (id: string) => open[id] ?? (!!needle || above.has(id));
-  const count = new Set([...value, ...fixed]).size;
-  const toggle = (id: string) => onChange(value.includes(id) ? value.filter((v) => v !== id) : [...value, id]);
+  const inherited = useMemo(() => inheritedPageIds(pages.data ?? [], [...value, ...fixed]), [pages.data, value, fixed]);
+  const count = new Set([...value, ...fixed, ...inherited]).size;
+  const toggle = (id: string) => onChange(togglePageId(value, id));
 
   const row = ({ page, children }: TreeNode, depth: number) => (
     <li key={page.id}>
@@ -68,10 +98,12 @@ export function PageTree({
         <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2 py-2 text-[15px]">
           <input
             type="checkbox"
-            checked={value.includes(page.id) || fixed.includes(page.id)}
-            disabled={fixed.includes(page.id)}
+            checked={value.includes(page.id) || fixed.includes(page.id) || inherited.has(page.id)}
+            disabled={fixed.includes(page.id) || inherited.has(page.id)}
             onChange={() => toggle(page.id)}
-            className="size-4 shrink-0 accent-accent"
+            title={inherited.has(page.id) ? t("agents.task.pageInherited") : undefined}
+            className={`size-4 shrink-0 ${inherited.has(page.id) ? "accent-dim" : "accent-accent"}`}
+            data-page-inherited={inherited.has(page.id) ? "" : undefined}
           />
           <span className="flex shrink-0 text-dim">
             <PageGlyph icon={page.icon} kind={page.kind} size={15} />

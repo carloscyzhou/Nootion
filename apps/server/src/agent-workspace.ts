@@ -82,6 +82,18 @@ async function repoMatchesKey(dir: string, key: string): Promise<boolean> {
   return (await remotesOf(dir)).some((url) => repositoryKey(url) === key);
 }
 
+/**
+ * Whether `dir` is the checkout of `repository`. An empty repository matches any folder.
+ * @param dir Local checkout.
+ * @param repository Repository address, `owner/name`, or a local path.
+ */
+async function dirMatchesRepo(dir: string, repository?: string | null): Promise<boolean> {
+  if (!repository) return true;
+  if (fs.existsSync(repository) && path.resolve(dir) === path.resolve(repository)) return true;
+  const key = repositoryKey(repository);
+  return !!key && (await repoMatchesKey(dir, key));
+}
+
 const repoName = (address: string) =>
   address
     .replace(/[\\/]+$/, "")
@@ -660,14 +672,13 @@ export async function resolveLocalWorkspace(
         .orderBy(desc(agentTasks.updatedAt)).all();
       for (const { dir } of own) {
         if (!dir || !(opts.chat || opts.worktree === dir) || !(await isGitRepo(dir))) continue;
-        const key = opts.repository ? repositoryKey(opts.repository) : null;
-        if (!opts.chat || !key || await repoMatchesKey(dir, key)) return path.resolve(dir);
+        if (await dirMatchesRepo(dir, opts.repository)) return path.resolve(dir);
       }
       return null;
     }
   }
   for (const direct of [opts.worktree, opts.handoffWorktree]) {
-    if (direct && fs.existsSync(direct)) return path.resolve(direct);
+    if (direct && fs.existsSync(direct) && (await dirMatchesRepo(direct, opts.repository))) return path.resolve(direct);
   }
 
   if (opts.repository) {
