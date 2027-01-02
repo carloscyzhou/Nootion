@@ -2,7 +2,6 @@ import {
   AGENT_SECURITY_BOUNDARY,
   CHAT_COMPACT,
   CHAT_KEPT_WHOLE,
-  CHAT_WAKEUP_PREFIX,
   CHAT_WHOLE_CHARS,
   DISPATCH_RULES,
   agentChatActionsInput,
@@ -53,13 +52,13 @@ function formatReferencedChats(refs: AgentChatContext["referencedChats"]): strin
 }
 
 /**
- * Of the messages that wait, oldest first, those answered in one go: all a person said in a row. A command, or word of a
- * task that ended, is a turn of its own. An interrupt is answered alone; queued messages wait for the next turn.
+ * Of the messages that wait, oldest first, those answered in one go: all queued messages (including task wakeups)
+ * are batched together. Only `/compact` is a turn of its own, and an interrupt is answered alone.
  */
 export function takenTogether<T extends { id: string; fromType: string; body: string; interrupt?: boolean; message?: { interrupt?: boolean } }>(waiting: T[]): T[] {
   const jumped = [...waiting].reverse().find((m) => m.interrupt || m.message?.interrupt);
   if (jumped) return [jumped];
-  const alone = (m: T) => m.fromType !== "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX) || m.body.trim() === CHAT_COMPACT;
+  const alone = (m: T) => m.body.trim() === CHAT_COMPACT;
   const end = waiting.findIndex(alone);
   return end < 0 ? waiting : waiting.slice(0, Math.max(end, 1));
 }

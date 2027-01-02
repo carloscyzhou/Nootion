@@ -424,15 +424,16 @@ describe("files an answer links to", () => {
 
 describe("messages that waited", () => {
   const said = (id: string, body: string, fromType = "human") => ({ id, seq: Number(id.replace(/\D/g, "")), fromType: fromType as "human", senderName: "", body });
-  it("are one turn, but for commands and word of tasks", () => {
+  it("are one turn, including task wakeups, except for /compact and interrupts", () => {
     const [a, b] = [said("m1", "one"), said("m2", "two")];
     const [compact, wake] = [said("m3", "/compact"), said("wake-4", "done", "system")];
     const ids = (list: { id: string }[]) => takenTogether(list as never).map((m) => m.id);
     expect(ids([a, b])).toEqual(["m1", "m2"]);
     expect(takenTogether([{ ...a, interrupt: true }, b]).map((m) => m.id)).toEqual(["m1"]);
+    expect(ids([a, wake, b])).toEqual(["m1", "wake-4", "m2"]);
     expect(ids([a, b, compact, wake])).toEqual(["m1", "m2"]);
     expect(ids([compact, a])).toEqual(["m3"]);
-    expect(ids([wake, a])).toEqual(["wake-4"]);
+    expect(ids([wake, a])).toEqual(["wake-4", "m1"]);
     expect(ids([])).toEqual([]);
     expect(asOne([a])).toBe(a);
     const both = asOne([a, b]);
