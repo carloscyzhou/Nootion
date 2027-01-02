@@ -2329,7 +2329,11 @@ function Conversation({
           {chat && (unfinishedTasks.length > 0 || outputs.length > 0) && (
             <div key={chat.id} className="flex max-h-48 shrink-0 flex-wrap content-start items-start gap-2 overflow-y-auto border-b border-line px-3 py-2" data-chat-floating-list="">
               {unfinishedTasks.length > 0 && (
-                <details className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-overlay="">
+                <details
+                  open={unfinishedTasks.some((task) => task.status === "in_review")}
+                  className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card"
+                  data-chat-tasks-overlay=""
+                >
                   <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-3 text-xs font-medium hover:bg-fill">
                     <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
                     <span className="min-w-0 flex-1 truncate">{t("agents.chat.tasksUnfinished")}</span>
