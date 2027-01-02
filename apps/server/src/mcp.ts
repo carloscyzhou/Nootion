@@ -1549,6 +1549,26 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
   );
 
   agentTool(
+    "agent_insights",
+    {
+      title: "Read CLI insights",
+      description:
+        "Read-only token use, remaining plan quota and 90-day activity of one CLI. range is 24h (hourly), 7d or 30d (daily). quota is empty until the CLI has reported plan windows. Never includes keys, tokens or local paths.",
+      inputSchema: {
+        agent_id: id("agent"),
+        range: z.enum(["24h", "7d", "30d"]).optional().describe("Chart range. Default 7d."),
+        space_id: spaceParam,
+      },
+      annotations: read,
+    },
+    async ({ agent_id, range, space_id }) => {
+      const sid = await resolveAgentSpace(space_id);
+      const q = range ? `?range=${encodeURIComponent(range)}` : "";
+      return json(await call("GET", `/spaces/${encodeURIComponent(sid)}/agents/${encodeURIComponent(agent_id)}/insights${q}`));
+    },
+  );
+
+  agentTool(
     "runner_account_list",
     {
       title: "List runner accounts",

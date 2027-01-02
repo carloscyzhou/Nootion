@@ -841,6 +841,13 @@
       "when": 1798860000004,
       "tag": "0121_runner_account_proxy",
       "breakpoints": true
+    },
+    {
+      "idx": 120,
+      "version": "6",
+      "when": 1798860000005,
+      "tag": "0122_runner_quota_snapshots",
+      "breakpoints": true
     }
   ]
 }

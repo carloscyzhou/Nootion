@@ -121,6 +121,7 @@ import {
   chatTurnOf,
 } from "@nootion/shared";
 import { addUsage, usageList, usedIn } from "./agent-usage.js";
+import { accountIdOfMembers, recordQuotaSnapshots } from "./agent-insights.js";
 import {
   CHAT_THREAD,
   CHAT_WAKEUP_MAX_BLOCKED,
@@ -3877,6 +3878,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .set({ plan: nextPlan, ...(nextAccount?.fingerprint ? { accountFingerprint: nextAccount.fingerprint } : {}) })
         .where(eq(agentIdentities.id, id))
         .run();
+      recordQuotaSnapshots(db, id, nextPlan, accountIdOfMembers(db, mine.map((m) => m.id)), now);
 
       // Runtime 1-account-1-agent enforcement: if another online/busy identity of the same user & CLI
       // already holds this exact account fingerprint, automatically pause this duplicate identity.
@@ -8894,6 +8896,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .where(eq(runnerAccounts.id, existing.id))
         .run();
       const updated = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, existing.id)).get()!;
+      if (updated.agentId) {
+        const member = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, updated.agentId)).get();
+        if (member) recordQuotaSnapshots(db, member.identityId, updated.plan, updated.accountId, now);
+      }
       return {
         account: toRunnerAccountInfo(updated),
         desiredAction: updated.desiredAction ?? null,
@@ -8929,6 +8935,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       })
       .run();
     const created = db.select().from(runnerAccounts).where(eq(runnerAccounts.id, id)).get()!;
+    if (created.agentId) {
+      const member = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, created.agentId)).get();
+      if (member) recordQuotaSnapshots(db, member.identityId, created.plan, created.accountId, now);
+    }
     const spaceId = caller.type === "agent" ? caller.spaceId : null;
     if (spaceId) {
       logEvent(spaceId, "runner_account_synced", {
