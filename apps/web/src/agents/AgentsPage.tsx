@@ -1177,7 +1177,11 @@ function AgentsDetailChrome({
         {inside ? (
           <button
             type="button"
-            onClick={() => onSelect(lastView)}
+            onClick={() => {
+              const idx = typeof window.history.state?.idx === "number" ? window.history.state.idx : 0;
+              if (idx > 0) window.history.back();
+              else onSelect(lastView);
+            }}
             className="-ml-1.5 flex min-w-0 items-center gap-0.5 rounded-lg py-1.5 pr-2.5 pl-1 text-sm font-medium text-link outline-none hover:bg-link/10 focus-visible:ring-2 focus-visible:ring-accent"
             data-back
           >

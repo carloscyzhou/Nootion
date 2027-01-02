@@ -216,6 +216,7 @@ export function cliEnvForProfile(
 ): Record<string, string> {
   if (!profile.serviceId) return {};
   const cliConfigDir = profile.cliConfigDir ?? path.join(profile.dataDir, "cli-home");
+  const sharedPnpmStore = process.env.PNPM_STORE_DIR || path.join(os.homedir(), ".local", "share", "pnpm", "store");
   return {
     NOOTION_PROFILE: profile.profileId,
     NOOTION_DATA_DIR: profile.dataDir,
@@ -228,6 +229,8 @@ export function cliEnvForProfile(
     XDG_DATA_HOME: path.join(cliConfigDir, ".local", "share"),
     XDG_CACHE_HOME: path.join(cliConfigDir, ".cache"),
     XDG_STATE_HOME: path.join(cliConfigDir, ".local", "state"),
+    PNPM_STORE_DIR: sharedPnpmStore,
+    npm_config_store_dir: process.env.npm_config_store_dir || sharedPnpmStore,
     TMPDIR: path.join(profile.dataDir, "tmp"),
   };
 }
