@@ -4,6 +4,7 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import type { FastifyInstance, FastifyPluginAsync, FastifyRequest } from "fastify";
 import {
+  taskToolsForRound,
   AGENT_EVENT_TYPES,
   AGENT_TASK_STATUSES,
   agentChatActionsInput,
@@ -699,9 +700,14 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
     return { task: app.agentCollab.updateTaskProgress(caller, req.params.spaceId, req.params.taskId, input) };
   });
 
-  app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { id?: string } }>("/spaces/:spaceId/agents/tasks/:taskId/tools", async (req) => {
-    const caller = resolveSpaceCaller(app, req, req.params.spaceId);
-    return { tools: app.agentCollab.listTools(caller, req.params.spaceId, req.params.taskId, req.query.id) };
+  app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { id?: string; round?: string } }>("/spaces/:spaceId/agents/tasks/:taskId/tools", async (req) => {
+    const { spaceId, taskId } = req.params;
+    const caller = resolveSpaceCaller(app, req, spaceId);
+    const tools = app.agentCollab.listTools(caller, spaceId, taskId, req.query.id);
+    if (req.query.round === undefined) return { tools };
+    const rounds = app.agentCollab.getTask(spaceId, taskId, caller).rounds ?? [];
+    const round = rounds.find((item) => String(item.round) === req.query.round);
+    return { tools: round ? taskToolsForRound(tools, round, rounds) : [] };
   });
 
   app.get<{ Params: { spaceId: string; taskId: string }; Querystring: { commit?: string } }>("/spaces/:spaceId/agents/tasks/:taskId/files", async (req) => {

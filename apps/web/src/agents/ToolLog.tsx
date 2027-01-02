@@ -7,6 +7,9 @@ import { Badge } from "../ui/badge";
 import { isAtWork, TaskProgress } from "./Board";
 import { spacePath, useAgentSpace } from "./data";
 import { Ago, clock, LastSign } from "./parts";
+import { LazyScroll } from "./LazyScroll";
+
+export { taskToolsForRound as toolsForRound } from "@nootion/shared";
 
 /** Format duration in milliseconds cleanly with tabular numbers. */
 export function formatToolDuration(ms: number | null | undefined): string {
@@ -63,6 +66,10 @@ export function isInternalThought(use: Pick<AgentToolUse, "name" | "id">): boole
 export function ProgressSection({ task }: { task: AgentTaskInfo }) {
   const active = isAtWork(task);
   const currentIdx = active ? task.steps.findIndex((s) => !s.done) : -1;
+  const steps = task.steps.map((step, index): AgentPlanStep => ({
+    title: step.title,
+    status: step.done ? "done" : index === currentIdx ? "running" : "pending",
+  }));
 
   return (
     <div className="space-y-4" data-progress-section>
@@ -79,7 +86,9 @@ export function ProgressSection({ task }: { task: AgentTaskInfo }) {
       </div>
 
       {/* The live line shows the latest burst. The checklist itself has no expand arrow. */}
-      <ToolLog key={task.id} task={task} currentIdx={currentIdx} />
+      {task.rounds?.length
+        ? steps.length > 0 && <StepList steps={steps} />
+        : <ToolLog key={task.id} task={task} currentIdx={currentIdx} />}
     </div>
   );
 }
@@ -160,21 +169,6 @@ export function toolsInWindow(tools: AgentToolUse[], start: string, end?: string
     const at = Date.parse(use.startedAt ?? use.at);
     return Number.isFinite(at) && at >= from && at < to;
   });
-}
-
-/**
- * Thoughts and tools that belong to one execution round.
- * @param tools Task process records.
- * @param round The round to open.
- * @param rounds All rounds of the task, used to close the window at the next start.
- */
-export function toolsForRound(
-  tools: AgentToolUse[],
-  round: NonNullable<AgentTaskInfo["rounds"]>[number],
-  rounds: NonNullable<AgentTaskInfo["rounds"]>,
-): AgentToolUse[] {
-  const next = rounds.find((item) => item.round === round.round + 1);
-  return toolsInWindow(tools, round.startedAt, next?.startedAt ?? round.finishedAt ?? round.submittedAt);
 }
 
 /**
@@ -547,22 +541,16 @@ export function ToolLog({ task, defaultOpen, currentIdx = -1 }: { task: AgentTas
   );
 }
 
-/**
- * Thoughts, tool calls, and steps that followed one collaboration message.
- * @param task Task whose tool details are loaded on demand.
- * @param tools Process records in this window.
- * @param steps Checklist reached in this window.
- * @param active Whether the task is still running.
- */
+/** Public thoughts and tool calls for one execution round. */
 export function TaskToolSlice({
   task,
   tools,
-  steps,
+  round,
   active,
 }: {
   task: AgentTaskInfo;
   tools: AgentToolUse[];
-  steps: AgentPlanStep[];
+  round: number;
   active: boolean;
 }) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -596,10 +584,10 @@ export function TaskToolSlice({
     );
   };
 
-  if (!visible.length && !steps.length) return null;
+  if (!visible.length) return null;
   return (
-    <div className="space-y-2" data-collab-process>
-      {groupProcessBursts(visible).map((burst) =>
+    <LazyScroll name={`task-tools:${task.id}:${round}`} total={visible.length} className="h-64 space-y-2 rounded-lg border border-line p-2">
+      {(shown) => groupProcessBursts(visible.slice(0, shown)).map((burst) =>
         groupProcessSegments(burst).map((seg) => {
           const { use, i } = seg[0]!;
           return (
@@ -614,8 +602,7 @@ export function TaskToolSlice({
           );
         }),
       )}
-      {steps.length > 0 && <StepList steps={steps} />}
-    </div>
+    </LazyScroll>
   );
 }
 

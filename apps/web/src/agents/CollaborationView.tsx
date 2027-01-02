@@ -228,6 +228,9 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
   const initiators = initiatorPeople(task, allAgents, (id) => userById.get(id)?.name);
   const executors = executorPeople(task, allAgents);
   const reviewers = reviewerPeople(task, allAgents);
+  const currentReviewer = task.status === "in_review"
+    ? task.reviewChatId ? `chat:${task.reviewChatId}` : task.reviewerAgentId ? `agent:${task.reviewerAgentId}` : null
+    : null;
 
   const rollup = useMemo(() => rollupProgress(task, subtasks), [task, subtasks]);
 
@@ -253,7 +256,7 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
         <dl className="space-y-2">
           <ParticipantGroup label={t("agents.collab.role.initiator")} people={initiators} dataRole="initiator" />
           <ParticipantGroup label={t("agents.collab.role.assignee")} people={executors} dataRole="assignee" />
-          {!task.skipReview && <ParticipantGroup label={t("agents.collab.role.reviewer")} people={reviewers} dataRole="reviewer" />}
+          {!task.skipReview && <ParticipantGroup label={t("agents.collab.role.reviewer")} people={reviewers} dataRole="reviewer" current={currentReviewer} />}
 
           {/* Handoff history / pending handoff */}
           {(task.handoff || handoffAgent || task.pendingHandoffToName) && (
@@ -406,20 +409,20 @@ export function CollaborationView({ task }: { task: AgentTaskInfo }) {
  * @param people Conversations, agents, or people in this role.
  * @param dataRole Stable role key for tests.
  */
-function ParticipantGroup({ label, people, dataRole }: { label: string; people: CollabPerson[]; dataRole: string }) {
+function ParticipantGroup({ label, people, dataRole, current }: { label: string; people: CollabPerson[]; dataRole: string; current?: string | null }) {
   return (
     <div className="flex min-h-9 min-w-0 items-start gap-3" data-participant-role={dataRole}>
       <dt className="flex h-7 w-20 shrink-0 items-center truncate text-xs text-dim">{label}</dt>
       <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
         {people.length ? (
           people.map((person) => (
-            <span key={person.key} className="inline-flex h-7 max-w-full items-center gap-1.5 rounded-lg bg-fill px-2" data-participant-kind={person.kind} title={person.name}>
+            <span key={person.key} className={`inline-flex h-7 max-w-40 min-w-0 items-center gap-1.5 rounded-lg px-2 ${person.key === current ? "bg-accent/10 text-link" : "bg-fill text-ink"}`} aria-current={person.key === current ? "true" : undefined} data-participant-kind={person.kind} title={person.name}>
               {person.kind === "agent" ? (
                 <AgentMark kind={person.agent?.kind ?? "other"} size={16} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
               ) : (
                 <Avatar name={person.name} url={null} size={16} />
               )}
-              <span className="min-w-0 truncate text-xs font-medium text-ink">{person.name}</span>
+              <span className="min-w-0 truncate text-xs font-medium">{person.name}</span>
             </span>
           ))
         ) : (

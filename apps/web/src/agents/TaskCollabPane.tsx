@@ -1,6 +1,6 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { t, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
+import { t, type AgentEventInfo, type AgentMessageInfo, type AgentPlanStep, type AgentTaskInfo, type AgentToolUse, type TaskExecutionRound } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { api } from "../lib/api";
 import { useUserDirectory } from "../lib/queries";
@@ -10,7 +10,7 @@ import { spacePath, useAgentSpace } from "./data";
 import { AgentMark, Ago } from "./parts";
 import { ProjectPeople } from "./ProjectPeople";
 import { RichText } from "./RichText";
-import { TaskComposer } from "./Timeline";
+import { sentence, TaskComposer } from "./Timeline";
 import { stepsFromPlan } from "./ToolLog";
 
 const LONG_CHARS = 280;
@@ -48,18 +48,20 @@ export function stepsAfter(tools: AgentToolUse[], latest: boolean, current: Agen
 }
 
 /**
- * Task pane of collaboration messages. Thoughts, tools, and steps stay on the details side.
+ * Collaboration messages and execution history, grouped by execution round.
  */
 export function TaskCollabPane({
   task,
   sendBack = 0,
   onSentBack,
   onScrollTop,
+  renderRound,
 }: {
   task: AgentTaskInfo;
   sendBack?: number;
   onSentBack?: () => void;
   onScrollTop?: (scrollTop: number, metrics?: { scrollHeight: number; clientHeight: number; programmatic?: boolean }) => void;
+  renderRound: (round: TaskExecutionRound, messages: ReactNode, stopFollowing: () => void) => ReactNode;
 }) {
   const { spaceId, canComment, allAgents } = useAgentSpace();
   const users = useUserDirectory();
@@ -74,11 +76,22 @@ export function TaskCollabPane({
     refetchInterval: active ? 10000 : false,
   });
 
-  const messages = useMemo(
-    () => (thread.data?.messages ?? []).filter((message) => message.kind !== "status_update" && message.fromType !== "system"),
-    [thread.data],
-  );
-  const error = thread.error;
+  const handoffs = useQuery({
+    queryKey: ["agents", spaceId, "task-handoff-events", task.id, task.handoff?.acceptedAt],
+    queryFn: () => api<{ events: AgentEventInfo[] }>(spacePath(spaceId, `/events?taskId=${encodeURIComponent(task.id)}&types=task_handoff_accepted`)),
+    enabled: !task.readOnly && !!task.handoff,
+  });
+  const messages = useMemo(() => [
+    ...(thread.data?.messages ?? []).filter((message) => message.kind !== "status_update" && message.fromType !== "system"),
+    ...(handoffs.data?.events ?? []),
+  ].sort((left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt)), [thread.data, handoffs.data]);
+  const rounds = task.rounds ?? [];
+  const beforeRound = (message: AgentMessageInfo | AgentEventInfo, round: TaskExecutionRound) => {
+    const at = Date.parse(message.createdAt);
+    const start = Date.parse(round.startedAt);
+    return at < start || (at === start && round.kind === "rework" && "kind" in message && message.kind === "review_result");
+  };
+  const error = thread.error ?? handoffs.error;
   const loading = !error && !thread.data;
 
   // The newest is at the bottom, by the message box: in view at first, and as long as nobody scrolls up.
@@ -104,6 +117,73 @@ export function TaskCollabPane({
     if (list.current) observer.observe(list.current);
     return () => observer.disconnect();
   }, []);
+  const renderMessages = (group: typeof messages) => group.length > 0 && (
+    <ol className="space-y-4 py-2">
+      {group.map((message) => {
+        if ("eventType" in message) {
+          const event = sentence(message);
+          return event && (
+            <li key={message.id} className="flex h-8 min-w-0 items-center gap-2 text-xs text-dim" data-collab-handoff>
+              <span className="min-w-0 flex-1 truncate" title={event.who ?? undefined}>{event.who} {event.what}</span>
+              <Ago at={message.createdAt} className="shrink-0 tabular-nums" />
+            </li>
+          );
+        }
+        const fromAgent = message.fromAgentId ? allAgents.find((agent) => agent.id === message.fromAgentId) : undefined;
+        const toAgent = message.toAgentId ? allAgents.find((agent) => agent.id === message.toAgentId) : undefined;
+        const long = isLong(message.body);
+        const bodyOpen = !!expanded[message.id];
+        return (
+          <li key={message.id} className="space-y-2" data-collab-exchange={message.id}>
+            <div className="flex items-start gap-2.5">
+              <span className="mt-0.5 shrink-0">
+                {message.fromType === "agent" ? (
+                  <AgentMark kind={fromAgent?.kind ?? "other"} size={20} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} title={message.senderName} />
+                ) : (
+                  <Avatar name={message.senderName} url={userById.get(message.fromUserId ?? "")?.avatarUrl} size={20} />
+                )}
+              </span>
+              <div className="min-w-0 flex-1 space-y-1">
+                <div className="flex h-5 min-w-0 items-center gap-1.5 text-xs">
+                  <span className="truncate font-medium text-ink" title={message.senderName}>
+                    {message.senderName}
+                  </span>
+                  {message.recipientName && (
+                    <span className="inline-flex min-w-0 items-center gap-1 text-dim" title={message.recipientName}>
+                      <span aria-hidden>→</span>
+                      <AgentMark kind={toAgent?.kind ?? "other"} size={16} agent={toAgent && !toAgent.revokedAt ? toAgent : undefined} title={message.recipientName} />
+                      <span className="truncate">{message.recipientName}</span>
+                    </span>
+                  )}
+                  {message.kind === "question" && (
+                    <Badge variant={message.answeredAt ? "neutral" : "warn"}>{t(message.answeredAt ? "agents.message.answered" : "agents.message.question")}</Badge>
+                  )}
+                  <Ago at={message.createdAt} className="ml-auto shrink-0 text-dim tabular-nums" />
+                </div>
+                <div className={`rounded-xl px-3 py-2 [overflow-wrap:anywhere] ${message.fromType === "human" ? "bg-card ring-1 ring-line" : "bg-fill"}`}>
+                  <div className={long && !bodyOpen ? "line-clamp-4 overflow-hidden" : ""}>
+                    <RichText text={message.body} files={message.files} className="text-sm text-ink" />
+                  </div>
+                  {long && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                    atBottom.current = false;
+                    setExpanded((prev) => ({ ...prev, [message.id]: !prev[message.id] }));
+                  }}
+                      className="mt-1.5 inline-flex h-7 items-center text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {t(bodyOpen ? "agents.collab.collapseMessage" : "agents.collab.expandMessage")}
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </li>
+        );
+      })}
+    </ol>
+  );
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden" data-task-collab-pane>
@@ -119,73 +199,28 @@ export function TaskCollabPane({
         data-collab-scroller
       >
         <div ref={list}>
-        {error ? (
-          <button type="button" className="h-9 text-xs text-bad" onClick={() => void thread.refetch()}>
-            {error.message} {t("agents.chat.retry")}
-          </button>
-        ) : loading ? (
-          <div className="h-9 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
-        ) : messages.length === 0 ? (
-          <p className="py-8 text-center text-sm text-dim">{t("agents.collab.exchangesEmpty")}</p>
-        ) : (
-          <ol className="space-y-4">
-            {messages.map((message) => {
-              const fromAgent = message.fromAgentId ? allAgents.find((agent) => agent.id === message.fromAgentId) : undefined;
-              const toAgent = message.toAgentId ? allAgents.find((agent) => agent.id === message.toAgentId) : undefined;
-              const long = isLong(message.body);
-              const bodyOpen = !!expanded[message.id];
-              return (
-                <li key={message.id} className="space-y-2" data-collab-exchange={message.id}>
-                  <div className="flex items-start gap-2.5">
-                    <span className="mt-0.5 shrink-0">
-                      {message.fromType === "agent" ? (
-                        <AgentMark kind={fromAgent?.kind ?? "other"} size={20} agent={fromAgent && !fromAgent.revokedAt ? fromAgent : undefined} title={message.senderName} />
-                      ) : (
-                        <Avatar name={message.senderName} url={userById.get(message.fromUserId ?? "")?.avatarUrl} size={20} />
-                      )}
-                    </span>
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex h-5 min-w-0 items-center gap-1.5 text-xs">
-                        <span className="truncate font-medium text-ink" title={message.senderName}>
-                          {message.senderName}
-                        </span>
-                        {message.recipientName && (
-                          <span className="inline-flex min-w-0 items-center gap-1 text-dim" title={message.recipientName}>
-                            <span aria-hidden>→</span>
-                            <AgentMark kind={toAgent?.kind ?? "other"} size={16} agent={toAgent && !toAgent.revokedAt ? toAgent : undefined} title={message.recipientName} />
-                            <span className="truncate">{message.recipientName}</span>
-                          </span>
-                        )}
-                        {message.kind === "question" && (
-                          <Badge variant={message.answeredAt ? "neutral" : "warn"}>{t(message.answeredAt ? "agents.message.answered" : "agents.message.question")}</Badge>
-                        )}
-                        <Ago at={message.createdAt} className="ml-auto shrink-0 text-dim tabular-nums" />
-                      </div>
-                      <div className={`rounded-xl px-3 py-2 [overflow-wrap:anywhere] ${message.fromType === "human" ? "bg-card ring-1 ring-line" : "bg-fill"}`}>
-                        <div className={long && !bodyOpen ? "line-clamp-4 overflow-hidden" : ""}>
-                          <RichText text={message.body} files={message.files} className="text-sm text-ink" />
-                        </div>
-                        {long && (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              // Read from where it begins, not from its end.
-                              atBottom.current = false;
-                              setExpanded((prev) => ({ ...prev, [message.id]: !prev[message.id] }));
-                            }}
-                            className="mt-1.5 inline-flex h-7 items-center text-xs font-medium text-link outline-none hover:underline focus-visible:ring-2 focus-visible:ring-accent"
-                          >
-                            {t(bodyOpen ? "agents.collab.collapseMessage" : "agents.collab.expandMessage")}
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                </li>
-              );
-            })}
-          </ol>
-        )}
+          {error ? (
+            <button type="button" className="h-9 text-xs text-bad" onClick={() => { if (thread.isError) void thread.refetch(); if (handoffs.isError) void handoffs.refetch(); }}>
+              {error.message} {t("agents.chat.retry")}
+            </button>
+          ) : loading ? (
+            <div className="h-9 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+          ) : !messages.length && !rounds.length ? (
+            <p className="py-8 text-center text-sm text-dim">{t("agents.collab.exchangesEmpty")}</p>
+          ) : null}
+          {renderMessages(rounds[0] ? messages.filter((message) => beforeRound(message, rounds[0]!)) : messages)}
+          {rounds.length > 0 && (
+            <section className="min-w-0" data-task-rounds>
+              <h3 className="flex h-9 items-center text-xs font-semibold text-dim">{t("agents.task.rounds")}</h3>
+              <ul className="divide-y divide-line">
+                {rounds.map((round, index) => {
+                  const next = rounds[index + 1];
+                  const group = messages.filter((message) => !beforeRound(message, round) && (!next || beforeRound(message, next)));
+                  return renderRound(round, renderMessages(group), () => { atBottom.current = false; });
+                })}
+              </ul>
+            </section>
+          )}
         </div>
       </div>
       {mayDiscuss && (

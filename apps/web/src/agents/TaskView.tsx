@@ -19,8 +19,7 @@ import {
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse } from "@nootion/shared";
-import { Avatar } from "../components/Avatar";
+import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse, type TaskExecutionRound } from "@nootion/shared";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
 import { ask } from "../lib/confirm";
@@ -44,13 +43,13 @@ import {
   useAgentSpace,
 } from "./data";
 import { isAtWork } from "./Board";
-import { CollaborationView, reviewerPeople } from "./CollaborationView";
+import { CollaborationView } from "./CollaborationView";
 import { AttachButton, ChosenFiles, FileList, moveDraft, useDraft, useFiles, type Files } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, WorkspaceFilesDrawer } from "./FileViewer";
 import { AgentCascadeMenu, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, EffortPicker, ModelPicker, runsWith } from "./ModelPicker";
 import { PageTree } from "./PageTree";
-import { AgentMark, agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
+import { agentState, Ago, areaClass, Button, cardClass, Clamp, clock, headingClass, Picker, Segments, StatusText, titleClass } from "./parts";
 import { AgentsPicker, PriorityPicker, ProjectPicker, ReviewMode, TasksPicker } from "./pickers";
 import { Popover } from "../database/Popover";
 import { ProbeDetails } from "./ProbeDetails";
@@ -152,15 +151,6 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
                     </li>
                   );
                 })}
-              </ul>
-            </Part>
-          )}
-          {task.rounds && task.rounds.length > 1 && (
-            <Part title={t("agents.task.rounds")} data="rounds">
-              <ul className="divide-y divide-line">
-                {task.rounds.map((r) => (
-                  <RoundRow key={r.round} task={task} round={r} />
-                ))}
               </ul>
             </Part>
           )}
@@ -363,40 +353,32 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
         </div>
       </div>
 
-      {/* Desktop split panes (@4xl+): independently scrollable details and activity */}
-      <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
-        <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
-        <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.collab.exchanges")}>
-          <h2 className={`mb-3 shrink-0 px-4 ${headingClass}`}>{t("agents.collab.exchanges")}</h2>
-          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
+      <div className="grid min-h-0 flex-1 grid-cols-[minmax(0,1fr)] overflow-hidden @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
+        <div
+          className={`ag-scroll min-h-0 overflow-y-auto overscroll-contain px-3.5 py-4 @4xl:block @4xl:px-5 @4xl:py-5 @6xl:px-7 ${mobileTab === "details" ? "" : "hidden"}`}
+          onScroll={(e) =>
+            mobileHeader.reportScroll(e.currentTarget.scrollTop, {
+              scrollHeight: e.currentTarget.scrollHeight,
+              clientHeight: e.currentTarget.clientHeight,
+            })
+          }
+        >
+          {detailsBody}
+        </div>
+        <section
+          className={`min-h-0 min-w-0 flex-col overflow-hidden pt-3.5 @4xl:flex @4xl:border-l @4xl:border-line @4xl:bg-card/55 @4xl:pt-4 ${mobileTab === "activity" ? "flex" : "hidden"}`}
+          aria-label={t("agents.collab.exchanges")}
+        >
+          <h2 className={`mb-3 hidden shrink-0 px-4 @4xl:block ${headingClass}`}>{t("agents.collab.exchanges")}</h2>
+          <TaskCollabPane
+            key={task.id}
+            task={task}
+            sendBack={sendBack}
+            onSentBack={() => setSendBack(0)}
+            onScrollTop={(top, metrics) => mobileHeader.reportScroll(top, metrics)}
+            renderRound={(round, messages, stopFollowing) => <RoundRow key={round.round} task={task} round={round} onToggle={stopFollowing}>{messages}</RoundRow>}
+          />
         </section>
-      </div>
-
-      {/* Mobile single active pane (< @4xl) */}
-      <div className="flex min-h-0 flex-1 flex-col overflow-hidden @4xl:hidden">
-        {mobileTab === "details" ? (
-          <div
-            className="ag-scroll min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-4"
-            onScroll={(e) =>
-              mobileHeader.reportScroll(e.currentTarget.scrollTop, {
-                scrollHeight: e.currentTarget.scrollHeight,
-                clientHeight: e.currentTarget.clientHeight,
-              })
-            }
-          >
-            {detailsBody}
-          </div>
-        ) : (
-          <section className="flex min-h-0 flex-1 flex-col overflow-hidden pt-3.5" aria-label={t("agents.collab.exchanges")}>
-            <TaskCollabPane
-              key={task.id}
-              task={task}
-              sendBack={sendBack}
-              onSentBack={() => setSendBack(0)}
-              onScrollTop={(top, metrics) => mobileHeader.reportScroll(top, metrics)}
-            />
-          </section>
-        )}
       </div>
       <WorkspaceFilesDrawer
         spaceId={spaceId}
@@ -428,54 +410,24 @@ const STATUS_PILL: Record<AgentTaskInfo["status"], string> = {
 function StatusBadge({ task }: { task: AgentTaskInfo }) {
   const { allAgents } = useAgentSpace();
   const reviewing = isReviewing(task, allAgents);
-  const reviewers = task.status === "in_review" ? currentReviewers(task, allAgents) : [];
   return (
-    <span className="inline-flex min-w-0 items-center gap-1.5">
-      <span className={`inline-flex h-6 items-center rounded-md px-2 text-xs font-semibold ${reviewing ? "bg-accent/10 text-link" : STATUS_PILL[task.status]}`}>
-        {reviewing ? t("agents.status.reviewingNow") : t(`agents.status.${task.status}`)}
-      </span>
-      {reviewers.length > 0 && (
-        <span className="inline-flex h-6 min-w-0 items-center gap-1" title={reviewers.map((person) => person.name).join(", ")} data-task-reviewers="">
-          {reviewers.slice(0, 4).map((person) =>
-            person.kind === "agent" ? (
-              <AgentMark key={person.key} kind={person.agent?.kind ?? "other"} size={16} agent={person.agent && !person.agent.revokedAt ? person.agent : undefined} title={person.name} />
-            ) : (
-              <Avatar key={person.key} name={person.name} url={null} size={16} />
-            ),
-          )}
-          {reviewers.length > 4 && <span className="text-xs text-dim tabular-nums">+{reviewers.length - 4}</span>}
-          <span className="max-w-40 truncate text-xs text-dim">{reviewers.map((person) => person.name).join(", ")}</span>
-        </span>
-      )}
+    <span className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md px-2 text-xs font-semibold ${reviewing ? "bg-accent/10 text-link" : STATUS_PILL[task.status]}`}>
+      {reviewing ? t("agents.status.reviewingNow") : t(`agents.status.${task.status}`)}
     </span>
   );
 }
 
-/**
- * Reviewers currently responsible: those running the review, otherwise the first reviewing conversation, otherwise everyone named.
- * @param task Task card.
- * @param agents Agents visible in the space.
- */
-function currentReviewers(task: AgentTaskInfo, agents: AgentInfo[]) {
-  const people = reviewerPeople(task, agents);
-  const active = people.filter((person) => person.agent && agents.some((agent) => agent.id === person.agent!.id && agent.runningTaskIds.includes(task.id)));
-  if (active.length) return active;
-  const current = task.reviewChats?.[0];
-  if (current) {
-    const hit = people.filter((person) => person.key === `chat:${current.id}`);
-    if (hit.length) return hit;
-  }
-  return people;
-}
-
 /** One execution round. The summary stays on one line until opened. */
-function RoundRow({ task, round }: { task: AgentTaskInfo; round: NonNullable<AgentTaskInfo["rounds"]>[number] }) {
+function RoundRow({ task, round, children, onToggle }: { task: AgentTaskInfo; round: TaskExecutionRound; children: ReactNode; onToggle: () => void }) {
   const { spaceId } = useAgentSpace();
-  const [open, setOpen] = useState(false);
+  const active = isAtWork(task) && round.round === task.rounds?.at(-1)?.round;
+  const [open, setOpen] = useState(active);
+  useEffect(() => { if (active) setOpen(true); }, [active]);
   const toolsQuery = useQuery({
     queryKey: ["agents", spaceId, "task-tools", task.id],
     queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
     enabled: open,
+    refetchInterval: open && active ? 5000 : false,
   });
   const knownTools = toolsQuery.data?.tools ?? task.activity?.tools ?? [];
   const tools = toolsForRound(knownTools, round, task.rounds ?? []);
@@ -484,7 +436,10 @@ function RoundRow({ task, round }: { task: AgentTaskInfo; round: NonNullable<Age
       <button
         type="button"
         aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => {
+          onToggle();
+          setOpen((value) => !value);
+        }}
         className="flex h-9 w-full min-w-0 items-center gap-2 rounded-lg px-1 text-left outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
         data-task-round={round.round}
       >
@@ -526,8 +481,9 @@ function RoundRow({ task, round }: { task: AgentTaskInfo; round: NonNullable<Age
           ) : toolsQuery.isPending && !knownTools.length ? (
             <div className="h-8 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
           ) : (
-            <TaskToolSlice task={task} tools={tools} steps={[]} active={isAtWork(task) && round === task.rounds?.at(-1)} />
+            <TaskToolSlice task={task} tools={tools} round={round.round} active={active} />
           )}
+          {children}
         </div>
       )}
     </li>
