@@ -1141,6 +1141,26 @@ export function withoutAsides(body: string, activity: AgentToolUse[] | null | un
     }
     break;
   }
+  // If an unrecorded waiting sentence broke the prefix chain, strip any remaining standalone asides that still have reply text after them.
+  for (const text of asides) {
+    let idx = rest.indexOf(text);
+    while (idx !== -1) {
+      const beforeOk = idx === 0 || rest[idx - 1] === "\n";
+      const end = idx + text.length;
+      const afterText = rest.slice(end);
+      const afterOk = afterText.startsWith("\n") && afterText.trim().length > 0;
+      if (beforeOk && afterOk) {
+        const candidate = `${rest.slice(0, idx)}${afterText.replace(/^\n+/, "")}`;
+        if (candidate.trim()) {
+          rest = candidate;
+          stripped = true;
+          idx = rest.indexOf(text);
+          continue;
+        }
+      }
+      idx = rest.indexOf(text, end);
+    }
+  }
   return stripped && rest.trim() ? rest.trimStart() : body;
 }
 
