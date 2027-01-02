@@ -289,6 +289,9 @@ export const latexRoutes: FastifyPluginAsync = async (app) => {
     }
     const compiler = input.compiler ?? project.compiler;
     if (latexFile(db, page.id, mainFile).kind !== "text") throw new HttpError(400, "bad_path", t("latex.error.badPath", { path: mainFile }));
+    if (input.mainFile && mainFile !== project.mainFile) {
+      updateLatexProject(db, page.id, { mainFile });
+    }
     if (compiling.has(page.id)) throw new HttpError(409, "compiling", t("latex.error.compiling"));
     compiling.add(page.id);
     try {

@@ -104,6 +104,7 @@ export function PdfPage({
       className="nt-pdf-page relative mx-auto bg-white shadow-sm ring-1 ring-black/10"
       style={{ width, height, ["--total-scale-factor" as string]: scale }}
       data-pdf-page={number}
+      data-pdf-scale={scale}
       onDoubleClick={(e) => {
         if (!onDoubleClickPage || !box.current || !scale) return;
         const rect = box.current.getBoundingClientRect();

@@ -27,7 +27,6 @@ const TREE_DRAG_TYPE = "application/x-nootion-latex-path";
 interface LatexFileTreeProps {
   pageId: string;
   files: LatexFile[];
-  mainFile: string;
   selectedPath: string | null;
   dirtyPaths: ReadonlySet<string>;
   canEdit: boolean;
@@ -46,7 +45,6 @@ type PendingEdit = { mode: "rename" | "move"; path: string };
 export function LatexFileTree({
   pageId,
   files,
-  mainFile,
   selectedPath,
   dirtyPaths,
   canEdit,
@@ -340,7 +338,6 @@ export function LatexFileTree({
                 key={node.path}
                 node={node}
                 depth={0}
-                mainFile={mainFile}
                 selectedPath={selectedPath}
                 dirtyPaths={dirtyPaths}
                 expanded={expanded}
@@ -384,7 +381,6 @@ function FileIcon({ node, open }: { node: LatexTreeNode; open: boolean }) {
 function FileTreeRow({
   node,
   depth,
-  mainFile,
   selectedPath,
   dirtyPaths,
   expanded,
@@ -404,7 +400,6 @@ function FileTreeRow({
 }: {
   node: LatexTreeNode;
   depth: number;
-  mainFile: string;
   selectedPath: string | null;
   dirtyPaths: ReadonlySet<string>;
   expanded: ReadonlySet<string>;
@@ -427,7 +422,6 @@ function FileTreeRow({
   const isOpen = isFolder && expanded.has(node.path);
   const isSelected = selectedPath === node.path;
   const isEditing = editing?.path === node.path;
-  const isMain = node.path === mainFile;
   const isDirty = dirtyPaths.has(node.path);
 
   return (
@@ -503,11 +497,6 @@ function FileTreeRow({
           >
             <FileIcon node={node} open={isOpen} />
             <span className="min-w-0 flex-1 truncate text-xs">{node.name}</span>
-            {isMain && (
-              <span className="shrink-0 rounded bg-fill px-1.5 py-0.5 text-xs font-medium text-dim">
-                {t("latex.mainBadge")}
-              </span>
-            )}
             {isDirty && <span className="size-1.5 shrink-0 rounded-full bg-accent" title={t("latex.unsaved")} />}
           </button>
         )}
@@ -555,7 +544,6 @@ function FileTreeRow({
               key={child.path}
               node={child}
               depth={depth + 1}
-              mainFile={mainFile}
               selectedPath={selectedPath}
               dirtyPaths={dirtyPaths}
               expanded={expanded}

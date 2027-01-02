@@ -36,6 +36,7 @@ import { Empty } from "../ui/empty";
 import { latexRawUrl } from "./api";
 import { formatBytes, isBibFile, isImageFile, isTexFile } from "./tree";
 import { createYCollabExtension, listOnlinePeers, peerColorIndex, type CollabPeer } from "./yCollab";
+import { LatexVisualEditor } from "./LatexVisualEditor";
 
 /** Lightweight BibTeX syntax tokenizer for .bib files. */
 const bibtexLanguage = StreamLanguage.define({
@@ -249,6 +250,8 @@ interface LatexEditorProps {
   activeCommentId?: string | null;
   jumpTarget: JumpTarget | null;
   onChange: (value: string, collaborative: boolean) => void;
+  onLiveContentChange?: (value: string) => void;
+  onCursorLineChange?: (line: number) => void;
   onSaveAndCompile: () => void;
   onSyncToPdf?: (filePath: string, line: number) => void;
   onAddComment?: (draft: InlineCommentDraft) => void;
@@ -270,6 +273,8 @@ export function LatexEditor({
   activeCommentId = null,
   jumpTarget,
   onChange,
+  onLiveContentChange,
+  onCursorLineChange,
   onSaveAndCompile,
   onSyncToPdf,
   onAddComment,
@@ -282,11 +287,15 @@ export function LatexEditor({
   const readOnlyComp = useRef(new Compartment());
   const langComp = useRef(new Compartment());
   const onChangeRef = useRef(onChange);
+  const onLiveContentRef = useRef(onLiveContentChange);
+  const onCursorLineRef = useRef(onCursorLineChange);
   const onSaveRef = useRef(onSaveAndCompile);
   const onSyncRef = useRef(onSyncToPdf);
   const onSelectCommentRef = useRef(onSelectComment);
   const onCollabStateRef = useRef(onCollabState);
   onChangeRef.current = onChange;
+  onLiveContentRef.current = onLiveContentChange;
+  onCursorLineRef.current = onCursorLineChange;
   onSaveRef.current = onSaveAndCompile;
   onSyncRef.current = onSyncToPdf;
   onSelectCommentRef.current = onSelectComment;
@@ -296,6 +305,21 @@ export function LatexEditor({
   const filePath = file?.path ?? "";
   const fileIsBib = useMemo(() => isBibFile(filePath), [filePath]);
   const fileIsTex = useMemo(() => isTexFile(filePath), [filePath]);
+
+  const [editorMode, setEditorMode] = useState<"code" | "visual">("code");
+  const [liveDoc, setLiveDoc] = useState<string>(content ?? "");
+
+  // Non-TeX files always stay in Code mode.
+  useEffect(() => {
+    if (!fileIsTex) setEditorMode("code");
+  }, [fileIsTex, filePath]);
+
+  useEffect(() => {
+    if (content !== null) {
+      setLiveDoc(content);
+      onLiveContentRef.current?.(content);
+    }
+  }, [content, filePath]);
 
   const [collab, setCollab] = useState<{
     doc: Y.Doc;
@@ -461,13 +485,25 @@ export function LatexEditor({
       saveKeymap,
       keymap.of([...defaultKeymap, ...(useYjs ? [] : historyKeymap), ...searchKeymap, ...foldKeymap, indentWithTab]),
       EditorView.updateListener.of((update) => {
-        if (update.docChanged) onChangeRef.current(update.state.doc.toString(), useYjs);
+        if (update.docChanged) {
+          const text = update.state.doc.toString();
+          setLiveDoc(text);
+          onLiveContentRef.current?.(text);
+          onChangeRef.current(text, useYjs);
+        }
+        if (update.selectionSet || update.docChanged) {
+          const ln = update.state.doc.lineAt(update.state.selection.main.head).number;
+          onCursorLineRef.current?.(ln);
+        }
       }),
     ];
 
     const state = EditorState.create({ doc: initialDoc, extensions });
     const view = new EditorView({ state, parent: hostRef.current });
     viewRef.current = view;
+    setLiveDoc(initialDoc);
+    onLiveContentRef.current?.(initialDoc);
+    onCursorLineRef.current?.(1);
     return () => {
       view.destroy();
       viewRef.current = null;
@@ -627,6 +663,18 @@ export function LatexEditor({
     );
   }
 
+  const handleApplyVisualEdit = (from: number, to: number, insert: string) => {
+    const view = viewRef.current;
+    if (view) {
+      view.dispatch({ changes: { from, to, insert } });
+      return;
+    }
+    const next = liveDoc.slice(0, from) + insert + liveDoc.slice(to);
+    setLiveDoc(next);
+    onLiveContentRef.current?.(next);
+    onChangeRef.current(next, false);
+  };
+
   const peers = collab?.peers ?? [];
   const headerBtn =
     "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-xs text-dim transition-colors hover:bg-fill hover:text-ink disabled:opacity-40 whitespace-nowrap";
@@ -649,7 +697,40 @@ export function LatexEditor({
             </span>
           )}
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
+          {fileIsTex && (
+            <div
+              role="tablist"
+              aria-label={t("latex.editorMode")}
+              className="inline-flex h-7 shrink-0 items-center rounded-md border border-line bg-fill p-0.5"
+              data-latex-mode-switch
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={editorMode === "code"}
+                onClick={() => setEditorMode("code")}
+                data-latex-mode-code
+                className={`inline-flex h-6 items-center rounded px-2 text-xs whitespace-nowrap transition-colors ${
+                  editorMode === "code" ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                }`}
+              >
+                {t("latex.modeCode")}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={editorMode === "visual"}
+                onClick={() => setEditorMode("visual")}
+                data-latex-mode-visual
+                className={`inline-flex h-6 items-center rounded px-2 text-xs whitespace-nowrap transition-colors ${
+                  editorMode === "visual" ? "bg-card font-medium text-ink" : "text-dim hover:text-ink"
+                }`}
+              >
+                {t("latex.modeVisual")}
+              </button>
+            </div>
+          )}
           {fileIsTex && onSyncToPdf && (
             <button
               type="button"
@@ -690,7 +771,22 @@ export function LatexEditor({
           <div className="h-4 w-1/3 animate-pulse rounded bg-fill" />
         </div>
       ) : (
-        <div ref={hostRef} className="min-h-0 flex-1 overflow-hidden" data-latex-codemirror />
+        <>
+          <div
+            ref={hostRef}
+            className={editorMode === "code" ? "min-h-0 flex-1 overflow-hidden" : "hidden"}
+            data-latex-codemirror
+          />
+          {editorMode === "visual" && fileIsTex && (
+            <LatexVisualEditor
+              content={liveDoc}
+              readOnly={readOnly}
+              jumpLine={jumpTarget && (!jumpTarget.file || jumpTarget.file === filePath) ? { line: jumpTarget.line, seq: jumpTarget.seq } : null}
+              onCursorLineChange={(ln) => onCursorLineRef.current?.(ln)}
+              onApplyEdit={handleApplyVisualEdit}
+            />
+          )}
+        </>
       )}
     </div>
   );

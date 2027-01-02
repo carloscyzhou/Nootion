@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import {
   AlertCircle,
   AlertTriangle,
@@ -33,7 +33,12 @@ export interface PdfSyncTarget {
   seq: number;
 }
 
+export interface LatexPreviewHandle {
+  getCenterPdfPoint: () => { page: number; xPt: number; yPt: number } | null;
+}
+
 interface LatexPreviewProps {
+  ref?: Ref<LatexPreviewHandle>;
   pageId: string;
   pdf: { url: string; size: number; compileId: string } | null;
   lastCompile: LatexCompile | null;
@@ -46,6 +51,7 @@ interface LatexPreviewProps {
 }
 
 export function LatexPreview({
+  ref,
   pageId,
   pdf,
   lastCompile,
@@ -135,6 +141,46 @@ export function LatexPreview({
 
   const numPages = doc?.numPages ?? 0;
   const pageNumbers = useMemo(() => Array.from({ length: numPages }, (_, i) => i + 1), [numPages]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      getCenterPdfPoint() {
+        const root = viewportRef.current;
+        if (!root || !numPages) return null;
+        const rootRect = root.getBoundingClientRect();
+        const centerX = rootRect.left + rootRect.width / 2;
+        const centerY = rootRect.top + rootRect.height / 2;
+        const nodes = root.querySelectorAll<HTMLElement>("[data-pdf-page]");
+        let chosen: HTMLElement | null = null;
+        let bestDist = Infinity;
+        nodes.forEach((node) => {
+          const r = node.getBoundingClientRect();
+          if (centerY >= r.top && centerY <= r.bottom) {
+            chosen = node;
+            bestDist = 0;
+          } else {
+            const dist = Math.min(Math.abs(centerY - r.top), Math.abs(centerY - r.bottom));
+            if (dist < bestDist) {
+              bestDist = dist;
+              chosen = node;
+            }
+          }
+        });
+        if (!chosen) return { page: currentPage, xPt: 300, yPt: 400 };
+        const el = chosen as HTMLElement;
+        const pageNum = Number(el.dataset.pdfPage) || currentPage;
+        const scale = Number(el.dataset.pdfScale) || 1;
+        const rect = el.getBoundingClientRect();
+        const clampedX = Math.min(Math.max(centerX, rect.left + 8), rect.right - 8);
+        const clampedY = Math.min(Math.max(centerY, rect.top + 8), rect.bottom - 8);
+        const xPt = Number(((clampedX - rect.left) / scale).toFixed(2));
+        const yPt = Number(((clampedY - rect.top) / scale).toFixed(2));
+        return { page: pageNum, xPt, yPt };
+      },
+    }),
+    [numPages, currentPage],
+  );
 
   const pageWidth = useMemo(() => {
     const base = fitWidth ? containerWidth : 640;
