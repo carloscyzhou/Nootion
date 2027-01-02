@@ -1,11 +1,10 @@
 import { createContext, useContext, useEffect, useRef, useState, type DragEvent, type MouseEvent } from "react";
 import { NavLink, useNavigate } from "react-router-dom";
 import { ChevronRight, Folder, FolderOpen, MoreHorizontal, Plus } from "lucide-react";
-import type { PageSummary } from "@nootion/shared";
+import { hasNoText, t, type PageSummary } from "@nootion/shared";
 import { api } from "../lib/api";
 import { useRefreshPages } from "../lib/queries";
 import { pageTitle, type TreeNode } from "../lib/tree";
-import { t } from "@nootion/shared";
 import { PageMenu, type MenuAnchor } from "./PageMenu";
 import { PageGlyph } from "../lib/icons";
 import { moveBack, offerUndo, placeOf, trashAgain } from "../lib/undo";
@@ -354,7 +353,7 @@ function PageTreeItem({ node, depth, workspaceId, editable, all }: TreeProps & {
           >
             <MoreHorizontal size={14} />
           </button>
-          {editable && (
+          {editable && !hasNoText(page.kind) && (
             <button className="rounded p-1 text-neutral-500 hover:bg-neutral-200 dark:hover:bg-neutral-800" onClick={addChild} title={t("tree.addSubpage")}>
               <Plus size={14} />
             </button>

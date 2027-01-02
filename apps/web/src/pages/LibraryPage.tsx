@@ -1,10 +1,10 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
-import { Database, FileText, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { intlLocale, t, type LibraryPage as Entry } from "@nootion/shared";
 import { api } from "../lib/api";
-import { pageIcon } from "../lib/icons";
+import { PageGlyph } from "../lib/icons";
 import { pageTitle } from "../lib/tree";
 import { Select } from "../components/ui";
 
@@ -94,12 +94,7 @@ export function LibraryPage() {
                 <td className="max-w-0 px-3 py-1.5">
                   <Link to={`/page/${p.id}`} className="flex min-w-0 items-center gap-2">
                     <span className="w-5 shrink-0 text-center">
-                      {pageIcon(p.icon) ??
-                        (p.kind === "database" ? (
-                          <Database size={15} className="inline text-neutral-400" />
-                        ) : (
-                          <FileText size={15} className="inline text-neutral-400" />
-                        ))}
+                      <PageGlyph icon={p.icon} kind={p.kind} size={15} />
                     </span>
                     <span className="truncate font-medium">{pageTitle(p.title)}</span>
                   </Link>

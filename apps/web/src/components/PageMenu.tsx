@@ -7,6 +7,7 @@ import {
   CornerUpRight,
   Database,
   ExternalLink,
+  FileCode2,
   FileText,
   FileUp,
   Folder,
@@ -34,6 +35,7 @@ import { Modal, Select } from "./ui";
 import { canOrganise, moveToSpace, SpaceMoveConfirm } from "./SpaceMove";
 import { pageIcon } from "../lib/icons";
 import { tell } from "../lib/confirm";
+import { markNewPage } from "../lib/newPage";
 import { renameWhenShown } from "./PageTree";
 import { confirmTrash, moveBack, offerUndo, placeOf, restore, trashAgain } from "../lib/undo";
 
@@ -109,6 +111,18 @@ export function PageMenu({
     offerUndo(t("undo.created", { title: res.page.title }), trashAgain(res.page.id));
   }
 
+  async function addLatexProject() {
+    const res = await api<{ page: PageSummary }>("/pages", {
+      method: "POST",
+      body: { workspaceId: page.workspaceId, parentId: page.id, title: "", kind: "latex" },
+    });
+    onOpenChildren?.();
+    await refresh();
+    markNewPage(res.page.id);
+    navigate(`/page/${res.page.id}`);
+    offerUndo(t("undo.created", { title: pageTitle("") }), trashAgain(res.page.id), { leave: res.page.id });
+  }
+
   async function trash() {
     if (!(await confirmTrash(page, all))) return;
     await api(`/pages/${page.id}`, { method: "DELETE" });
@@ -150,6 +164,11 @@ export function PageMenu({
             {page.kind === "page" && (
               <Item icon={<FolderPlus size={15} />} onClick={run(addFolder)}>
                 {t("tree.newFolder")}
+              </Item>
+            )}
+            {page.kind === "page" && (
+              <Item icon={<FileCode2 size={15} />} onClick={run(addLatexProject)}>
+                {t("latex.newProject")}
               </Item>
             )}
             {page.kind === "page" && (

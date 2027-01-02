@@ -5,6 +5,7 @@ import {
   Bell,
   Bot,
   Database,
+  FileCode2,
   FilePlus,
   Globe,
   Home,
@@ -93,6 +94,15 @@ export function useAppActions({
       markNewPage(database.id);
       navigate(`/page/${database.id}`);
     }
+    async function newLatexProject(w: WorkspaceSummary) {
+      const { page } = await api<{ page: PageSummary }>("/pages", {
+        method: "POST",
+        body: { workspaceId: w.id, parentId: null, title: "", kind: "latex" },
+      });
+      await refresh();
+      markNewPage(page.id);
+      navigate(`/page/${page.id}`);
+    }
 
     const actions: Action[] = [];
     spaces.forEach((w, i) => {
@@ -116,6 +126,17 @@ export function useAppActions({
         section: "create",
         icon: <Database size={16} />,
         run: () => newDatabase(w),
+      });
+    });
+    spaces.forEach((w, i) => {
+      const space = workspaceName(w);
+      actions.push({
+        id: i === 0 ? "latex.new" : `latex.new:${w.id}`,
+        title: () => (i === 0 ? t("latex.newProject") : t("latex.newProjectIn", { space })),
+        keywords: () => `${create} ${space} latex tex overleaf`,
+        section: "create",
+        icon: <FileCode2 size={16} />,
+        run: () => newLatexProject(w),
       });
     });
     // A guest has no space of their own, nor an inbox: only the pages shared with them.

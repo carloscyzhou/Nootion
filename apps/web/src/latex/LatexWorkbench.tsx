@@ -1,0 +1,814 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useNavigate } from "react-router-dom";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  AlertCircle,
+  Loader2,
+  Lock,
+  LockOpen,
+  MoreHorizontal,
+  PanelLeft,
+  PanelRight,
+  Play,
+  Share2,
+  Trash2,
+  X,
+} from "lucide-react";
+import {
+  atLeast,
+  LATEX_COMPILERS,
+  t,
+  type LatexCompile,
+  type LatexCompiler,
+  type LatexProblem,
+  type PageDetail,
+} from "@nootion/shared";
+import { api } from "../lib/api";
+import { keys, useRefreshPages, useWorkspacePages } from "../lib/queries";
+import { PageGlyph } from "../lib/icons";
+import { focusTitle, takeNewPage, useNameNewPages } from "../lib/newPage";
+import { pageTitle } from "../lib/tree";
+import { confirmTrash, offerUndo, restore } from "../lib/undo";
+import { MenuButton } from "../components/SidebarLayout";
+import { MoreMenu } from "../components/MoreMenu";
+import { ShareDialog } from "../components/ShareDialog";
+import { isMac } from "../components/QuickCapture";
+import { Button } from "../ui/button";
+import { Empty } from "../ui/empty";
+import {
+  compileLatexProject,
+  createLatexFolder,
+  deleteLatexFile,
+  importLatexZip,
+  latexKeys,
+  moveLatexFile,
+  saveLatexFile,
+  updateLatexSettings,
+  uploadLatexFile,
+  useLatexFile,
+  useLatexProject,
+} from "./api";
+import { LatexEditor, type JumpTarget } from "./LatexEditor";
+import { LatexFileTree } from "./LatexFileTree";
+import { LatexPreview } from "./LatexPreview";
+import { isTexFile, joinLatexPath, resolveProblemFile } from "./tree";
+
+const TREE_WIDTH_KEY = "nootion.latex.treeWidth";
+const PREVIEW_RATIO_KEY = "nootion.latex.previewRatio";
+
+function readNumber(key: string, fallback: number, min: number, max: number): number {
+  try {
+    const raw = Number(localStorage.getItem(key));
+    if (Number.isFinite(raw) && raw >= min && raw <= max) return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return fallback;
+}
+
+type MobileTab = "files" | "editor" | "preview";
+
+export function LatexWorkbench({ page }: { page: PageDetail }) {
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const refreshPages = useRefreshPages();
+  const workspacePages = useWorkspacePages(page.workspaceId);
+  const nameNewPages = useNameNewPages().enabled;
+
+  const canWrite = atLeast(page.role, "editor");
+  const canEdit = canWrite && !page.locked;
+  const canManage = page.role === "full";
+
+  const projectQuery = useLatexProject(page.id);
+  const data = projectQuery.data;
+
+  const [title, setTitle] = useState(page.title);
+  const titleRef = useRef<HTMLInputElement>(null);
+  const [sharing, setSharing] = useState(false);
+
+  const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [saving, setSaving] = useState(false);
+  const [compiling, setCompiling] = useState(false);
+  const [bannerError, setBannerError] = useState<string | null>(null);
+  const [jumpTarget, setJumpTarget] = useState<JumpTarget | null>(null);
+  const [mobileTab, setMobileTab] = useState<MobileTab>("editor");
+
+  const [showTree, setShowTree] = useState(true);
+  const [showPreview, setShowPreview] = useState(true);
+  const [treeWidth, setTreeWidth] = useState(() => readNumber(TREE_WIDTH_KEY, 240, 180, 420));
+  const [previewRatio, setPreviewRatio] = useState(() => readNumber(PREVIEW_RATIO_KEY, 46, 26, 68));
+  const [isDesktop, setIsDesktop] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(min-width: 768px)").matches
+      : true,
+  );
+  const workspaceRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return;
+    const mq = window.matchMedia("(min-width: 768px)");
+    const onChange = () => setIsDesktop(mq.matches);
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+
+  useEffect(() => {
+    setTitle(page.title);
+  }, [page.title]);
+
+  useEffect(() => {
+    if (takeNewPage(page.id) && nameNewPages && canEdit) {
+      focusTitle(titleRef.current);
+    }
+  }, [page.id, nameNewPages, canEdit]);
+
+  // Select mainFile (or first non-folder file) once project loads.
+  useEffect(() => {
+    if (!data) return;
+    setSelectedPath((current) => {
+      if (current && data.files.some((f) => f.path === current && f.kind !== "folder")) return current;
+      const main = data.files.find((f) => f.path === data.project.mainFile && f.kind !== "folder");
+      if (main) return main.path;
+      return data.files.find((f) => f.kind !== "folder")?.path ?? null;
+    });
+  }, [data]);
+
+  const activeFile = useMemo(
+    () => data?.files.find((f) => f.path === selectedPath && f.kind !== "folder") ?? null,
+    [data?.files, selectedPath],
+  );
+
+  const fileQuery = useLatexFile(page.id, activeFile?.kind === "text" ? activeFile.path : null, activeFile?.kind === "text");
+
+  const activeContent = useMemo(() => {
+    if (!activeFile || activeFile.kind !== "text") return null;
+    if (Object.prototype.hasOwnProperty.call(drafts, activeFile.path)) return drafts[activeFile.path]!;
+    return fileQuery.data?.content ?? null;
+  }, [activeFile, drafts, fileQuery.data?.content]);
+
+  const dirtyPaths = useMemo(() => new Set(Object.keys(drafts)), [drafts]);
+
+  const texFiles = useMemo(
+    () => (data?.files ?? []).filter((f) => f.kind === "text" && isTexFile(f.path)).map((f) => f.path),
+    [data?.files],
+  );
+
+  // Filter diagnostics matching the currently open file.
+  const activeErrors = useMemo(() => {
+    if (!activeFile || !data?.lastCompile) return [];
+    return data.lastCompile.errors.filter(
+      (p) => resolveProblemFile(p.file, data.files, data.project.mainFile) === activeFile.path,
+    );
+  }, [activeFile, data]);
+
+  const activeWarnings = useMemo(() => {
+    if (!activeFile || !data?.lastCompile) return [];
+    return data.lastCompile.warnings.filter(
+      (p) => resolveProblemFile(p.file, data.files, data.project.mainFile) === activeFile.path,
+    );
+  }, [activeFile, data]);
+
+  const refreshProject = useCallback(async () => {
+    await qc.invalidateQueries({ queryKey: latexKeys.project(page.id) });
+  }, [qc, page.id]);
+
+  const saveTitle = async () => {
+    const next = title.trim();
+    if (!canEdit || next === page.title) return;
+    try {
+      await api(`/pages/${page.id}`, { method: "PATCH", body: { title: next } });
+      await Promise.all([qc.invalidateQueries({ queryKey: keys.page(page.id) }), refreshPages()]);
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const flushDrafts = useCallback(async (): Promise<boolean> => {
+    const entries = Object.entries(drafts);
+    if (!entries.length) return true;
+    setSaving(true);
+    try {
+      for (const [filePath, content] of entries) {
+        const saved = await saveLatexFile(page.id, filePath, content);
+        qc.setQueryData(latexKeys.file(page.id, filePath), { ...saved, content });
+      }
+      setDrafts({});
+      await refreshProject();
+      return true;
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  }, [drafts, page.id, qc, refreshProject]);
+
+  const handleCompile = useCallback(async () => {
+    if (!canEdit || compiling) return;
+    setBannerError(null);
+    const savedOk = await flushDrafts();
+    if (!savedOk) return;
+    setCompiling(true);
+    try {
+      const result: LatexCompile = await compileLatexProject(page.id);
+      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          lastCompile: result,
+          pdf: result.pdf ? { ...result.pdf, compileId: result.id } : prev.pdf,
+          compiling: false,
+        };
+      });
+      await refreshProject();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setCompiling(false);
+    }
+  }, [canEdit, compiling, flushDrafts, page.id, qc, refreshProject]);
+
+  // Global Cmd/Ctrl+S shortcut when focus is outside CodeMirror.
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void handleCompile();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleCompile]);
+
+  const handleChangeCompiler = async (compiler: LatexCompiler) => {
+    if (!canEdit) return;
+    setBannerError(null);
+    try {
+      const updated = await updateLatexSettings(page.id, { compiler });
+      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
+        prev ? { ...prev, project: updated } : prev,
+      );
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleChangeMainFile = async (mainFile: string) => {
+    if (!canEdit) return;
+    setBannerError(null);
+    try {
+      const updated = await updateLatexSettings(page.id, { mainFile });
+      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
+        prev ? { ...prev, project: updated } : prev,
+      );
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCreateFile = async (filePath: string) => {
+    setBannerError(null);
+    try {
+      const created = await saveLatexFile(page.id, filePath, "", 0);
+      qc.setQueryData(latexKeys.file(page.id, filePath), { ...created, content: "" });
+      await refreshProject();
+      setSelectedPath(filePath);
+      setMobileTab("editor");
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleCreateFolder = async (folderPath: string) => {
+    setBannerError(null);
+    try {
+      await createLatexFolder(page.id, folderPath);
+      await refreshProject();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleRenameOrMove = async (from: string, to: string) => {
+    setBannerError(null);
+    try {
+      if (drafts[from] !== undefined) await flushDrafts();
+      const res = await moveLatexFile(page.id, from, to);
+      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
+        prev ? { ...prev, project: res.project, files: res.files } : prev,
+      );
+      if (selectedPath === from) setSelectedPath(to);
+      else if (selectedPath?.startsWith(`${from}/`)) setSelectedPath(`${to}${selectedPath.slice(from.length)}`);
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleDelete = async (targetPath: string) => {
+    setBannerError(null);
+    try {
+      await deleteLatexFile(page.id, targetPath);
+      setDrafts((prev) => {
+        const next = { ...prev };
+        for (const k of Object.keys(next)) {
+          if (k === targetPath || k.startsWith(`${targetPath}/`)) delete next[k];
+        }
+        return next;
+      });
+      await refreshProject();
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleUploadFiles = async (picked: File[], targetDir: string) => {
+    setBannerError(null);
+    try {
+      let lastUploaded: string | null = null;
+      for (const f of picked) {
+        const target = joinLatexPath(targetDir, f.name);
+        await uploadLatexFile(page.id, target, f);
+        lastUploaded = target;
+      }
+      await refreshProject();
+      if (lastUploaded) {
+        setSelectedPath(lastUploaded);
+        setMobileTab("editor");
+      }
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleImportZip = async (zipFile: File, replace: boolean) => {
+    setBannerError(null);
+    try {
+      const res = await importLatexZip(page.id, zipFile, replace);
+      setDrafts({});
+      qc.setQueryData(latexKeys.project(page.id), (prev: typeof data) =>
+        prev ? { ...prev, project: res.project, files: res.files } : prev,
+      );
+      await qc.invalidateQueries({ queryKey: ["latex", "file", page.id] });
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleJumpToProblem = (problem: LatexProblem) => {
+    if (!data) return;
+    const resolved = resolveProblemFile(problem.file, data.files, data.project.mainFile);
+    if (resolved) setSelectedPath(resolved);
+    setJumpTarget((prev) => ({ line: problem.line ?? 1, seq: (prev?.seq ?? 0) + 1 }));
+    setMobileTab("editor");
+  };
+
+  const handleToggleLock = async () => {
+    if (!canWrite) return;
+    try {
+      await api(`/pages/${page.id}`, { method: "PATCH", body: { locked: !page.locked } });
+      await qc.invalidateQueries({ queryKey: keys.page(page.id) });
+    } catch (e) {
+      setBannerError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleTrashProject = async () => {
+    if (!(await confirmTrash(page, workspacePages.data ?? []))) return;
+    await api(`/pages/${page.id}`, { method: "DELETE" });
+    await refreshPages();
+    navigate("/");
+    offerUndo(t("undo.trashed", { title: pageTitle(page.title) }), restore(page.id));
+  };
+
+  // Drag resize handlers for desktop panes.
+  const startTreeResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = treeWidth;
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.min(420, Math.max(180, startWidth + (ev.clientX - startX)));
+      setTreeWidth(next);
+      try {
+        localStorage.setItem(TREE_WIDTH_KEY, String(Math.round(next)));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const startPreviewResize = (e: ReactPointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const container = workspaceRef.current;
+    if (!container) return;
+    const totalW = container.clientWidth || 1;
+    const startX = e.clientX;
+    const startRatio = previewRatio;
+    const onMove = (ev: PointerEvent) => {
+      const deltaPct = ((startX - ev.clientX) / totalW) * 100;
+      const next = Math.min(68, Math.max(26, startRatio + deltaPct));
+      setPreviewRatio(next);
+      try {
+        localStorage.setItem(PREVIEW_RATIO_KEY, String(Math.round(next)));
+      } catch {
+        // ignore
+      }
+    };
+    const onUp = () => {
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
+
+  const errorCount = data?.lastCompile?.errors.length ?? 0;
+  const isCompiling = compiling || !!data?.compiling;
+
+  if (projectQuery.isLoading) {
+    return (
+      <div className="flex h-full flex-col bg-canvas" data-latex-workbench-loading>
+        <div className="flex h-12 shrink-0 items-center justify-between border-b border-line bg-card px-3">
+          <div className="h-5 w-44 animate-pulse rounded bg-fill" />
+          <div className="flex items-center gap-2">
+            <div className="h-8 w-24 animate-pulse rounded-lg bg-fill" />
+            <div className="h-8 w-28 animate-pulse rounded-lg bg-fill" />
+            <div className="h-8 w-20 animate-pulse rounded-lg bg-fill" />
+          </div>
+        </div>
+        <div className="flex flex-1 gap-px bg-line">
+          <div className="hidden w-60 bg-card p-3 md:block">
+            <div className="space-y-2">
+              <div className="h-6 w-full animate-pulse rounded bg-fill" />
+              <div className="h-6 w-3/4 animate-pulse rounded bg-fill" />
+              <div className="h-6 w-5/6 animate-pulse rounded bg-fill" />
+            </div>
+          </div>
+          <div className="flex-1 bg-card p-4">
+            <div className="space-y-2">
+              <div className="h-4 w-2/3 animate-pulse rounded bg-fill" />
+              <div className="h-4 w-1/2 animate-pulse rounded bg-fill" />
+              <div className="h-4 w-3/4 animate-pulse rounded bg-fill" />
+            </div>
+          </div>
+          <div className="hidden w-1/2 bg-canvas p-4 md:block">
+            <div className="mx-auto aspect-3/4 max-w-md animate-pulse rounded-lg bg-card" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (projectQuery.isError || !data) {
+    return (
+      <div className="flex h-full flex-col bg-canvas">
+        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-line bg-card px-3">
+          <MenuButton />
+          <span className="truncate text-sm font-semibold text-ink">{pageTitle(page.title)}</span>
+        </div>
+        <Empty
+          icon={AlertCircle}
+          title={t("latex.loadError")}
+          text={projectQuery.error instanceof Error ? projectQuery.error.message : undefined}
+          action={
+            <Button size="sm" variant="plain" onClick={() => void projectQuery.refetch()}>
+              {t("errorBoundary.retry")}
+            </Button>
+          }
+        />
+      </div>
+    );
+  }
+
+  const shortcutHint = isMac() ? "⌘S" : "Ctrl+S";
+
+  return (
+    <div className="relative flex h-full min-w-0 flex-col overflow-hidden bg-canvas" data-latex-workbench>
+      {/* Top toolbar */}
+      <header className="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-line bg-card px-3">
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <MenuButton />
+          <PageGlyph icon={page.icon} kind={page.kind} size={16} />
+          <input
+            ref={titleRef}
+            value={title}
+            readOnly={!canEdit}
+            onChange={(e) => setTitle(e.target.value)}
+            onBlur={() => void saveTitle()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") e.currentTarget.blur();
+            }}
+            placeholder={pageTitle("")}
+            aria-label={t("latex.projectTitle")}
+            className="h-8 min-w-0 flex-1 truncate rounded-md bg-transparent px-1.5 text-sm font-semibold text-ink outline-none focus:bg-fill"
+            data-latex-title
+          />
+          <span className="hidden shrink-0 text-xs text-dim sm:inline" data-latex-save-state>
+            {saving
+              ? t("latex.saving")
+              : dirtyPaths.size > 0
+                ? t("latex.unsaved")
+                : t("latex.saved")}
+          </span>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5">
+          <select
+            value={data.project.compiler}
+            disabled={!canEdit}
+            onChange={(e) => void handleChangeCompiler(e.target.value as LatexCompiler)}
+            aria-label={t("latex.compiler")}
+            title={t("latex.compiler")}
+            className="hidden h-8 rounded-lg border border-line bg-fill px-2 text-xs text-ink outline-none focus:border-accent sm:block"
+            data-latex-compiler
+          >
+            {LATEX_COMPILERS.map((c) => (
+              <option key={c} value={c}>
+                {c}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={data.project.mainFile}
+            disabled={!canEdit || texFiles.length === 0}
+            onChange={(e) => void handleChangeMainFile(e.target.value)}
+            aria-label={t("latex.mainFileLabel")}
+            title={t("latex.mainFileLabel")}
+            className="hidden h-8 max-w-40 truncate rounded-lg border border-line bg-fill px-2 text-xs text-ink outline-none focus:border-accent lg:block"
+            data-latex-main-file
+          >
+            {(texFiles.length ? texFiles : [data.project.mainFile]).map((p) => (
+              <option key={p} value={p}>
+                {p}
+              </option>
+            ))}
+          </select>
+
+          <Button
+            size="sm"
+            variant="primary"
+            disabled={!canEdit || isCompiling}
+            onClick={() => void handleCompile()}
+            title={`${t("latex.compile")} (${shortcutHint})`}
+            data-latex-compile
+          >
+            {isCompiling ? <Loader2 className="size-4 animate-spin" /> : <Play className="size-4" />}
+            <span>{isCompiling ? t("latex.compiling") : t("latex.compile")}</span>
+          </Button>
+
+          <button
+            type="button"
+            onClick={() => setShowTree((v) => !v)}
+            className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink md:inline-flex ${
+              showTree ? "bg-fill text-ink" : ""
+            }`}
+            title={t("latex.toggleFiles")}
+            aria-label={t("latex.toggleFiles")}
+            data-latex-toggle-tree
+          >
+            <PanelLeft className="size-4" />
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowPreview((v) => !v)}
+            className={`hidden h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink md:inline-flex ${
+              showPreview ? "bg-fill text-ink" : ""
+            }`}
+            title={t("latex.togglePreview")}
+            aria-label={t("latex.togglePreview")}
+            data-latex-toggle-preview
+          >
+            <PanelRight className="size-4" />
+          </button>
+
+          <MoreMenu
+            label={t("page.options")}
+            placement="below"
+            icon={<MoreHorizontal className="size-4" />}
+            buttonClass="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-dim transition-colors hover:bg-fill hover:text-ink"
+            items={[
+              ...(canManage
+                ? [{ key: "share", label: t("share.button"), icon: <Share2 className="size-4" />, onClick: () => setSharing(true) }]
+                : []),
+              ...(canWrite
+                ? [
+                    {
+                      key: "lock",
+                      label: page.locked ? t("lock.unlockPage") : t("lock.lockPage"),
+                      icon: page.locked ? <LockOpen className="size-4" /> : <Lock className="size-4" />,
+                      onClick: () => void handleToggleLock(),
+                    },
+                  ]
+                : []),
+              ...(canManage
+                ? [{ key: "trash", label: t("page.trash"), icon: <Trash2 className="size-4 text-bad" />, onClick: () => void handleTrashProject() }]
+                : []),
+            ]}
+          />
+        </div>
+      </header>
+
+      {/* Mobile controls bar: compiler + main file + 3-pane switcher */}
+      <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-line bg-card px-2 md:hidden" data-latex-mobile-tabs>
+        <div className="flex min-w-0 flex-1 items-center gap-1">
+          {(
+            [
+              ["files", t("latex.tabFiles")],
+              ["editor", t("latex.tabEditor")],
+              ["preview", t("latex.tabPreview")],
+            ] as const
+          ).map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setMobileTab(key)}
+              className={`inline-flex h-7 min-w-0 flex-1 items-center justify-center gap-1 rounded-md px-2 text-xs font-medium whitespace-nowrap transition-colors ${
+                mobileTab === key ? "bg-fill text-ink" : "text-dim hover:text-ink"
+              }`}
+              data-latex-mobile-tab={key}
+            >
+              <span className="truncate">{label}</span>
+              {key === "preview" && errorCount > 0 && (
+                <span className="rounded-full bg-bad px-1.5 text-xs font-semibold text-white tabular-nums">
+                  {errorCount}
+                </span>
+              )}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Floating error banner (overlay, zero layout shift) */}
+      {bannerError && (
+        <div
+          role="alert"
+          className="absolute top-14 right-3 z-30 flex max-w-md items-center gap-2 rounded-lg border border-line bg-card px-3 py-2 text-xs text-bad"
+          data-latex-error-banner
+        >
+          <AlertCircle className="size-4 shrink-0" />
+          <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{bannerError}</span>
+          <button
+            type="button"
+            onClick={() => setBannerError(null)}
+            className="rounded p-0.5 text-dim hover:bg-fill hover:text-ink"
+            aria-label={t("common.close")}
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Three-pane workspace */}
+      <div ref={workspaceRef} className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        {/* Left pane: File tree */}
+        <aside
+          className={`${mobileTab === "files" ? "flex w-full" : "hidden"} ${
+            showTree ? "md:flex md:w-auto" : "md:hidden"
+          } min-h-0 shrink-0 flex-col border-r border-line`}
+          style={showTree ? { width: undefined, minWidth: undefined } : undefined}
+        >
+          <div className="flex h-full w-full flex-col md:hidden">
+            <div className="flex shrink-0 items-center gap-2 border-b border-line bg-canvas px-2 py-1.5">
+              <select
+                value={data.project.compiler}
+                disabled={!canEdit}
+                onChange={(e) => void handleChangeCompiler(e.target.value as LatexCompiler)}
+                aria-label={t("latex.compiler")}
+                className="h-8 min-w-0 flex-1 rounded-lg border border-line bg-card px-2 text-xs text-ink outline-none focus:border-accent"
+              >
+                {LATEX_COMPILERS.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={data.project.mainFile}
+                disabled={!canEdit || texFiles.length === 0}
+                onChange={(e) => void handleChangeMainFile(e.target.value)}
+                aria-label={t("latex.mainFileLabel")}
+                className="h-8 min-w-0 flex-1 truncate rounded-lg border border-line bg-card px-2 text-xs text-ink outline-none focus:border-accent"
+              >
+                {(texFiles.length ? texFiles : [data.project.mainFile]).map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="min-h-0 flex-1">
+              <LatexFileTree
+                pageId={page.id}
+                files={data.files}
+                mainFile={data.project.mainFile}
+                selectedPath={selectedPath}
+                dirtyPaths={dirtyPaths}
+                canEdit={canEdit}
+                onSelect={(p) => {
+                  setSelectedPath(p);
+                  setMobileTab("editor");
+                }}
+                onCreateFile={handleCreateFile}
+                onCreateFolder={handleCreateFolder}
+                onRenameOrMove={handleRenameOrMove}
+                onDelete={handleDelete}
+                onUploadFiles={handleUploadFiles}
+                onImportZip={handleImportZip}
+              />
+            </div>
+          </div>
+          <div className="hidden h-full flex-col md:flex" style={{ width: `${treeWidth}px` }}>
+            <LatexFileTree
+              pageId={page.id}
+              files={data.files}
+              mainFile={data.project.mainFile}
+              selectedPath={selectedPath}
+              dirtyPaths={dirtyPaths}
+              canEdit={canEdit}
+              onSelect={setSelectedPath}
+              onCreateFile={handleCreateFile}
+              onCreateFolder={handleCreateFolder}
+              onRenameOrMove={handleRenameOrMove}
+              onDelete={handleDelete}
+              onUploadFiles={handleUploadFiles}
+              onImportZip={handleImportZip}
+            />
+          </div>
+        </aside>
+
+        {/* Left resize handle */}
+        {showTree && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("latex.resizeFiles")}
+            onPointerDown={startTreeResize}
+            className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-accent md:block"
+            data-latex-resize-left
+          />
+        )}
+
+        {/* Center pane: CodeMirror 6 editor / image preview */}
+        <section
+          className={`${mobileTab === "editor" ? "flex" : "hidden"} min-h-0 min-w-0 flex-1 flex-col md:flex`}
+        >
+          <LatexEditor
+            pageId={page.id}
+            file={activeFile}
+            content={activeContent}
+            loading={activeFile?.kind === "text" && fileQuery.isLoading && activeContent === null}
+            readOnly={!canEdit}
+            errors={activeErrors}
+            warnings={activeWarnings}
+            jumpTarget={jumpTarget}
+            onChange={(val) => {
+              if (!activeFile) return;
+              setDrafts((prev) => ({ ...prev, [activeFile.path]: val }));
+            }}
+            onSaveAndCompile={() => void handleCompile()}
+          />
+        </section>
+
+        {/* Right resize handle */}
+        {showPreview && (
+          <div
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={t("latex.resizePreview")}
+            onPointerDown={startPreviewResize}
+            className="hidden w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-accent md:block"
+            data-latex-resize-right
+          />
+        )}
+
+        {/* Right pane: PDF preview + collapsible compile log */}
+        <aside
+          className={`${mobileTab === "preview" ? "flex w-full flex-1" : "hidden"} ${
+            showPreview ? "md:flex md:flex-none" : "md:hidden"
+          } min-h-0 min-w-0 shrink-0 flex-col border-l border-line`}
+          style={isDesktop && showPreview ? { flexBasis: `${previewRatio}%` } : undefined}
+        >
+          <LatexPreview
+            pageId={page.id}
+            pdf={data.pdf}
+            lastCompile={data.lastCompile}
+            compiling={isCompiling}
+            canEdit={canEdit}
+            onCompile={() => void handleCompile()}
+            onJumpToProblem={handleJumpToProblem}
+          />
+        </aside>
+      </div>
+
+      {sharing && <ShareDialog page={page} onClose={() => setSharing(false)} />}
+    </div>
+  );
+}

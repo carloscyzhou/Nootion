@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { Database, FileText, Rows3 } from "lucide-react";
+import { Database, FileCode2, FileText, Rows3 } from "lucide-react";
 import { customIconId, customIconUrl, t, type PageKind } from "@nootion/shared";
 
 /**
@@ -55,6 +55,7 @@ export function PageGlyph({
   }
   if (own || !generic) return <>{own}</>;
   if (fallback !== undefined) return <>{fallback}</>;
+  if (kind === "latex") return <FileCode2 size={size} className="inline shrink-0 text-neutral-400" aria-label={t("latex.badge")} data-latex-mark />;
   if (kind === "row") return <Rows3 size={size} className="inline text-neutral-400" />;
   return <FileText size={size} className="inline text-neutral-400" />;
 }

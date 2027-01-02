@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -84,6 +84,8 @@ import { FontTiles } from "../components/FontPicker";
 import { usePageFontFamily, usePageFonts } from "../lib/fonts";
 import { focusTitle, markNewPage, takeNewPage, useNameNewPages } from "../lib/newPage";
 
+const LatexWorkbench = lazy(() => import("../latex/LatexWorkbench").then((m) => ({ default: m.LatexWorkbench })));
+
 /** A page, by the id in the address (or the one given, for the home page). */
 export function PagePage({ id: given }: { id?: string }) {
   const { id: param = "" } = useParams();
@@ -100,6 +102,13 @@ export function PagePage({ id: given }: { id?: string }) {
   }
   // The content of a synced block (a link to it, a reminder in it): shown in the page where it lives.
   if (page.data.kind === "block" && page.data.parentId) return <Navigate to={`/page/${page.data.parentId}`} replace />;
+  if (page.data.kind === "latex") {
+    return (
+      <Suspense fallback={<PageSkeleton />}>
+        <LatexWorkbench key={page.data.id} page={page.data} />
+      </Suspense>
+    );
+  }
   return <PageView key={page.data.id} page={page.data} />;
 }
 

@@ -79,13 +79,13 @@ describe("what the sidebar keeps outside versus behind “more”", () => {
 describe("a space row's ⋯", () => {
   it("holds the row's low-frequency actions; creating a page stays on the row", () => {
     const entries = workspaceMoreEntries({ shared: true, canEdit: true, id: "w1" });
-    expect(entries.map((e) => e.key)).toEqual(["settings", "archive", "export", "import", "folder"]);
+    expect(entries.map((e) => e.key)).toEqual(["settings", "archive", "export", "import", "folder", "latex"]);
     expect(entries.find((e) => e.key === "export")?.href).toBe("/api/workspaces/w1/export");
     expect(entries.some((e) => /page|newPage/i.test(e.key) && e.key !== "pages")).toBe(false);
   });
 
   it("a personal space has no settings or archive", () => {
-    expect(workspaceMoreEntries({ shared: false, canEdit: true, id: "w1" }).map((e) => e.key)).toEqual(["export", "import", "folder"]);
+    expect(workspaceMoreEntries({ shared: false, canEdit: true, id: "w1" }).map((e) => e.key)).toEqual(["export", "import", "folder", "latex"]);
   });
 });
 
