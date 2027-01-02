@@ -55,7 +55,7 @@ import { say, speak } from "./say.js";
 import { formatResult } from "./security.js";
 import { detectGuiSession, guiSessionUnknownProbe, type GuiSessionCheck } from "./session.js";
 import { skillsRootDir, syncSkillBundles, type CachedSkill } from "./skills.js";
-import { WorkMissingError, filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, syncWithTarget, type PreparedWorktree } from "./worktree.js";
+import { WorkMissingError, filesTouched, inspectWorktreeChanges, markSubmitted, MergeConflictError, mergeSubmitted, mergeTarget, prepareDirectRepo, prepareTaskWorktree, PROTECTED_BRANCHES, removeTaskWorktree, syncWithTarget, type PreparedWorktree } from "./worktree.js";
 
 export interface AgentRunnerConfig {
   /** Base URL of Nootion (e.g. "https://nootion.wulianxx.com" or "http://127.0.0.1:3000"). */
@@ -2161,6 +2161,7 @@ export class AgentRunner {
     // Reconcile running slots against authoritative server statuses (catches cancellations missed during SSE disconnect).
     for (const t of all) this.stopIfGone(t);
     for (const t of all) if (t.status === "done" && t.lastSubmittedByAgentId === me.id) await this.mergeAccepted(t);
+    for (const t of all) if (t.status === "cancelled") this.dropTaskWorktreeQuietly(t);
     const taskById = new Map(all.map((t) => [t.id, t]));
     // Shared project visibility is not permission to clone a repository or start work.
     const eligible = all.filter(t => t.assigneeAgentId === me.id || t.assigneeAgentIds?.includes(me.id) ||
@@ -2255,6 +2256,7 @@ export class AgentRunner {
     if (!target) return;
     let body: string;
     let key: string;
+    let merged = false;
     try {
       const commit = mergeSubmitted(repoDir, task.id, target);
       if (!commit) return;
@@ -2264,6 +2266,7 @@ export class AgentRunner {
       if (left.length) body += `\n\n${say("未提交，没有合入：", "Not committed, so left out:")}\n${left.slice(0, 50).map((f) => `- ${f}`).join("\n")}`;
       key = "merged";
       this.log("info", `Merged "${task.title}" into ${target}: ${commit}`);
+      merged = true;
     } catch (err) {
       this.mergeFailed.set(task.id, Date.now());
       if (err instanceof MergeConflictError) {
@@ -2283,12 +2286,37 @@ export class AgentRunner {
       );
       key = "unmerged";
     }
+    if (merged) this.dropTaskWorktreeQuietly(task);
     await this.api("POST", `/spaces/${encodeURIComponent(task.spaceId)}/agents/messages`, {
       taskId: task.id,
       kind: "status_update",
       body,
       idempotencyKey: `${key}-${task.id}`,
     }).catch((e) => this.log("warn", `Couldn't tell about the merge: ${(e as Error).message}`));
+  }
+
+  /** Cleanup must not undo a merge or a cancel: log and go on. */
+  private dropTaskWorktreeQuietly(task: Pick<AgentTaskInfo, "id" | "title" | "worktree" | "spaceId" | "project">): void {
+    try {
+      this.dropTaskWorktree(task);
+    } catch (err) {
+      this.log("warn", `Couldn't remove worktree of "${task.title}": ${(err as Error).message}`);
+    }
+  }
+
+  /**
+   * Drops a finished task's worktree. Never the main repository, and never a folder another task is still using.
+   */
+  private dropTaskWorktree(task: Pick<AgentTaskInfo, "id" | "title" | "worktree" | "spaceId" | "project">): void {
+    const worktreePath = task.worktree;
+    if (!worktreePath || this.slots.has(task.id)) return;
+    const repoDir = this.repoFor(task);
+    if (!repoDir) return;
+    const target = path.resolve(worktreePath);
+    if (target === path.resolve(repoDir)) return;
+    if ([...this.slots.values()].some((slot) => path.resolve(slot.dir) === target)) return;
+    if (!fs.existsSync(target)) return;
+    removeTaskWorktree(repoDir, target);
   }
 
   /** Nothing is forced: the task stops with the files in conflict, and once let go on, its command line settles them on its branch. */
