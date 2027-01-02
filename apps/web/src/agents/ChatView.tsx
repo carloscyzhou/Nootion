@@ -19,8 +19,6 @@ import {
   MessageSquarePlus,
   MessageSquareText,
   Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
   PanelRightClose,
   Pencil,
   Plus,
@@ -32,7 +30,6 @@ import {
   FolderTree,
   Trash2,
   Undo2,
-  Upload,
   X,
   Zap,
 } from "lucide-react";
@@ -50,6 +47,7 @@ import {
   normalizeChatAutoCompactConfig,
   normalizeChatBackupMode,
   quotaOut,
+  projectRepositories,
   t,
   unanswered,
   chatTurnOf,
@@ -71,17 +69,16 @@ import {
 import { Avatar } from "../components/Avatar";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { Popover } from "../database/Popover";
-import { api, ApiError } from "../lib/api";
+import { api, ApiError, LIVE_TIMEOUT_MS } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
 import { usePaneSearchParams, useShown } from "../lib/shown";
-import { IN_SPLIT } from "../lib/split";
 import { Crossfade } from "../ui/crossfade";
 import { Empty } from "../ui/empty";
 import { TaskProgress } from "./Board";
 import { useWorkspacePages } from "../lib/queries";
 import { sortAgentsForPicker } from "./cliOrder";
-import { AgentSpaceProvider, lastSign, isReviewing, presentFirst, agentsOf, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
+import { AgentSpaceProvider, agentsOf, lastSign, isReviewing, spacePath, useAgentAction, useAgentSpace, type AgentSpace } from "./data";
 import { FileList, refillDraft, updateDraftText, useDraft } from "./Files";
 import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
@@ -91,7 +88,6 @@ import { useInstalledSkills } from "./SkillsDialog";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
-import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText, TASK_STATUS_COL } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
@@ -100,9 +96,6 @@ import { UsagePill } from "./Usage";
 import { ChatExportNotice, ChatImportDialog, ChatMoreMenu, type ChatExportFeedback } from "./ChatTransfer";
 
 const HEAD = "flex h-9 shrink-0 items-center gap-1 border-b border-line px-2 @3xl:px-3";
-const ROW =
-  "flex h-14 w-full items-center gap-2.5 rounded-lg px-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-inset";
-const CHAT_LIST_BOUNDS = { defaultWidth: 256, min: 200, max: 360 } as const;
 /** Not yet begun: it is made with its first message. */
 const NEW = "new";
 const isReceipt = (m: AgentMessageInfo) => m.id.startsWith("rcpt-") || m.id.startsWith(CHAT_WAKEUP_PREFIX);
@@ -1028,8 +1021,6 @@ export function chatScopeRedirect(
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = usePaneSearchParams();
-  const separateList = true;
-  const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
   const within = project ? spaces.filter((s) => s.spaceId === project.spaceId) : spaces;
   const lists = useQueries({
     queries: within.map((s) => ({
@@ -1081,17 +1072,9 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
     if (from) setChosen(from.spaceId);
     setParams((p) => openChatParams(p, id, from?.projectId));
   };
-  const [importOpen, setImportOpen] = useState(false);
   const place =
     writable.find((s) => s.spaceId === chosen) ?? writable.find((s) => s.agents.some((a) => !agentIds || agentIds.includes(a.id))) ?? writable[0] ?? within[0]!;
   const space = within.find((s) => s.spaceId === chat?.spaceId) ?? place;
-  const sidebarTeam = agentsOf([{ agents: space.agents }])
-    .filter((a) => !a.agent.parentAgentId && !a.agent.paused && a.agent.scope !== "conversation")
-    .sort(presentFirst)
-    .map((a) => a.agent);
-  const projectOf = (c: AgentChatInfo) => within.flatMap((s) => s.projects).find((p) => p.id === c.projectId)?.name;
-  const agentOf = (c: AgentChatInfo) => spaces.flatMap((s) => s.allAgents).find((a) => a.id === c.agentId);
-
   if (failed) {
     return (
       <Empty
@@ -1105,77 +1088,7 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
   return (
     <div className="@container h-full min-h-0 flex-1" data-chat-view>
       <Crossfade state={loading ? "loading" : "ready"}>
-        <div className={`flex h-full min-h-0 ${chatList.resizing ? "cursor-col-resize select-none" : ""}`}>
-          {separateList && !chatList.collapsed && (
-            <aside
-              style={{ width: chatList.width }}
-              className="relative flex shrink-0 flex-col border-r border-line bg-card @max-3xl:hidden"
-              data-chat-list=""
-            >
-              <div className={HEAD}>
-                <h2 className="min-w-0 flex-1 truncate px-1 text-sm font-semibold">{t("agents.chats")}</h2>
-                {space.canEdit && (
-                  <IconButton label={t("agents.chat.import")} onClick={() => setImportOpen(true)} className="size-8 rounded-lg" data-chat-list-import="">
-                    <Upload size={16} />
-                  </IconButton>
-                )}
-                <IconButton label={t("agents.chat.new")} onClick={() => open(NEW)} className="size-8 rounded-lg" data-chat-new="">
-                  <Plus size={16} />
-                </IconButton>
-                <IconButton
-                  label={t("agents.chat.listCollapse")}
-                  onClick={chatList.toggle}
-                  className="size-8 rounded-lg"
-                  data-chat-list-toggle=""
-                >
-                  <PanelLeftClose size={16} />
-                </IconButton>
-              </div>
-              <div className="ag-scroll min-h-0 flex-1 space-y-1 overflow-y-auto overscroll-contain p-2">
-                {loading ? (
-                  <SkeletonLines count={4} className="p-2" />
-                ) : (
-                  chats.map((c) => {
-                    const who = agentOf(c);
-                    const active = isChatActive(c);
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => open(c.id)}
-                        aria-current={c.id === chat?.id || undefined}
-                        className={`${ROW} ${c.id === chat?.id ? "bg-fill" : "hover:bg-fill"}`}
-                        data-chat={c.id}
-                        data-chat-running={active ? "true" : undefined}
-                      >
-                        <ChatOwnerAvatar chat={c} size={20} />
-                        <span className="min-w-0 flex-1">
-                          <span className="block truncate text-sm font-medium" title={c.title}>
-                            {c.title || t("agents.chat.new")}
-                          </span>
-                          <span className="flex min-w-0 items-center gap-1.5 text-xs text-dim">
-                            {who && <AgentMark kind={who.kind} size={14} agent={who} />}
-                            {c.waiting ? (
-                              <span className="truncate">{t("agents.chat.waiting", { name: who?.name ?? "" })}</span>
-                            ) : (
-                              <>
-                                {who?.name && <span className="truncate">{who.name}</span>}
-                                {!project && projectOf(c) && <span className="min-w-0 truncate">{projectOf(c)}</span>}
-                              </>
-                            )}
-                          </span>
-                        </span>
-                        <ChatRunningIcon active={active} />
-                        <Ago at={c.updatedAt} className="shrink-0 text-xs text-dim" />
-                      </button>
-                    );
-                  })
-                )}
-                {!loading && !chats.length && <p className="px-3 py-2 text-xs text-dim">{t("agents.chat.none")}</p>}
-              </div>
-              <PaneResizeHandle pane={chatList} label={t("agents.chat.listResize")} data-chat-list-resize="" />
-            </aside>
-          )}
+        <div className="flex h-full min-h-0">
           <AgentSpaceProvider value={space}>
             {loading ? (
               <SkeletonLines count={5} className="flex-1 p-6" />
@@ -1185,8 +1098,6 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
                 chat={chat ?? null}
                 projectId={chat ? chat.projectId : (project?.id ?? null)}
                 agentIds={agentIds}
-                listCollapsed={separateList && chatList.collapsed}
-                onToggleList={chatList.toggle}
                 onOpen={open}
                 chats={chats}
                 place={
@@ -1206,25 +1117,6 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
           </AgentSpaceProvider>
         </div>
       </Crossfade>
-      {importOpen && (
-        <ChatImportDialog
-          spaceId={space.spaceId}
-          defaultProjectId={project?.id ?? null}
-          projects={space.projects}
-          agents={sidebarTeam}
-          onClose={() => setImportOpen(false)}
-          onImported={(imported) => {
-            setParams((p) => {
-              const next = new URLSearchParams(p);
-              if (imported.projectId) next.set("project", imported.projectId);
-              else next.delete("project");
-              next.set("task", "chat");
-              next.set("chat", imported.id);
-              return next;
-            });
-          }}
-        />
-      )}
     </div>
   );
 }
@@ -1379,8 +1271,6 @@ function Conversation({
   agentIds,
   chats,
   place,
-  listCollapsed,
-  onToggleList,
   onOpen,
 }: {
   chat: AgentChatInfo | null;
@@ -1389,8 +1279,6 @@ function Conversation({
   chats: AgentChatInfo[];
   /** Where a new one is held. */
   place: React.ReactNode;
-  listCollapsed: boolean;
-  onToggleList: () => void;
   onOpen: (id: string, from?: { spaceId: string; projectId: string | null }) => void;
 }) {
   const { spaceId, name: spaceName, agents, allAgents, projects, tasks: liveTasks, openTask, canEdit: mayEdit } = useAgentSpace();
@@ -1479,7 +1367,7 @@ function Conversation({
     queryKey: ["agents", spaceId, "chat", chat?.id],
     queryFn: async () => {
       const prev = qc.getQueryData<Read>(["agents", spaceId, "chat", chat!.id]);
-      const latest = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`));
+      const latest = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30`), { timeoutMs: LIVE_TIMEOUT_MS });
       if (!prev || prev.latestSeq == null) return latest;
       const bridge: AgentMessageInfo[] = [];
       const bridgeTasks: Record<string, AgentTaskInfo[]> = {};
@@ -1487,7 +1375,7 @@ function Conversation({
       if (latest.oldestSeq != null && latest.oldestSeq > prev.latestSeq) {
         let cursor = prev.latestSeq;
         for (let step = 0; step < 20; step++) {
-          const page = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${cursor}`));
+          const page = await api<Read>(spacePath(spaceId, `/chats/${chat!.id}?limit=30&afterSeq=${cursor}`), { timeoutMs: LIVE_TIMEOUT_MS });
           if (!page.messages.length) break;
           bridge.push(...page.messages);
           Object.assign(bridgeTasks, page.tasks);
@@ -1501,13 +1389,13 @@ function Conversation({
       return { ...latest, ...reconciled };
     },
     enabled: !!chat,
-    // News come by themselves; this only makes up for a lost one.
+    // News come by themselves; this makes up for a lost one, and for an old offline copy answered while the network was away.
     refetchOnWindowFocus: true,
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return false;
       if (data.chat.waiting || optimistic.some((opt) => opt.status === "sending")) return 1000;
-      return Object.values(data.tasks).some((list) => list.some((x) => !["done", "cancelled"].includes(x.status))) ? 10_000 : false;
+      return 10_000;
     },
   });
   const chatStamp = chat
@@ -1813,7 +1701,12 @@ function Conversation({
       },
     );
   };
-  const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId };
+  const repositories = projectRepositories(project);
+  const [draftRepository, setDraftRepository] = useKept(`${draftName}:repository`, "");
+  const repository = chat
+    ? chat.repository ?? project?.repository
+    : repositories.includes(draftRepository) ? draftRepository : repositories[0];
+  const scope: FileScope = { kind: "chat", id: chat?.id ?? NEW, projectId, repository };
   const ready =
     !!agent &&
     (!!body.trim() || quotes.length > 0 || files.ids.length > 0) &&
@@ -1860,7 +1753,7 @@ function Conversation({
     if (!chat || waiting || say.isPending || agent?.kind !== "codex") return;
     say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });
   };
-  const hasRepoWorkspace = Boolean(project && (project.repository?.trim() || tree.data?.available));
+  const hasRepoWorkspace = Boolean(project && (repository?.trim() || tree.data?.available));
   const slashCommands = buildChatSlashCommands({
     hasChat: Boolean(chat && agent?.kind === "codex"),
     hasRepoWorkspace,
@@ -1896,6 +1789,7 @@ function Conversation({
             method: "POST",
             body: {
               projectId,
+              repository,
               agentId: agent!.id,
               backupMode: normalizeChatBackupMode(begun),
               backupAgentId: begun.backupAgentId,
@@ -2220,17 +2114,7 @@ function Conversation({
     <FilePreviewProvider onOpenFile={openFilePreview}>
       <section ref={root} className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
         <div className={`${HEAD} ${mobileHeader.compact ? "max-md:hidden" : ""}`}>
-          {listCollapsed && (
-            <IconButton
-              label={t("agents.chat.listExpand")}
-              onClick={onToggleList}
-              className="hidden size-8 shrink-0 rounded-lg @3xl:inline-flex"
-              data-chat-list-toggle=""
-            >
-              <PanelLeftOpen size={16} />
-            </IconButton>
-          )}
-          <div className={`min-w-0 flex-1 ${listCollapsed ? "" : "@3xl:hidden"}`} data-chat-switcher="">
+          <div className="min-w-0 flex-1 @3xl:hidden" data-chat-switcher="">
             <Picker
               bare
               arrow
@@ -2249,30 +2133,41 @@ function Conversation({
               onChange={([id]) => onOpen(id!)}
             />
           </div>
-          {!listCollapsed &&
-            (chat ? (
-              <input
-                key={chat.title}
-                readOnly={!canEdit}
-                defaultValue={chat.title}
-                maxLength={120}
-                aria-label={t("agents.chat.name")}
-                onKeyDown={(e) => {
-                  if (e.nativeEvent.isComposing) return;
-                  if (e.key === "Escape") e.currentTarget.value = chat.title;
-                  if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
-                }}
-                onBlur={(e) => {
-                  const title = e.target.value.trim();
-                  if (title && title !== chat.title) act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { title } });
-                }}
-                className="h-8 min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 text-sm font-semibold outline-none hover:bg-fill focus:bg-fill focus:ring-2 focus:ring-accent @max-3xl:hidden"
-                data-chat-title
-              />
-            ) : (
-              <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
-            ))}
+          {chat ? (
+            <input
+              key={chat.title}
+              readOnly={!canEdit}
+              defaultValue={chat.title}
+              maxLength={120}
+              aria-label={t("agents.chat.name")}
+              onKeyDown={(e) => {
+                if (e.nativeEvent.isComposing) return;
+                if (e.key === "Escape") e.currentTarget.value = chat.title;
+                if (e.key === "Enter" || e.key === "Escape") e.currentTarget.blur();
+              }}
+              onBlur={(e) => {
+                const title = e.target.value.trim();
+                if (title && title !== chat.title) act.mutate({ path: `/chats/${chat.id}`, method: "PATCH", body: { title } });
+              }}
+              className="h-8 min-w-0 flex-1 truncate rounded-lg bg-transparent px-2 text-sm font-semibold outline-none hover:bg-fill focus:bg-fill focus:ring-2 focus:ring-accent @max-3xl:hidden"
+              data-chat-title
+            />
+          ) : (
+            <h2 className="min-w-0 flex-1 truncate px-2 text-sm font-semibold @max-3xl:hidden">{t("agents.chat.new")}</h2>
+          )}
           {place}
+          {!chat && repositories.length > 1 && (
+            <Picker
+              label={t("agents.project.repository")}
+              className="min-w-0 max-w-40"
+              options={repositories.map((value) => ({ value, label: value }))}
+              value={repository ?? ""}
+              onChange={([value]) => setDraftRepository(() => value ?? "")}
+            />
+          )}
+          {chat && repository && !chat.readOnly && (
+            <span className="min-w-0 max-w-40 truncate text-xs text-dim" title={repository}>{repository}</span>
+          )}
           {chat?.readOnly && (
             <Button small variant="plain" title={t("agents.chat.sharedHistory")} disabled={!read.data} onClick={() => {
               const excerpt = read.data?.messages.map(m => m.body).filter(Boolean).join("\n").slice(-4000);
@@ -3842,7 +3737,7 @@ function ChatTaskRows({ tasks, className }: { tasks: AgentTaskInfo[]; className:
               </span>
             )}
             <span className="ml-auto shrink-0 whitespace-nowrap tabular-nums">
-              {reportedAt ? <>{t("agents.reported")} <Ago at={reportedAt} /></> : t("agents.noReport")}
+              {reportedAt ? <Ago at={reportedAt} /> : t("agents.noReport")}
             </span>
           </div>
           <TaskProgress task={x} />

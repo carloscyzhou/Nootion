@@ -11,6 +11,7 @@ import {
   CircleHelp,
   Clock,
   Folder,
+  GitBranch,
   Gauge,
   Layers,
   PanelLeftClose,
@@ -26,6 +27,7 @@ import {
 } from "lucide-react";
 import {
   atLeast,
+  projectRepositories,
   quotaLow,
   quotaOut,
   t,
@@ -40,7 +42,7 @@ import { MenuButton } from "../components/SidebarLayout";
 import { SyncStatus } from "../components/SyncStatus";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { ErrorText } from "../components/ui";
-import { api } from "../lib/api";
+import { api, LIVE_TIMEOUT_MS } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { workspaceName } from "../lib/labels";
 import { useWorkspaces } from "../lib/queries";
@@ -84,6 +86,8 @@ import {
 } from "./data";
 import { buildAgentsPath, nextProjectRailClick, nextRailOpen, PaneResizeHandle, RailSheet, splitPaneKey, usePaneState } from "./pane";
 import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, Button, IconButton, isChatting, ProjectUnarchiveIconButton, loadOf, Picker, Segments } from "./parts";
+import { WorkspaceFilesDrawer } from "./FileViewer";
+import type { FileLinkTarget } from "./fileLinks";
 import { LazyScroll } from "./LazyScroll";
 import { MobileHeaderProvider, useMobileHeader } from "./mobileHeader";
 import { ProjectDialog } from "./ProjectDialog";
@@ -119,6 +123,9 @@ export function AgentsPage() {
   >(null);
   // The projects opened or closed by hand; the one shown is open.
   const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [changes, setChanges] = useState<AgentProject | null>(null);
+  const [changesRepository, setChangesRepository] = useState("");
+  const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   // On a phone the rail comes over the page.
   const [railOpen, setRailOpen] = useState(false);
   const railScrollTop = useRef(0);
@@ -132,26 +139,26 @@ export function AgentsPage() {
   const agents = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id],
-      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1&others=1")),
+      queryFn: () => api<{ agents: AgentInfo[]; settings: SpaceAgentSettings }>(spacePath(w.id, "?includeRevoked=1&others=1"), { timeoutMs: LIVE_TIMEOUT_MS }),
     })),
   });
   const tasks = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "tasks"],
-      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"))).tasks,
+      queryFn: async () => (await api<{ tasks: AgentTaskInfo[] }>(spacePath(w.id, "/tasks"), { timeoutMs: LIVE_TIMEOUT_MS })).tasks,
       placeholderData: keepPreviousData,
     })),
   });
   const projects = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "projects"],
-      queryFn: async () => (await api<{ projects: AgentProject[] }>(spacePath(w.id, "/projects"))).projects,
+      queryFn: async () => (await api<{ projects: AgentProject[] }>(spacePath(w.id, "/projects"), { timeoutMs: LIVE_TIMEOUT_MS })).projects,
     })),
   });
   const chats = useQueries({
     queries: wanted.map((w) => ({
       queryKey: ["agents", w.id, "chats"],
-      queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(w.id, "/chats"))).chats,
+      queryFn: async () => (await api<{ chats: AgentChatInfo[] }>(spacePath(w.id, "/chats"), { timeoutMs: LIVE_TIMEOUT_MS })).chats,
     })),
   });
   const selected = params.get("task");
@@ -290,7 +297,7 @@ export function AgentsPage() {
     );
   };
   const loose = top
-    .filter((a) => a.agent.scope === "conversation")
+    .filter((a) => a.agent.scope === "conversation" && !a.agent.projectId)
     .sort(presentFirst);
   const canEdit = spaces.some((s) => s.canEdit);
   const task = every.find((x) => x.id === selected);
@@ -299,6 +306,7 @@ export function AgentsPage() {
   const closed = all.filter((x) => stageOf(x) === "closed").sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const conversations = chats.flatMap((q) => q.data ?? []).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   const openConversation = (projectId: string | null, chat: string, child?: string) => {
+    if (projectId) setOpened((o) => ({ ...o, [projectId]: true }));
     setRailOpen(false);
     setLastView(CHAT);
     setParams({ ...(explicitSpace ? { space: explicitSpace } : {}), ...(projectId ? { project: projectId } : {}), task: child ?? CHAT, chat });
@@ -406,6 +414,7 @@ export function AgentsPage() {
           .filter(({ project: p }) => !p.archivedAt)
           .map(({ project: p, tasks: its }) => {
             const here = p.id === project?.id;
+            const expanded = opened[p.id] ?? here;
             const threads = conversations.filter((c) => c.projectId === p.id);
             const projectAgents = top.filter((a) => a.agent.scope === "conversation" && a.agent.projectId === p.id).sort(presentFirst);
             return (
@@ -415,7 +424,10 @@ export function AgentsPage() {
                     <RailRow
                       active={here && !agent && !task}
                       tabPath={buildAgentsPath({ space: explicitSpace, project: p.id })}
+                      expanded={expanded}
                       onClick={() => {
+                        setOpened((o) => ({ ...o, [p.id]: !expanded }));
+                        if (railOpen) return;
                         const next = nextProjectRailClick({
                           here,
                           inside: !!agent || !!task,
@@ -425,6 +437,7 @@ export function AgentsPage() {
                       }}
                       data={{ "data-project": p.name }}
                     >
+                      <ChevronRight size={16} className={expanded ? "shrink-0 rotate-90" : "shrink-0"} />
                       <Folder size={16} className="shrink-0" style={{ color: projectColor(p.id, p.color) }} />
                       <span className="min-w-0 flex-1 truncate" title={p.name}>
                         {p.name}
@@ -442,6 +455,22 @@ export function AgentsPage() {
                       </span>
                     </RailRow>
                   </div>
+                  <IconButton label={t("agents.files.changes")} className="size-8 shrink-0" onClick={() => {
+                    setRailOpen(false);
+                    setFileTarget(null);
+                    setChangesRepository(projectRepositories(p)[0] ?? "");
+                    setChanges(p);
+                  }}>
+                    <GitBranch size={16} />
+                  </IconButton>
+                  {spaces.some((s) => s.spaceId === p.spaceId && s.canEdit) && (
+                    <IconButton label={t("agents.project.settings")} className="size-8 shrink-0" onClick={() => {
+                      setRailOpen(false);
+                      setDialog(p);
+                    }}>
+                      <Settings2 size={16} />
+                    </IconButton>
+                  )}
                   {spaces.some((s) => s.spaceId === p.spaceId && s.canEdit) && (
                     <IconButton
                       label={t("agents.chat.new")}
@@ -453,6 +482,28 @@ export function AgentsPage() {
                     </IconButton>
                   )}
                 </div>
+                {expanded && (
+                  <div className="ml-5 border-l border-line pl-1">
+                    <RailRow onClick={() => select(BOARD, { project: p.id })} data={{ "data-project-board": p.id }}>
+                      <Layers size={16} className="shrink-0 text-dim" />
+                      <span className="truncate">{t("agents.board")}</span>
+                    </RailRow>
+                    {threads.map((c) => (
+                      <RailRow key={c.id} active={here && params.get("chat") === c.id} onClick={() => openConversation(p.id, c.id)}
+                        data={{ "data-chat": c.id }} tabPath={buildAgentsPath({ space: explicitSpace, project: p.id, task: CHAT, chat: c.id })}>
+                        <ChatOwnerAvatar chat={c} size={18} />
+                        <span className="min-w-0 flex-1 truncate" title={c.title}>{c.title || t("agents.chat.new")}</span>
+                        {isChatActive(c) && <ChatRunningIcon active />}
+                      </RailRow>
+                    ))}
+                    {projectAgents.length > 0 && (
+                      <div className="border-t border-line pt-1">
+                        <p className="truncate px-3 py-1 text-xs text-dim">{t("agents.chat.external")}</p>
+                        {projectAgents.map((a) => row(a, team, undefined, undefined, p.id))}
+                      </div>
+                    )}
+                  </div>
+                )}
               </div>
             );
           })}
@@ -527,21 +578,19 @@ export function AgentsPage() {
         {!conversations.some((c) => !c.projectId) && (
           <p className="px-2 py-1 text-xs text-dim">{t("agents.chat.none")}</p>
         )}
+        {(loose.length > 0 || canEdit) && (
+          <div className="mt-2 border-t border-line pt-2">
+            <p className="truncate px-3 py-1 text-xs text-dim">{t("agents.chat.external")}</p>
+            {loose.map((a) => row(a, team, undefined, undefined, a.agent.projectId))}
+            {canEdit && (
+              <RailRow onClick={() => connect("chat")} data={{ "data-first-chat": "" }}>
+                <Plus size={16} className="shrink-0 text-link" />
+                <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
+              </RailRow>
+            )}
+          </div>
+        )}
       </RailSection>
-      {(loose.length > 0 || canEdit) && (
-        <RailSection
-          title={t("agents.team.loose")}
-          add={canEdit ? { label: t("agents.connect.title"), onClick: () => connect("chat"), data: "open-chat" } : null}
-        >
-          {loose.map((a) => row(a, team, undefined, undefined, a.agent.projectId))}
-          {!loose.length && (
-            <RailRow onClick={() => connect("chat")} data={{ "data-first-chat": "" }}>
-              <Plus size={16} className="shrink-0 text-link" />
-              <span className="min-w-0 flex-1 truncate text-sm text-link">{t("agents.connect.title")}</span>
-            </RailRow>
-          )}
-        </RailSection>
-      )}
     </div>
   );
 
@@ -586,7 +635,6 @@ export function AgentsPage() {
         { value: CHAT, label: t("agents.chat"), data: CHAT },
         { value: BOARD, label: boardLabel, data: BOARD },
         { value: CLOSED, label: closedLabel, data: CLOSED },
-        { value: ACTIVITY, label: t("agents.activity"), data: ACTIVITY },
       ]}
       value={view}
       onChange={(v) => select(v)}
@@ -704,6 +752,29 @@ export function AgentsPage() {
               next.delete("skills");
               setParams(next);
             }}
+          />
+        )}
+        {changes && (
+          <WorkspaceFilesDrawer
+            key={`${changes.id}:${changesRepository}`}
+            spaceId={changes.spaceId}
+            scope={{ kind: "chat", id: "new", projectId: changes.id, repository: changesRepository || undefined, projectHistory: true }}
+            repositoryPicker={projectRepositories(changes).length > 1 && (
+              <Picker
+                label={t("agents.project.repository")}
+                className="max-w-44"
+                options={projectRepositories(changes).map((value) => ({ value, label: value }))}
+                value={changesRepository}
+                onChange={([value]) => {
+                  if (value) setChangesRepository(value);
+                  setFileTarget(null);
+                }}
+              />
+            )}
+            open
+            target={fileTarget}
+            onSelectTarget={setFileTarget}
+            onClose={() => setChanges(null)}
           />
         )}
         {dialog === "rules" && <RulesDialog onClose={closeDialog} />}

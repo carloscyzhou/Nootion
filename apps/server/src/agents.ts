@@ -1040,7 +1040,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         .from(agentProjects)
         .where(eq(agentProjects.spaceId, spaceId))
         .all()
-        .map(({ owner, ...p }) => [p.id, viewerId && owner !== viewerId ? { ...p, repository: publicRepository(p.repository) } : p]),
+        .map(({ owner, ...p }) => [p.id, { ...p, privateRepository: !viewerId || owner === viewerId }]),
     );
     /** By task: what someone asked about it last, and nobody answered. */
     const openQuestions = new Map(
@@ -1093,6 +1093,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
   ): AgentTaskInfo {
     const { agentNames, userNames, projects, openQuestions } = names ?? nameMaps(row.spaceId);
     const asked = openQuestions.get(row.id);
+    const project = row.projectId ? projects.get(row.projectId) : undefined;
+    const repository = row.repository ?? project?.repository ?? "";
     const count =
       msgCounts !== undefined
         ? (msgCounts.get(row.id) ?? 0)
@@ -1120,7 +1122,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       }),
       waitsFor: row.waitsFor,
       resumesAt: row.resumesAt?.toISOString() ?? null,
-      project: (row.projectId && projects.get(row.projectId)) || null,
+      project: project ? { id: project.id, name: project.name, color: project.color, repository: project.privateRepository ? repository : publicRepository(repository) } : null,
       title: row.title,
       description: row.description,
       status: row.status,
@@ -2599,7 +2601,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
 
   const publicRepository = (repo: string) => /^(?:(?:https:\/\/github\.com\/|git@github\.com:))?[\w-]+\/[\w.-]+$/.test(repo) ? repo : "";
   const projectView = (row: typeof agentProjects.$inferSelect, viewerId?: string) =>
-    viewerId && row.ownerUserId !== viewerId ? { ...toProject(row), repository: publicRepository(row.repository) } : toProject(row);
+    viewerId && row.ownerUserId !== viewerId
+      ? { ...toProject(row), repository: publicRepository(row.repository), repositories: row.repositories.map(publicRepository).filter(Boolean) }
+      : toProject(row);
   const listProjects = (spaceId: string, viewerId?: string): AgentProject[] =>
     db.select().from(agentProjects).where(eq(agentProjects.spaceId, spaceId)).orderBy(asc(agentProjects.createdAt)).all().map((p) => projectView(p, viewerId));
 
@@ -2613,9 +2617,28 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (input.pageIds) validateTaskRelations(spaceId, [], input.pageIds);
     return {
       ...input,
+      ...repositoryFields(input),
       ...(input.pageIds ? { pageIds: [...new Set(input.pageIds)] } : {}),
       ...(input.assigneeAgentIds ? { assigneeAgentIds: [...new Set(input.assigneeAgentIds)] } : {}),
     };
+  }
+
+  function repositoryFields(input: Pick<AgentProjectUpdate, "repository" | "repositories">) {
+    const repositories = input.repositories ?? (input.repository === undefined ? undefined : input.repository ? [input.repository] : []);
+    return repositories ? { repositories, repository: repositories[0] ?? "" } : {};
+  }
+
+  function taskRepository(spaceId: string, projectId: string | null, repository?: string, sourceChatId?: string | null, parentTaskId?: string | null) {
+    const project = projectId ? projectRow(spaceId, projectId) : null;
+    if (repository !== undefined && !project?.repositories.includes(repository)) {
+      throw new HttpError(400, "unknown_repository", "Choose a repository configured in the project.");
+    }
+    if (!project) return null;
+    const parent = parentTaskId ? db.select({ repository: agentTasks.repository }).from(agentTasks)
+      .where(and(eq(agentTasks.id, parentTaskId), eq(agentTasks.projectId, project.id))).get() : undefined;
+    const chat = sourceChatId ? db.select({ repository: agentChats.repository }).from(agentChats)
+      .where(and(eq(agentChats.id, sourceChatId), eq(agentChats.projectId, project.id))).get() : undefined;
+    return repository ?? parent?.repository ?? chat?.repository ?? (project.repository || null);
   }
 
   const projectActor = (userId: string, agentId?: string) => (agentId ? { agentId, actorUserId: null } : { actorUserId: userId });
@@ -2650,8 +2673,11 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (rest.reviewerAgentId !== undefined && before.reviewerAgentId && rest.reviewerAgentId !== before.reviewerAgentId && ownerOf(before.reviewerAgentId) !== actorUserId) {
       throw notYours("Manage your own agents only.");
     }
-    if (before.ownerUserId !== actorUserId && rest.repository !== undefined && publicRepository(rest.repository) !== rest.repository) {
+    if (before.ownerUserId !== actorUserId && (repositoryFields(rest).repositories ?? []).some((repo) => publicRepository(repo) !== repo)) {
       throw notYours("Choose a shared repository without local paths or credentials.");
+    }
+    if (before.ownerUserId !== actorUserId && repositoryFields(rest).repositories && before.repositories.some((repo) => publicRepository(repo) !== repo)) {
+      throw notYours("Only the project owner can replace its private repository configuration.");
     }
     const rulesChanged = rest.rules !== undefined && rest.rules !== before.rules;
     const prevRulesVersion = before.rulesVersion;
@@ -2660,6 +2686,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .update(agentProjects)
       .set({
         ...rest,
+        ...repositoryFields(rest),
         ...(rulesChanged ? { rulesVersion: nextRulesVersion } : {}),
         ...(archived !== undefined ? { archivedAt: archived ? now : null } : {}),
         updatedAt: now,
@@ -4282,6 +4309,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           spaceId,
           ownerUserId: caller.userId,
           projectId,
+          repository: taskRepository(spaceId, projectId, input.repository, input.sourceChatId ?? answeringChatId(caller, spaceId), input.parentTaskId ?? input.continuationFromTaskId),
           title: input.title,
           description: input.description,
           status: "todo",
@@ -4409,6 +4437,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           spaceId,
           ownerUserId: caller.userId,
           projectId,
+          repository: taskRepository(spaceId, projectId, input.repository, input.sourceChatId ?? answeringChatId(caller, spaceId), input.parentTaskId),
           title: input.title,
           description: input.description,
           status: "proposed",
@@ -6731,6 +6760,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     const given = shared?.given;
     if (input.projectId) projectRow(spaceId, input.projectId);
     const inProject = input.projectId !== undefined ? input.projectId : task.projectId;
+    if (input.repository !== undefined && input.repository !== task.repository && begun(task)) {
+      throw new HttpError(409, "task_started", "Choose the repository before the task starts.");
+    }
     if (inProject !== task.projectId) requireMembers(inProject, given ?? task.assigneeAgentIds);
     else requireMembers(inProject, (given ?? []).filter((id) => !task.assigneeAgentIds.includes(id)));
     if (input.reviewerAgentId !== undefined) validateAgentInSpace(spaceId, input.reviewerAgentId, "Reviewer agent");
@@ -6847,6 +6879,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         ...reopenRoundPatch,
         ...(input.assignedUserId !== undefined ? { assignedUserId: input.assignedUserId } : {}),
         ...(input.projectId !== undefined ? { projectId: input.projectId } : {}),
+        ...(input.repository !== undefined || inProject !== task.projectId ? { repository: taskRepository(spaceId, inProject, input.repository) } : {}),
         ...(input.title !== undefined ? { title: input.title } : {}),
         ...(input.description !== undefined ? { description: input.description } : {}),
         ...(input.acceptanceCriteria !== undefined ? { acceptanceCriteria: input.acceptanceCriteria } : {}),

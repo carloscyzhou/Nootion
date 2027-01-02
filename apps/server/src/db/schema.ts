@@ -1540,6 +1540,7 @@ export const agentProjects = sqliteTable(
     rules: text("rules").notNull().default(""),
     rulesVersion: integer("rules_version").notNull().default(1),
     repository: text("repository").notNull().default(""),
+    repositories: text("repositories", { mode: "json" }).$type<string[]>().notNull().default([]),
     assigneeAgentIds: text("assignee_agent_ids", { mode: "json" }).$type<string[]>().notNull().default([]),
     reviewerAgentId: text("reviewer_agent_id").references(() => agents.id, { onDelete: "set null" }),
     // What people make in it themselves is done once it is submitted.
@@ -1609,6 +1610,7 @@ export const agentTasks = sqliteTable(
     // Whose it is: the person who made it, or whose agent did.
     ownerUserId: text("owner_user_id").notNull().default(""),
     projectId: text("project_id").references(() => agentProjects.id, { onDelete: "set null" }),
+    repository: text("repository"),
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
     status: text("status").$type<AgentTaskStatus>().notNull().default("todo"),
@@ -1767,6 +1769,7 @@ export const agentChats = sqliteTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     projectId: text("project_id").references(() => agentProjects.id, { onDelete: "cascade" }),
+    repository: text("repository"),
     ownerUserId: text("owner_user_id")
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),

@@ -651,7 +651,7 @@ export async function exportChatArchive(
         chat: true,
         spaceId,
         projectId: chat.projectId,
-        repository: project?.repository ?? null,
+        repository: chat.repository ?? project?.repository ?? null,
       })
     : null;
 

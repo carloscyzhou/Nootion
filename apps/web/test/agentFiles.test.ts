@@ -149,7 +149,7 @@ describe("the files of agents' messages and tasks", () => {
     expect(shown([])).toBe("");
   });
 
-  it("keeps an undo stack for accidentally removed attachments and does not show a banner in MessageBox", () => {
+  it("keeps the attachment strip height while floating the undo bar above MessageBox", () => {
     const a = { key: "k1", name: "first.png", mimeType: "image/png", size: 100, url: "/api/attachments/1", file: file("1", "image/png"), error: null };
     const b = { key: "k2", name: "second.png", mimeType: "image/png", size: 200, url: "/api/attachments/2", file: file("2", "image/png"), error: null };
     const c = { key: "k3", name: "doc.pdf", mimeType: "application/pdf", size: 300, url: "/api/attachments/3", file: file("3", "application/pdf"), error: null };
@@ -170,20 +170,24 @@ describe("the files of agents' messages and tasks", () => {
     expect(undo2.items.map((x) => x.key)).toEqual(["k1", "k2", "k3"]);
     expect(undo2.removed).toHaveLength(0);
 
-    const html = renderToStaticMarkup(
+    const render = (files: Files) => renderToStaticMarkup(
       createElement(MessageBox, {
         box: createRef<HTMLTextAreaElement>(),
         body: "",
         mentions: { draft: mentionDraft(""), list: null, field: { onChange: () => {}, onSelect: () => {} }, onKeyDown: () => false },
-        files: draftFiles([a], b),
+        files,
         placeholder: "Message",
         onSend: () => {},
         actions: createElement(SendButton, { label: "Send", disabled: false, onClick: () => {} }),
       }),
     );
-    expect(html).not.toContain("data-files-undo-bar");
-    expect(html).not.toContain("data-files-undo");
-    expect(html).not.toContain("second.png");
+    const before = render(draftFiles([b]));
+    const after = render(draftFiles([], b));
+    expect(before).not.toContain("data-files-undo-bar");
+    expect(after).toMatch(/class="absolute[^"]*bottom-full[^"]*" data-files-undo-bar/);
+    expect(after).toContain("Removed second.png");
+    expect(after).toContain("data-files-undo");
+    for (const html of [before, after]) expect(html).toContain('class="h-24"');
   });
 
   it("collects project linked pages with descendants and renders page mention links", () => {

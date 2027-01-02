@@ -1697,6 +1697,51 @@ describe("MCP global & project rules read, server-verified human authorization, 
     }
   });
 
+  it("adds a rule the person states in their own words and says to put in the rules, and nothing they ask about or take back", async () => {
+    await alice.put(url(spaceS, "/settings"), { rules: "# Global Rules\n- Keep PRs small." });
+    const agent = await makeAgent(alice, spaceS, "alice-plain-words");
+    const chat = (await alice.post(url(spaceS, "/chats"), { agentId: agent.id, title: "Plain words" })).json().chat as AgentChatInfo;
+    const mcp = await connectMcp(agent.token, "?tools=rules");
+    const rule = "- 所有列表禁止手动分页，统一随滚动自动懒加载。";
+    const write = async (body: string, more: object = {}) => {
+      const message = (await alice.post(url(spaceS, `/chats/${chat.id}/messages`), { body })).json().message as { id: string };
+      const { version } = (await callTool(mcp, "rules_read", { scope: "global", space_id: spaceS })).json() as AgentRulesSnapshot;
+      return callTool(mcp, "rules_update", {
+        scope: "global", mode: "append", content: rule, expected_version: version, source_kind: "chat",
+        chat_id: chat.id, message_id: message.id, user_confirmed: true, space_id: spaceS, ...more,
+      });
+    };
+    try {
+      for (const body of [
+        "> zxt-codex: 已要求补分页，并验证能打开第 101 条提交的 diff。\n我都说全局不要分页！！滑动自动懒加载！写进全局规则里！",
+        "列表不要分页，滚动自动加载。把这个也加到全局规则里",
+        "> carlos-cc: 列表统一滚动加载\n写进全局规则",
+        "No paging in lists, load on scroll! Put that in the global rules.",
+      ]) {
+        const res = await write(body);
+        expect(res.error, `${body}: ${res.text}`).toBe(false);
+        expect((res.json() as { snapshot: AgentRulesSnapshot }).snapshot.rules).toContain(rule);
+      }
+      for (const body of [
+        "列表不要分页。要不要写进全局规则里？",
+        "列表不要分页。不要写进全局规则里",
+        "列表不要分页！写进全局规则里！算了，先别写",
+        "列表不要分页！写进项目规则里！",
+        "写进全局规则里！",
+        "我不是很早就要求开放写规则的权限了吗？为什么这个bug也没修好！",
+        "在全局规则末尾追加：列表随滚动加载",
+      ]) {
+        expect((await write(body)).error, body).toBe(true);
+      }
+      // Only adding is that free: nothing there is changed or lost on words of the agent's own.
+      const said = "列表不要分页！写进全局规则里！";
+      expect((await write(said, { mode: "replace" })).error).toBe(true);
+      expect((await write(said, { mode: "patch", match: "- Keep PRs small." })).error).toBe(true);
+    } finally {
+      await mcp.close();
+    }
+  });
+
   it("rejects partial quoted spans when directive text outside quotes carries meaning (append, replace, delete in EN & ZH)", async () => {
     await alice.put(url(spaceS, "/settings"), {
       rules: '# Global Rules\n- Keep PRs small.\n- force push\n- 强制推送\n- never use "force push".',

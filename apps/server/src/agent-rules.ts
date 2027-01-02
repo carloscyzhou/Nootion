@@ -36,7 +36,7 @@ const RULE_NOUN_RE = /规则|规范|准则|\brules?\b/i;
 const GLOBAL_SCOPE_RE = /全局规则|空间规则|全局(?:的)?(?:规范|准则)?|空间级|\bglobal\s+(?:standing\s+)?rules?\b|\bspace(?:-wide)?\s+(?:standing\s+)?rules?\b|\bworkspace\s+rules?\b/i;
 const PROJECT_SCOPE_RE = /项目规则|本项目(?:的)?(?:规则|规范|准则)?|\bproject(?:-level)?\s+(?:standing\s+)?rules?\b/i;
 const RESTORE_INTENT_RE = /回滚|恢复|回退|还原|撤销|退回|\brestore\b|\broll\s*back\b|\brollback\b|\brevert\b/i;
-const APPEND_INTENT_RE = /加入|添加|追加|新增|纳入|写入|补充|加上|加一条|增加|\badd\b|\bappend\b|\binclude\b|\badopt\b|\binsert\b|\bwrite\b|\bput\b/i;
+const APPEND_INTENT_RE = /写进|写到|记到|记进|加进|加到|放进|加入|添加|追加|新增|纳入|写入|补充|加上|加一条|增加|\badd\b|\bappend\b|\binclude\b|\badopt\b|\binsert\b|\bwrite\b|\bput\b/i;
 const PATCH_INTENT_RE = /修改|更新|编辑|替换|改为|改成|调整|换成|修正|改写|变更|\bupdate\b|\bedit\b|\bmodify\b|\bchange\b|\bpatch\b|\breplace\b|\brewrite\b|\bclarify\b/i;
 const REPLACE_INTENT_RE =
   /覆盖|重写|全部替换|整体替换|替换全部|替换整个|全部改为|全部改成|整体改为|整体改成|设为|清空|\boverwrite\b|\brewrite\b|\breplace\s+(?:all|entire|whole|the\s+entire|the\s+whole|full)\b|\bset\s+(?:the\s+)?(?:global|space|project)?\s*(?:standing\s+)?rules?\s+to\b|\bclear\b/i;
@@ -539,7 +539,7 @@ function isQuotedPayloadOnlyDirective(
         : "remove|delete|drop|strip|clear";
   const zhOp =
     mode === "append"
-      ? "(?:加入|添加|追加|新增|纳入|写入|补充|加上|增加)(?:到|至|进|入)?|加一条"
+      ? "(?:写进|写到|记到|记进|加进|加到|放进|加入|添加|追加|新增|纳入|写入|补充|加上|增加)(?:到|至|进|入)?|加一条"
       : mode === "replace"
         ? "(?:全部|整体)?(?:替换|改为|改成|覆盖|重写|设为|清空)(?:为|成|全部|整个)?"
         : "(?:删除|移除|去掉|删掉|清除)(?:掉)?";
@@ -562,6 +562,29 @@ function isQuotedPayloadOnlyDirective(
   }
   rest = rest.replace(/[\s,，。.;；:：、()（）]+/g, "").replace(/[!！]+$/, "");
   return rest.length === 0;
+}
+
+const WITHDRAWN_RE =
+  /算了|免了|先别|先不|暂不|暂缓|(?:不要|别|不用|不必)(?:再)?(?:写|加|记|改|动)|取消|撤回|等我确认|待确认|\b(?:never\s+mind|cancel|hold\s+off|not\s+yet|not\s+now|wait)\b|\b(?:do\s+not|don'?t)\s+(?:add|write|put|append|include)\b/i;
+
+/**
+ * Whether the person states a rule in their own words and then just says to put it in the rules ("no paging! Put that in the global rules!").
+ * Nothing but that directive may stand in its clause, so a question, a refusal or a rule given word for word never counts.
+ */
+function asksToWriteDownWhatWasSaid(authText: string, intentText: string, scope: AgentRuleScope, projectName?: string | null): boolean {
+  const clauses = intentText.split(/\r?\n/).flatMap((line) => line.split(/(?<=[，。！？；!?;])|(?<=\.)(?=\s|$)/)).map((c) => c.trim()).filter(Boolean);
+  const isDirective = (clause: string) => {
+    if (!RULE_NOUN_RE.test(clause) || mentionsOtherScopeOnly(clause, scope)) return false;
+    const named = !!projectName && clause.includes(projectName);
+    if (!(scope === "global" ? GLOBAL_SCOPE_RE.test(clause) : PROJECT_SCOPE_RE.test(clause) || named)) return false;
+    if (!APPEND_INTENT_RE.test(clause)) return false;
+    const rest = clause.replace(/这个|这些|这点|以上|上面|它|都|也|要|给我|直接|去/g, " ");
+    return isQuotedPayloadOnlyDirective(rest, "append", 0, projectName);
+  };
+  const others = clauses.filter((c) => !isDirective(c));
+  if (others.length === clauses.length || others.some((c) => WITHDRAWN_RE.test(c))) return false;
+  // The rule itself has to be in this message: said in it, or in the message it quotes.
+  return others.some((c) => /[a-z\u4e00-\u9fff]{2}/i.test(c)) || /^\s*>\s*\S/m.test(authText);
 }
 
 function extractAuthorizedPayloads(
@@ -622,7 +645,7 @@ function extractAuthorizedPayloads(
       // Only known scope names: a wildcard would swallow qualifiers such as "全局禁止规则" and invert the meaning.
       const named = projectName?.trim() ? `|${escapeRe(projectName.trim())}` : "";
       const zhBeforeVerb = new RegExp(
-        `(?:把|将)\\s*(.+?)\\s*(?:加入|添加|追加|纳入|写入|补充)(?:到|至)?\\s*(?:全局|空间级?|(?:本|当前|该)?项目${named})?\\s*的?(?:规则|规范|准则)(?:中|里|内)?(.*)$`,
+        `(?:把|将)\\s*(.+?)\\s*(?:写进|写到|记到|记进|加进|加到|放进|加入|添加|追加|纳入|写入|补充)(?:到|至)?\\s*(?:全局|空间级?|(?:本|当前|该)?项目${named})?\\s*的?(?:规则|规范|准则)(?:中|里|内)?(.*)$`,
         "i",
       ).exec(line);
       if (zhBeforeVerb?.[1] && !stripTrailingPoliteness(zhBeforeVerb[2] ?? "").replace(/[\s,，。.;；!！]+/g, "")) {
@@ -1108,6 +1131,9 @@ export function createAgentRules(app: FastifyInstance) {
         }
       }
     }
+
+    // Adding loses nothing and is kept in the history, so the agent may word it. Changing or removing rules stays bound to the exact words.
+    if (operation.kind === "update" && operation.mode === "append" && operation.content.trim() && asksToWriteDownWhatWasSaid(authText, intentText, scope, project?.name)) return;
 
     assertExplicitAffirmativeDirective(intentText, scope, operation);
 

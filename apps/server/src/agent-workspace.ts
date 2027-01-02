@@ -24,6 +24,7 @@ const privatePath = (name: string) => /(?:^|\/)(?:\.git|\.ssh|\.aws|\.nootion|\.
 export const WORKSPACE_MAX_BYTES = 200 * 1024;
 const COMMIT_RE = /^[0-9a-f]{6,40}$/i;
 const MAX_FILES = 300;
+const PROJECT_COMMIT_PAGE_SIZE = 100;
 const MAX_TREE_FILES = 20_000;
 const TREE_TTL_MS = 10_000;
 
@@ -96,12 +97,13 @@ const repoName = (address: string) =>
 async function isProjectCheckout(app: FastifyInstance, dir: string, key: string, spaceId: string, projectId: string): Promise<boolean> {
   if (!(await remotesOf(dir)).some((url) => repoName(url) === repoName(key))) return false;
   const made = app.db
-    .select({ activity: agentTasks.activity })
+    .select({ activity: agentTasks.activity, repository: agentTasks.repository })
     .from(agentTasks)
     .where(and(eq(agentTasks.spaceId, spaceId), eq(agentTasks.projectId, projectId), isNotNull(agentTasks.activity)))
     .orderBy(desc(agentTasks.updatedAt))
     .limit(100)
     .all()
+    .filter((r) => r.repository === null || repositoryKey(r.repository) === key)
     .flatMap((r) => r.activity?.commits ?? [])
     .filter((c) => COMMIT_RE.test(c.id) && c.title);
   if (!made.length) return false;
@@ -286,6 +288,8 @@ export async function listWorkspaceChanges(
     preferFallbackCommit?: boolean;
     /** Only the commits this task recorded: unrelated repository history stays off the list. */
     taskCommitsOnly?: boolean;
+    projectHistory?: boolean;
+    historyOffset?: number;
   } = {},
 ): Promise<WorkspaceChangesResponse> {
   let commit = validateCommit(opts.commit);
@@ -313,17 +317,22 @@ export async function listWorkspaceChanges(
   }
 
   const branch = (await tryGit(resolvedRoot, ["rev-parse", "--abbrev-ref", "HEAD"]))?.trim() || opts.fallbackBranch || null;
-  const base = await findBaseRef(resolvedRoot, branch);
-
-  let logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", ...(base ? [`${base}..HEAD`, "-20"] : ["-20"])])) ?? "";
-  if (!logRaw.trim() && base) {
+  const offset = opts.historyOffset ?? 0;
+  const base = offset ? null : await findBaseRef(resolvedRoot, branch);
+  const logArgs = opts.projectHistory
+    ? ["--all", `--skip=${offset}`, `-${PROJECT_COMMIT_PAGE_SIZE + 1}`]
+    : ["--no-merges", ...(base ? [`${base}..HEAD`] : []), "-20"];
+  let logRaw = (await tryGit(resolvedRoot, ["log", "--format=%h%x09%s", ...logArgs])) ?? "";
+  if (!logRaw.trim() && base && !opts.projectHistory) {
     // Branch has no commits ahead of base (e.g. just merged or freshly branched): still expose recent branch history.
     logRaw = (await tryGit(resolvedRoot, ["log", "--no-merges", "--format=%h%x09%s", "-20"])) ?? "";
   }
-  const gitCommits: TaskCommit[] = logRaw
-    .split("\n")
-    .map(parseCommitLine)
-    .filter((c): c is TaskCommit => Boolean(c));
+  const gitCommits = logRaw.split("\n").map(parseCommitLine).filter((c): c is TaskCommit => Boolean(c));
+  const nextHistoryOffset = gitCommits.length > PROJECT_COMMIT_PAGE_SIZE ? offset + PROJECT_COMMIT_PAGE_SIZE : undefined;
+  if (nextHistoryOffset !== undefined) gitCommits.pop();
+  if (opts.projectHistory && offset > 0 && !commit) {
+    return { available: true, rootLabel, branch, commits: gitCommits, files: [], nextHistoryOffset };
+  }
 
   const validFallbackCommits: TaskCommit[] = [];
   for (const fc of (opts.fallbackCommits ?? []).slice(0, 10)) {
@@ -439,6 +448,7 @@ export async function listWorkspaceChanges(
     rootLabel,
     branch,
     commits: opts.linkedOnly || opts.taskCommitsOnly ? validFallbackCommits : mergedCommits.length ? mergedCommits : (opts.fallbackCommits ?? []),
+    nextHistoryOffset,
     files: [...fileMap.values()].slice(0, MAX_FILES),
     diffMode,
     resolvedCommit,
@@ -626,7 +636,9 @@ export async function resolveLocalWorkspace(
           eq(agents.ownerUserId, opts.viewerId), eq(agentTasks.ownerUserId, opts.viewerId), isNotNull(agentTasks.worktree)))
         .orderBy(desc(agentTasks.updatedAt)).all();
       for (const { dir } of own) {
-        if (dir && (opts.chat || opts.worktree === dir) && await isGitRepo(dir)) return path.resolve(dir);
+        if (!dir || !(opts.chat || opts.worktree === dir) || !(await isGitRepo(dir))) continue;
+        const key = opts.repository ? repositoryKey(opts.repository) : null;
+        if (!opts.chat || !key || await repoMatchesKey(dir, key)) return path.resolve(dir);
       }
       return null;
     }
@@ -662,7 +674,7 @@ export async function resolveLocalWorkspace(
     }
   }
 
-  if (opts.chat) return null;
+  if (opts.chat || opts.repository) return null;
 
   if (opts.projectId) {
     const recent = app.db

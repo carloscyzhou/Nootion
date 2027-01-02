@@ -1,3 +1,4 @@
+import { repositoryAddress } from "./agents";
 import { z } from "zod";
 import { AGENT_MAX_FILES, AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, taskDeliveryFields, toolUseInputSchema, type AgentMessageInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
 import { redactSecrets } from "./agent-redact.js";
@@ -272,6 +273,7 @@ export interface AgentChatInfo {
   id: string;
   spaceId: string;
   projectId: string | null;
+  repository?: string | null;
   title: string;
   /** Owner user display name for compact avatar & hover tooltip. */
   ownerName?: string;
@@ -431,6 +433,7 @@ const id = z.string().trim().min(1).max(64);
 
 export const agentChatInput = z.object({
   projectId: id.nullable().default(null),
+  repository: repositoryAddress.optional(),
   title: z.string().trim().max(120).default(""),
   agentId: id,
   backupMode: chatBackupModeSchema.optional(),

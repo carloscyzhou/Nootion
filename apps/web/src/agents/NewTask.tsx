@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { AtSign, ChevronRight, CircleAlert, FileText, MessageSquareText, Trash2, X } from "lucide-react";
-import { explicitTaskSplit, t, type AgentFile, type AgentProject, type AgentTaskInfo, type AgentTaskPriority, type TaskPlan, type TaskPlanItem } from "@nootion/shared";
+import { explicitTaskSplit, projectRepositories, t, type AgentFile, type AgentProject, type AgentTaskInfo, type AgentTaskPriority, type TaskPlan, type TaskPlanItem } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { ErrorText, Modal } from "../components/ui";
 import { api, ApiError } from "../lib/api";
@@ -77,6 +77,7 @@ interface Talk {
 interface Choices {
   /** Undefined: that of the page one is on. */
   projectId?: string | null;
+  repository?: string;
   priority: AgentTaskPriority;
   /** Undefined: as in the project, which is without a review unless it was set otherwise. */
   skipReview?: boolean;
@@ -128,6 +129,8 @@ function NewTask({
   const projectId = choices.projectId === undefined ? (project?.id ?? null) : choices.projectId;
 
   const selectedProject = projects.find((p) => p.id === projectId);
+  const repositories = projectRepositories(selectedProject);
+  const repository = repositories.includes(choices.repository ?? "") ? choices.repository : repositories[0];
   const skipReview = choices.skipReview ?? (!selectedProject?.reviewerAgentId && (selectedProject?.skipReview ?? true));
 
   const plan = useQuery({
@@ -151,6 +154,7 @@ function NewTask({
             relatedPageIds: [...new Set([...choices.relatedPageIds, ...x.relatedPageIds])],
             fileIds: of.files.map((f) => f.id),
             projectId,
+            repository,
             priority: choices.priority,
             reviewerAgentId: null,
             skipReview,
@@ -217,7 +221,16 @@ function NewTask({
         <div className="flex min-w-0 gap-2 max-md:order-last max-md:w-full">
           {children}
           {projects.length > 0 && (
-            <ProjectPicker pill className="max-w-56" value={projectId} onChange={(id) => set({ projectId: id, skipReview: undefined })} />
+            <ProjectPicker pill className="max-w-56" value={projectId} onChange={(id) => set({ projectId: id, repository: undefined, skipReview: undefined })} />
+          )}
+          {repositories.length > 1 && (
+            <Picker
+              label={t("agents.project.repository")}
+              className="min-w-0 max-w-56"
+              options={repositories.map((value) => ({ value, label: value }))}
+              value={repository ?? ""}
+              onChange={([value]) => set({ repository: value })}
+            />
           )}
         </div>
         <IconButton onClick={onClose} label={t("common.close")}>

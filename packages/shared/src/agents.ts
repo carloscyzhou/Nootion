@@ -817,6 +817,7 @@ export interface AgentProject {
   rulesVersion?: number;
   /** Where the code is: "owner/name" on GitHub, or the address of a repository. Empty: where the agent works by default. */
   repository: string;
+  repositories?: string[];
   /** Who made it: their agents may change it when asked to. */
   ownerUserId: string | null;
   /** What people make in it themselves is done once it is submitted; what agents give is reviewed by whoever gave it. */
@@ -931,6 +932,7 @@ export interface WorkspaceChangesResponse {
   rootLabel: string | null;
   branch: string | null;
   commits: TaskCommit[];
+  nextHistoryOffset?: number;
   files: WorkspaceChangedFile[];
   /** What `files` represent: working tree edits, branch diff vs base, or a specific/latest commit. */
   diffMode?: WorkspaceDiffMode;
@@ -1872,18 +1874,21 @@ export const agentHeartbeatInput = z.object({
 });
 export type AgentHeartbeatInput = z.infer<typeof agentHeartbeatInput>;
 
+export const repositoryAddress = z.string().trim().max(500)
+  .transform((value) => value.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1"))
+  .refine((value) => !value || repositoryKey(value) !== null, { message: "Not a repository: give owner/name, or its address." });
+
+export const projectRepositories = (project?: Pick<AgentProject, "repository" | "repositories"> | null) =>
+  project?.repositories ?? (project?.repository ? [project.repository] : []);
+
 const projectFields = {
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable(),
   name: z.string().trim().min(1).max(120),
   pageIds: z.array(z.string().trim().min(1).max(64)).max(100),
   rules: z.string().max(AGENT_MAX_BODY_CHARS),
-  repository: z
-    .string()
-    .trim()
-    .max(500)
-    // Never with a password in it: it is shown to everyone in the space.
-    .transform((v) => v.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@/]*@/i, "$1"))
-    .refine((v) => !v || repositoryKey(v) !== null, { message: "Not a repository: give owner/name, or its address." }),
+  repository: repositoryAddress,
+  repositories: z.array(repositoryAddress.refine(Boolean)).max(20)
+    .refine((values) => new Set(values.map(repositoryKey)).size === values.length, "Choose each repository once."),
   assigneeAgentIds: z.array(z.string().trim().min(1).max(64)).max(20),
   reviewerAgentId: z.string().trim().min(1).max(64).nullable(),
   skipReview: z.boolean(),
@@ -1919,6 +1924,7 @@ export const taskCreateInput = z.object({
   ...taskCreationFields,
   /** Left out, a subtask is in the project of its parent. */
   projectId: projectIdSchema,
+  repository: repositoryAddress.optional(),
   title: z.string().trim().min(1).max(300),
   description: boundedMarkdown.default(""),
   acceptanceCriteria: z.string().trim().min(1).max(AGENT_MAX_BODY_CHARS),
@@ -2009,7 +2015,7 @@ export const plannedTasksInput = z.object({
   tasks: z
     .array(
       taskCreateInput
-        .pick({ projectId: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true, skipReview: true, independentDelivery: true, splitBenefit: true })
+        .pick({ projectId: true, repository: true, title: true, description: true, acceptanceCriteria: true, assigneeAgentIds: true, reviewerAgentId: true, priority: true, relatedPageIds: true, fileIds: true, skipReview: true, independentDelivery: true, splitBenefit: true })
         .extend({
           /** Places in this list, from 0, of tasks before it. */
           dependsOn: z.array(z.number().int().min(0)).max(TASK_PLAN_MAX).default([]),
@@ -2055,6 +2061,7 @@ export type TaskProposeInput = z.infer<typeof taskProposeInput>;
 export const taskUpdateByHumanInput = z.object({
   assignedUserId: z.string().min(1).max(64).nullable().optional(),
   projectId: projectIdSchema,
+  repository: repositoryAddress.optional(),
   title: z.string().trim().min(1).max(300).optional(),
   description: boundedMarkdown.optional(),
   acceptanceCriteria: boundedMarkdown.optional(),
