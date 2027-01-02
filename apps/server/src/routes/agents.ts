@@ -9,6 +9,7 @@ import {
   AGENT_TASK_STATUSES,
   agentChatActionsInput,
   agentChatActivityInput,
+  agentChatBranchSwitchInput,
   agentChatInput,
   agentChatMessageInput,
   agentChatMessagesQueryInput,
@@ -933,6 +934,9 @@ export const agentRoutes: FastifyPluginAsync = async (app) => {
   );
   app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/recall", async (req) =>
     chats.recall(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatRecallInput, req.body)),
+  );
+  app.post<InChat>("/spaces/:spaceId/agents/chats/:chatId/branches/switch", async (req) =>
+    chats.switchBranch(inPerson(req, req.params.spaceId), req.params.spaceId, req.params.chatId, parseBody(agentChatBranchSwitchInput, req.body)),
   );
   // For the agent that answers.
   app.get<InChat>("/spaces/:spaceId/agents/chats/:chatId/context", async (req) => ({

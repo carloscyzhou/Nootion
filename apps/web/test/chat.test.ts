@@ -908,7 +908,7 @@ it("keeps each consecutive reply's thinking and tools on that reply after reload
     renderToStaticMarkup(
       createElement(AgentSpaceProvider, {
         value: space,
-        children: createElement(Said, { message: reply, tasks: [], talks: [], editing: false, onEdit: () => {}, busy: false }),
+        children: createElement(Said, { message: reply, tasks: [], talks: [], busy: false }),
       }),
     );
   const openOf = (reply: AgentMessageInfo) =>
@@ -1133,8 +1133,6 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
           message: reply,
           tasks: [],
           talks: [],
-          editing: false,
-          onEdit: () => {},
           busy: false,
         }),
       }),
@@ -1419,8 +1417,6 @@ describe("historical conversation per-message reference action", () => {
           message: agentMsg,
           tasks: [],
           talks: [],
-          editing: false,
-          onEdit: () => {},
           onReferenceToChat: () => {},
           referenceTargets: [],
           busy: false,
@@ -1436,8 +1432,6 @@ describe("historical conversation per-message reference action", () => {
           message: humanMsg,
           tasks: [],
           talks: [],
-          editing: false,
-          onEdit: () => {},
           onReferenceToChat: () => {},
           referenceTargets: [],
           busy: false,
@@ -1453,16 +1447,64 @@ describe("historical conversation per-message reference action", () => {
           message: humanMsg,
           tasks: [],
           talks: [],
-          editing: false,
-          onEdit: () => {},
-          onAgain: () => {},
+          onRewind: () => {},
           busy: false,
         }),
       }),
     );
-    expect(editableHtml).toContain("data-chat-retry");
-    expect(editableHtml).not.toContain("data-chat-edit-open");
+    expect(editableHtml).toContain("data-chat-rewind");
+    expect(editableHtml).not.toContain("data-chat-edit");
+    expect(editableHtml).not.toContain("data-chat-retry");
     expect(agentHtml).toContain("Quote from here");
+
+    const branchedHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: humanMsg,
+          tasks: [],
+          talks: [],
+          onRewind: () => {},
+          branch: { index: 2, total: 3, branchIds: ["b1", "m-human-1", "b3"] },
+          onSwitchBranch: () => {},
+          busy: false,
+        }),
+      }),
+    );
+    expect(branchedHtml).toContain("data-chat-branch");
+    expect(branchedHtml).toContain("data-chat-branch-prev");
+    expect(branchedHtml).toContain("data-chat-branch-next");
+    expect(branchedHtml).toContain("2 / 3");
+
+    const firstBranchHtml = renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, {
+          message: humanMsg,
+          tasks: [],
+          talks: [],
+          branch: { index: 1, total: 2, branchIds: ["m-human-1", "b2"] },
+          onSwitchBranch: () => {},
+          busy: false,
+        }),
+      }),
+    );
+    expect(firstBranchHtml).toMatch(/disabled=""[^>]*data-chat-branch-prev=""/);
+    expect(firstBranchHtml).not.toMatch(/disabled=""[^>]*data-chat-branch-next=""/);
+
+    // While a rewind resend is in-flight optimistically, server messages from replaceFromSeq onward stay hidden.
+    const mergedRewind = mergeOptimisticMessages(
+      [
+        message("m1", 1, { body: "first" }),
+        message("a1", 2, { fromType: "agent", body: "reply 1" }),
+        message("m2", 3, { body: "second" }),
+        message("a2", 4, { fromType: "agent", body: "reply 2" }),
+      ],
+      [{ tempId: "opt-rewind", body: "m2 edited", files: [], mode: "queue", createdAt: "2026-01-01T00:00:00.000Z", status: "sending", replaceId: "m2", replaceFromSeq: 3 }],
+      "space-1",
+      "chat:c1",
+    );
+    expect(mergedRewind.messages.map((m) => m.id)).toEqual(["m1", "a1", "opt-rewind"]);
   });
 
   it("keeps the same six-message quote range on fork and existing-chat paths, and drops invisible messages", () => {
@@ -1612,7 +1654,7 @@ describe("chat list rendering & deferred panel queries", () => {
       replyToId: null,
       createdAt: "2026-01-01T00:00:00Z",
     } as unknown as AgentMessageInfo;
-    const renderSaid = (msg: AgentMessageInfo, editing = false) =>
+    const renderSaid = (msg: AgentMessageInfo) =>
       renderToStaticMarkup(
         createElement(
           QueryClientProvider,
@@ -1626,17 +1668,14 @@ describe("chat list rendering & deferred panel queries", () => {
                 message: msg,
                 tasks: [],
                 talks: [],
-                editing,
-                onEdit: () => {},
                 busy: false,
               }),
             }),
           ),
         ),
       );
-    expect(renderSaid(baseMsg, false)).toContain("ag-chat-item");
-    expect(renderSaid(baseMsg, true)).not.toContain("ag-chat-item");
-    expect(renderSaid({ ...baseMsg, id: "m2", fromType: "agent", senderName: "Agent" }, false)).toContain("ag-chat-item");
+    expect(renderSaid(baseMsg)).toContain("ag-chat-item");
+    expect(renderSaid({ ...baseMsg, id: "m2", fromType: "agent", senderName: "Agent" })).toContain("ag-chat-item");
   });
 
   it("defers non-first-paint queries and drawer mounting in ChatView", () => {

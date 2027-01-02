@@ -499,6 +499,20 @@ export const agentChatRecallInput = z.object({
 });
 export type AgentChatRecallInput = z.infer<typeof agentChatRecallInput>;
 
+export const agentChatBranchSwitchInput = z.object({
+  branchId: id,
+});
+export type AgentChatBranchSwitchInput = z.infer<typeof agentChatBranchSwitchInput>;
+
+export interface AgentChatBranchInfo {
+  /** 1-based index of the currently active branch among sibling branches at this message. */
+  index: number;
+  /** Total sibling branches at this message (always >= 2 when present). */
+  total: number;
+  /** Branch head message IDs in chronological order. */
+  branchIds: string[];
+}
+
 export const agentChatSummaryInput = z.object({ handoff: z.boolean().optional(), summary: z.string().trim().min(1).max(12_000), seq: z.number().int().min(0) });
 
 /** What an agent can do with its answer, besides saying something (CHAT_ACTIONS). */

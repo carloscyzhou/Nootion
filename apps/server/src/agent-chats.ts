@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, lt, ne, notInArray, or } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNotNull, isNull, like, lt, ne, notInArray, or } from "drizzle-orm";
 import type { FastifyInstance } from "fastify";
 import {
   AGENT_MAX_BODY_CHARS,
@@ -39,6 +39,8 @@ import {
   type AgentChatActions,
   type AgentChatActivity,
   type AgentChatActivityInput,
+  type AgentChatBranchInfo,
+  type AgentChatBranchSwitchInput,
   type AgentChatContext,
   type AgentChatInfo,
   type AgentChatListItem,
@@ -83,6 +85,62 @@ export const CHAT_WAKEUP_MAX_UNRESPONSIVE = 1;
 const threadOf = (id: string) => `chat:${id}`;
 /** What was said over again is kept, and shown nowhere. */
 const oldThreadOf = (id: string) => `chat-old:${id}`;
+/** Rewound branches kept per fork point: `chat-branch:<chatId>:<parentId|root>:<branchHeadMessageId>`. */
+const branchPrefixOf = (chatId: string) => `chat-branch:${chatId}:`;
+const branchThreadOf = (chatId: string, parentId: string, branchId: string) => `chat-branch:${chatId}:${parentId}:${branchId}`;
+const parseBranchThread = (chatId: string, threadId: string): { parentId: string; branchId: string } | null => {
+  const prefix = branchPrefixOf(chatId);
+  if (!threadId.startsWith(prefix)) return null;
+  const rest = threadId.slice(prefix.length);
+  const sep = rest.indexOf(":");
+  if (sep <= 0 || sep === rest.length - 1) return null;
+  return { parentId: rest.slice(0, sep), branchId: rest.slice(sep + 1) };
+};
+
+/**
+ * Computes `< index / total >` branch switch metadata for messages in the active thread
+ * that have archived sibling branches at the same fork point.
+ */
+export function computeChatBranches(
+  chatId: string,
+  activeRows: readonly { id: string; seq: number; kind: string }[],
+  archivedRows: readonly { id: string; seq: number; threadId: string }[],
+): Record<string, AgentChatBranchInfo> {
+  if (!archivedRows.length) return {};
+  const byParent = new Map<string, Map<string, number>>();
+  for (const row of archivedRows) {
+    const parsed = parseBranchThread(chatId, row.threadId);
+    if (!parsed) continue;
+    let group = byParent.get(parsed.parentId);
+    if (!group) {
+      group = new Map();
+      byParent.set(parsed.parentId, group);
+    }
+    const prev = group.get(parsed.branchId);
+    // Prefer the branch head row's seq, otherwise the earliest seq in that branch.
+    if (row.id === parsed.branchId || prev === undefined || row.seq < prev) {
+      group.set(parsed.branchId, row.seq);
+    }
+  }
+  const branches: Record<string, AgentChatBranchInfo> = {};
+  let prevId = "root";
+  for (const m of activeRows) {
+    if (m.kind === "status_update") continue;
+    const siblings = byParent.get(prevId);
+    if (siblings?.size) {
+      const all = [
+        ...[...siblings.entries()].map(([branchId, seq]) => ({ branchId, seq })),
+        { branchId: m.id, seq: m.seq },
+      ].sort((a, b) => a.seq - b.seq);
+      const idx = all.findIndex((b) => b.branchId === m.id);
+      if (idx >= 0 && all.length > 1) {
+        branches[m.id] = { index: idx + 1, total: all.length, branchIds: all.map((b) => b.branchId) };
+      }
+    }
+    prevId = m.id;
+  }
+  return branches;
+}
 
 export type ChatReceiptStatus = "done" | "in_review" | "blocked" | "cancelled" | "unresponsive" | "recovered";
 
@@ -1212,7 +1270,9 @@ export function createAgentChats(app: FastifyInstance) {
     remove(caller: AgentCaller, spaceId: string, id: string): void {
       own(caller, spaceId, id);
       db.transaction((tx) => {
-        tx.delete(agentMessages).where(and(eq(agentMessages.spaceId, spaceId), inArray(agentMessages.threadId, [threadOf(id), oldThreadOf(id)]))).run();
+        tx.delete(agentMessages)
+          .where(and(eq(agentMessages.spaceId, spaceId), or(inArray(agentMessages.threadId, [threadOf(id), oldThreadOf(id)]), like(agentMessages.threadId, `${branchPrefixOf(id)}%`))))
+          .run();
         tx.delete(agentChats).where(eq(agentChats.id, id)).run();
       });
       liveActivity.delete(id);
@@ -1663,6 +1723,7 @@ export function createAgentChats(app: FastifyInstance) {
       latestSeq: number | null;
       nextBeforeSeq: number | null;
       nextAfterSeq: number | null;
+      branches?: Record<string, AgentChatBranchInfo>;
     } {
       const peer = row(spaceId, id);
       if (caller.type === "human" && peer?.projectId && peer.ownerUserId !== caller.userId) {
@@ -1784,6 +1845,13 @@ export function createAgentChats(app: FastifyInstance) {
       // Told apart over the whole conversation: what a page of older ones ends with was answered after it, and isn't what is open now.
       const onPage = new Set([...messages.map((m) => m.id), ...(opts?.beforeSeq === undefined ? [id] : [])]);
       const turns = chatTurns(threadRows, id).filter((turn) => onPage.has(turn.key));
+      const archivedBranchRows = db
+        .select({ id: agentMessages.id, seq: agentMessages.seq, threadId: agentMessages.threadId })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.spaceId, spaceId), like(agentMessages.threadId, `${branchPrefixOf(id)}%`)))
+        .orderBy(asc(agentMessages.seq))
+        .all();
+      const branches = computeChatBranches(id, threadRows, archivedBranchRows);
       return {
         chat: info,
         usageBy: usageList(chat.usageBy, agentNames),
@@ -1798,6 +1866,7 @@ export function createAgentChats(app: FastifyInstance) {
         latestSeq: page.latestSeq,
         nextBeforeSeq: page.nextBeforeSeq,
         nextAfterSeq: page.nextAfterSeq,
+        ...(Object.keys(branches).length ? { branches } : {}),
       };
     },
 
@@ -1899,8 +1968,16 @@ export function createAgentChats(app: FastifyInstance) {
           const from = db.select().from(agentMessages).where(and(eq(agentMessages.id, replaceId), eq(agentMessages.threadId, threadOf(id)))).get();
           if (!from || from.fromType !== "human") throw new HttpError(404, "not_found", "There is no such message of yours here.");
           replacedTitle = firstTitle(from.body);
+          const prevRow = db
+            .select({ id: agentMessages.id })
+            .from(agentMessages)
+            .where(and(eq(agentMessages.threadId, threadOf(id)), lt(agentMessages.seq, from.seq), ne(agentMessages.kind, "status_update")))
+            .orderBy(desc(agentMessages.seq))
+            .limit(1)
+            .get();
+          const parentId = prevRow?.id ?? "root";
           db.update(agentMessages)
-            .set({ threadId: oldThreadOf(id) })
+            .set({ threadId: branchThreadOf(id, parentId, from.id) })
             .where(and(eq(agentMessages.threadId, threadOf(id)), gte(agentMessages.seq, from.seq)))
             .run();
           // The short version would still tell what is no longer said; session is reset so clear context occupancy.
@@ -2783,6 +2860,101 @@ export function createAgentChats(app: FastifyInstance) {
       liveActivity.delete(id);
       unresponsiveState.delete(id);
       if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id, target.id);
+      app.liveEvents?.notifyAgentsChanged(spaceId);
+      return { ok: true, chat: toInfo(row(spaceId, id)!) };
+    },
+
+    /** Switches the active conversation view to an archived sibling branch at the same fork point. */
+    switchBranch(
+      caller: AgentCaller,
+      spaceId: string,
+      id: string,
+      input: AgentChatBranchSwitchInput,
+      now = new Date(),
+    ): { ok: true; chat: AgentChatInfo } {
+      const chat = own(caller, spaceId, id);
+      // Already active: idempotent no-op.
+      const alreadyActive = db
+        .select({ id: agentMessages.id })
+        .from(agentMessages)
+        .where(and(eq(agentMessages.id, input.branchId), eq(agentMessages.threadId, threadOf(id))))
+        .get();
+      if (alreadyActive) return { ok: true, chat: toInfo(chat) };
+
+      const targetHead = db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.id, input.branchId), like(agentMessages.threadId, `${branchPrefixOf(id)}%`)))
+        .get();
+      const parsed = targetHead ? parseBranchThread(id, targetHead.threadId) : null;
+      if (!targetHead || !parsed || parsed.branchId !== input.branchId) {
+        throw new HttpError(404, "not_found", "There is no such branch in this conversation.");
+      }
+
+      const { parentId } = parsed;
+      let parentSeq = 0;
+      if (parentId !== "root") {
+        const parentRow = db
+          .select({ seq: agentMessages.seq })
+          .from(agentMessages)
+          .where(and(eq(agentMessages.id, parentId), eq(agentMessages.threadId, threadOf(id))))
+          .get();
+        if (!parentRow) throw new HttpError(404, "not_found", "This branch is not under the current conversation path.");
+        parentSeq = parentRow.seq;
+      }
+
+      const activeHead = db
+        .select()
+        .from(agentMessages)
+        .where(and(eq(agentMessages.threadId, threadOf(id)), gt(agentMessages.seq, parentSeq), ne(agentMessages.kind, "status_update")))
+        .orderBy(asc(agentMessages.seq))
+        .limit(1)
+        .get();
+      const wasBusy = waiting(id);
+
+      db.transaction(() => {
+        if (activeHead) {
+          db.update(agentMessages)
+            .set({ threadId: branchThreadOf(id, parentId, activeHead.id) })
+            .where(and(eq(agentMessages.threadId, threadOf(id)), gte(agentMessages.seq, activeHead.seq)))
+            .run();
+        }
+        db.update(agentMessages)
+          .set({ threadId: threadOf(id) })
+          .where(eq(agentMessages.threadId, targetHead.threadId))
+          .run();
+        const swapTitle =
+          parentId === "root" && activeHead && chat.title === firstTitle(activeHead.body) && firstTitle(targetHead.body)
+            ? { title: firstTitle(targetHead.body) }
+            : {};
+        db.update(agentChats)
+          .set({
+            contextTokens: 0,
+            updatedAt: now,
+            ...(chat.summarizedSeq > parentSeq ? { summary: "", summarizedSeq: 0 } : {}),
+            ...swapTitle,
+          })
+          .where(eq(agentChats.id, id))
+          .run();
+        if (wasBusy && chat.agentId) {
+          const agentRow = db.select({ identityId: agents.identityId }).from(agents).where(eq(agents.id, chat.agentId)).get();
+          if (agentRow) {
+            const ident = db.select({ runningTaskIds: agentIdentities.runningTaskIds }).from(agentIdentities).where(eq(agentIdentities.id, agentRow.identityId)).get();
+            const workId = `${CHAT_WORK}${id}`;
+            if (ident?.runningTaskIds?.includes(workId)) {
+              db.update(agentIdentities)
+                .set({ runningTaskIds: ident.runningTaskIds.filter((x) => x !== workId) })
+                .where(eq(agentIdentities.id, agentRow.identityId))
+                .run();
+            }
+          }
+        }
+      });
+      if (wasBusy) {
+        liveActivity.delete(id);
+        unresponsiveState.delete(id);
+        if (chat.agentId) collab.abortChat(spaceId, chat.agentId, id);
+      }
       app.liveEvents?.notifyAgentsChanged(spaceId);
       return { ok: true, chat: toInfo(row(spaceId, id)!) };
     },
