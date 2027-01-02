@@ -582,3 +582,63 @@ export function parseInlineLatex(text: string): InlineToken[] {
   flushText();
   return tokens;
 }
+
+/** Strips non-rendering LaTeX tags (\label, \nonumber, \notag) so KaTeX can render equation blocks cleanly. */
+export function sanitizeMathForKatex(latex: string): string {
+  return latex
+    .replace(/\\label\{[^{}]*\}/g, "")
+    .replace(/\\(?:nonumber|notag)\b/g, "")
+    .trim();
+}
+
+/** Extracts \newcommand / \renewcommand / \providecommand / \DeclareMathOperator from the preamble for KaTeX. */
+export function extractLatexMacros(source: string): Record<string, string> {
+  const macros: Record<string, string> = {};
+  const docIdx = source.indexOf("\\begin{document}");
+  const preamble = docIdx >= 0 ? source.slice(0, docIdx) : source;
+  const cleaned = preamble.replace(/(^|[^\\])%[^\n]*/g, "$1");
+
+  const readBraced = (text: string, start: number): { value: string; end: number } | null => {
+    let i = start;
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+    if (text[i] !== "{") return null;
+    let depth = 0;
+    const bodyStart = i + 1;
+    for (; i < text.length; i++) {
+      if (text[i] === "\\" && i + 1 < text.length) {
+        i++;
+        continue;
+      }
+      if (text[i] === "{") depth++;
+      else if (text[i] === "}") {
+        depth--;
+        if (depth === 0) return { value: text.slice(bodyStart, i), end: i + 1 };
+      }
+    }
+    return null;
+  };
+
+  const cmdRe = /\\(?:re|provide)?newcommand\*?\s*\{?(\\[a-zA-Z]+)\}?\s*(?:\[\d+\])?\s*(?:\[[^\]]*\])?/g;
+  let m: RegExpExecArray | null;
+  while ((m = cmdRe.exec(cleaned)) !== null) {
+    const name = m[1]!;
+    const body = readBraced(cleaned, cmdRe.lastIndex);
+    if (body) {
+      macros[name] = body.value;
+      cmdRe.lastIndex = body.end;
+    }
+  }
+
+  const opRe = /\\DeclareMathOperator(\*?)\s*\{?(\\[a-zA-Z]+)\}?\s*/g;
+  while ((m = opRe.exec(cleaned)) !== null) {
+    const star = m[1] === "*";
+    const name = m[2]!;
+    const body = readBraced(cleaned, opRe.lastIndex);
+    if (body) {
+      macros[name] = star ? `\\operatorname*{${body.value}}` : `\\operatorname{${body.value}}`;
+      opRe.lastIndex = body.end;
+    }
+  }
+
+  return macros;
+}

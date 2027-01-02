@@ -32,7 +32,7 @@ export function errorMessage(e: unknown): string {
 }
 
 /** An equation as HTML, with a given KaTeX (for tests); a mistake comes as `error`, never thrown. */
-export function renderWith(katex: Katex, latex: string, display: boolean): Rendered {
+export function renderWith(katex: Katex, latex: string, display: boolean, macros?: Record<string, string>): Rendered {
   if (latex.length > MAX_LATEX) return { error: "too long" };
   try {
     const html = katex.renderToString(latex, {
@@ -44,6 +44,7 @@ export function renderWith(katex: Katex, latex: string, display: boolean): Rende
       output: "htmlAndMathml",
       maxExpand: 500,
       maxSize: 50,
+      ...(macros && Object.keys(macros).length > 0 ? { macros: { ...macros } } : {}),
     });
     return { html };
   } catch (e) {
@@ -55,14 +56,19 @@ export function renderWith(katex: Katex, latex: string, display: boolean): Rende
 const cache = new Map<string, Rendered>();
 const CACHE_SIZE = 200;
 
+function cacheKey(latex: string, display: boolean, macros?: Record<string, string>): string {
+  const m = macros && Object.keys(macros).length > 0 ? JSON.stringify(macros) : "";
+  return `${display ? "d" : "i"}:${m}:${latex}`;
+}
+
 /** The HTML already made for this equation, if any: shown at once, without waiting for a promise. */
-export function renderedNow(latex: string, display: boolean): Rendered | null {
-  return cache.get(`${display ? "d" : "i"}:${latex}`) ?? null;
+export function renderedNow(latex: string, display: boolean, macros?: Record<string, string>): Rendered | null {
+  return cache.get(cacheKey(latex, display, macros)) ?? null;
 }
 
 /** Draws an equation. Never throws: a mistake in the source, or the library failing to load, comes as `error`. */
-export async function renderMath(latex: string, display: boolean): Promise<Rendered> {
-  const key = `${display ? "d" : "i"}:${latex}`;
+export async function renderMath(latex: string, display: boolean, macros?: Record<string, string>): Promise<Rendered> {
+  const key = cacheKey(latex, display, macros);
   const cached = cache.get(key);
   if (cached) return cached;
   let katex: Katex;
@@ -71,7 +77,7 @@ export async function renderMath(latex: string, display: boolean): Promise<Rende
   } catch (e) {
     return { error: errorMessage(e) };
   }
-  const result = renderWith(katex, latex, display);
+  const result = renderWith(katex, latex, display, macros);
   cache.set(key, result);
   if (cache.size > CACHE_SIZE) cache.delete(cache.keys().next().value!);
   return result;

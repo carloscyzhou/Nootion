@@ -1,16 +1,20 @@
-import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
+import { createContext, useContext, useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { ChevronDown, ChevronRight, Code2 } from "lucide-react";
 import { t } from "@nootion/shared";
 import { renderMath, renderedNow, type Rendered } from "../editor/math";
 import {
+  extractLatexMacros,
   parseInlineLatex,
   parseLatexVisualBlocks,
+  sanitizeMathForKatex,
   serializeBlockEdit,
   serializeListItemEdit,
   type InlineToken,
   type ListBlock,
   type VisualBlock,
 } from "./visual";
+
+const MathMacrosContext = createContext<Record<string, string>>({});
 
 export interface LatexVisualEditorHandle {
   getVisibleLine: () => number;
@@ -34,6 +38,7 @@ export function LatexVisualEditor({
   onApplyEdit,
 }: LatexVisualEditorProps) {
   const blocks = useMemo(() => parseLatexVisualBlocks(content), [content]);
+  const macros = useMemo(() => extractLatexMacros(content), [content]);
   const [editingKey, setEditingKey] = useState<string | null>(null);
   const [draftValue, setDraftValue] = useState("");
   const [preambleExpanded, setPreambleExpanded] = useState(false);
@@ -107,6 +112,7 @@ export function LatexVisualEditor({
   };
 
   return (
+    <MathMacrosContext.Provider value={macros}>
     <div
       ref={containerRef}
       className="ag-scroll min-h-0 flex-1 overflow-y-auto bg-card px-6 py-6 sm:px-10"
@@ -423,6 +429,7 @@ export function LatexVisualEditor({
         })}
       </div>
     </div>
+    </MathMacrosContext.Provider>
   );
 }
 
@@ -558,22 +565,24 @@ function InlineTokens({ tokens }: { tokens: InlineToken[] }) {
 }
 
 function MathView({ latex, display }: { latex: string; display: boolean }) {
-  const [rendered, setRendered] = useState<Rendered | null>(() => renderedNow(latex, display));
+  const macros = useContext(MathMacrosContext);
+  const cleanLatex = useMemo(() => sanitizeMathForKatex(latex), [latex]);
+  const [rendered, setRendered] = useState<Rendered | null>(() => renderedNow(cleanLatex, display, macros));
 
   useEffect(() => {
     let live = true;
-    const now = renderedNow(latex, display);
+    const now = renderedNow(cleanLatex, display, macros);
     if (now) {
       setRendered(now);
       return;
     }
-    void renderMath(latex, display).then((res) => {
+    void renderMath(cleanLatex, display, macros).then((res) => {
       if (live) setRendered(res);
     });
     return () => {
       live = false;
     };
-  }, [latex, display]);
+  }, [cleanLatex, display, macros]);
 
   if (!rendered) {
     return (
