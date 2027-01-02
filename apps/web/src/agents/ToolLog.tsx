@@ -1106,9 +1106,9 @@ export function ChatProcessLog({
         {tools.length > 0 && <ChevronRight size={14} className={`shrink-0 transition-transform ${open ? "rotate-90" : ""}`} aria-hidden />}
       </button>
       {progress && !open && (
-        <p className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={progress} data-chat-progress>
-          {progress}
-        </p>
+        <div className="line-clamp-2 text-xs text-pretty text-dim [overflow-wrap:anywhere]" title={progress} data-chat-progress>
+          <RichText text={progress} className="text-xs leading-relaxed text-dim" />
+        </div>
       )}
       {open && tools.length > 0 ? list : talks.length > 0 && renderTalks?.(talks)}
       {steps.length > 0 && (active || open) && <StepList steps={steps} />}
