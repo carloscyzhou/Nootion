@@ -262,7 +262,7 @@ export function toolEventsIn(event: Event, cwd: string, logDir?: string): ToolAc
     const block = { type: "tool_result", tool_use_id: event.tool_id, is_error: event.status === "error", content: event.output ?? record(event.error).message };
     return toolEventsIn({ type: "user", message: { content: [block] } }, cwd, logDir);
   }
-  // 1. Claude Code: assistant tool_use (start). Raw thinking blocks are the model's private stream and stay out.
+  // 1. Claude Code: assistant tool_use (start). Thinking is no tool: watchToolStream shows the blocks meant for the person.
   if (event.type === "assistant") {
     const msg = record(event.message);
     const content = msg.content;
@@ -567,6 +567,13 @@ function textIn(event: Event): SaidPiece | null {
   return { id: `step-${step.step_index}`, text: step.text_delta, kind: "delta" };
 }
 
+/** Progress lines Claude Code writes for the person as thinking blocks. It marks them `updates`; the reasoning itself is empty there, and in any other display it stays out. */
+function progressUpdateIn(event: Event): string {
+  if (event.type !== "assistant" || event.thinking_display !== "updates") return "";
+  const content = record(event.message).content;
+  return (Array.isArray(content) ? content : []).map(record).map((c) => (c.type === "thinking" && typeof c.thinking === "string" ? c.thinking.trim() : "")).filter(Boolean).join("\n");
+}
+
 /**
  * Merges one protocol piece into the current public-progress segment.
  * `text_delta` always appends; a snapshot replaces that segment; Grok keeps every fragment so a trailing whole message can be recognized, and `published` hides the prefix already shown.
@@ -624,6 +631,12 @@ export const watchToolStream = (
     // What sub-agents say and plan is theirs.
     const own = !event.parent_tool_use_id;
     if (event.type === "tool_use") geminiTurn++;
+    const update = own ? progressUpdateIn(event) : "";
+    if (update) {
+      const before = said.text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim();
+      if (before) publishProgress(before);
+      publishProgress(update);
+    }
     const text = !own ? null : event.type === "message" && event.role === "assistant" && typeof event.content === "string"
       ? { id: `gemini-${geminiTurn}`, text: event.content, kind: "delta" as const }
       : textIn(event);

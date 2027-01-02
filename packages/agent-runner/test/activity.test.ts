@@ -281,6 +281,26 @@ describe("what a command line does", () => {
     expect(parseCliUsageAndOutput(asOneAnswer(stream)).text).toBe("All done");
   });
 
+  it("shows every progress line Claude Code sends as a thinking update, and no other thinking", () => {
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    const assistant = (id: string, block: object, more: object = {}) => ({ type: "assistant", message: { id, content: [block] }, ...more });
+    const thinking = (id: string, text: string, more: object = { thinking_display: "updates" }) => assistant(id, { type: "thinking", thinking: text, signature: "s" }, more);
+    const tool = (id: string) => assistant(id, { type: "tool_use", id: `t-${id}`, name: "Read", input: { file_path: `/w/${id}` } });
+    read(Buffer.from(lines(
+      assistant("a", { type: "text", text: "先看截图。\n\n- [ ] 查清原因" }), tool("a"),
+      thinking("b", ""), thinking("b", "找到原因，接下来修复。\n\n"), tool("b"),
+      thinking("c", "Private summary", { thinking_display: "summarized" }), thinking("c", "Unmarked", {}), tool("c"),
+      thinking("d", "A helper's own", { thinking_display: "updates", parent_tool_use_id: "t-c" }),
+      assistant("e", { type: "text", text: "先说一句。" }), thinking("e", "测试通过，正在推送。"), tool("e"),
+      assistant("f", { type: "text", text: "修好了。" }),
+    )));
+    read.flush();
+    expect(out.filter((u) => u.id !== "plan").map((u) => (u.name === "Thinking" ? u.output : u.id))).toEqual([
+      "先看截图。", "t-a", "找到原因，接下来修复。", "t-b", "t-c", "先说一句。", "测试通过，正在推送。", "t-e",
+    ]);
+  });
+
   it("shows a progress sentence with a live checklist before the next tool", () => {
     const body = "Checking files\n- [x] Inspect\n- [ ] Verify";
     for (const event of [
