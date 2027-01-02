@@ -89,7 +89,10 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
       if (e.key === "Escape") close();
       else if (e.key === "ArrowLeft" && many) go(-1);
       else if (e.key === "ArrowRight" && many) go(1);
-      else return;
+      else if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === "c") {
+        if (window.getSelection()?.toString()) return;
+        void copyImage(image.src).catch(() => undefined);
+      } else return;
       e.preventDefault();
       e.stopPropagation();
     };
@@ -101,7 +104,7 @@ function Viewer({ images, start, onClose }: { images: ViewerImage[]; start: numb
       window.removeEventListener("keydown", onKey, true);
       document.body.style.overflow = overflow;
     };
-  }, [close, go, many]);
+  }, [close, go, image.src, many]);
 
   // Full size: starts on the middle of the image.
   useLayoutEffect(() => {

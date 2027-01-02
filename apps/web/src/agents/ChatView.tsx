@@ -1620,8 +1620,9 @@ function Conversation({
   const atBottomRef = useRef(true);
   const lastTopRef = useRef(0);
   const updateBottomDistance = useCallback((distance: number) => {
-    // A short upward swipe must stop following before the jump button appears.
-    atBottomRef.current = distance <= 1;
+    // Allow small subpixel/HiDPI slack so sitting at the bottom keeps following new replies,
+    // while scrolling up to read history immediately pauses auto-scroll.
+    atBottomRef.current = distance <= 32;
     setNearBottom(distance <= 48);
   }, []);
   const nextBeforeSeq = olderPages ? olderPages.nextBeforeSeq : (read.data?.nextBeforeSeq ?? null);
@@ -2168,6 +2169,11 @@ function Conversation({
   }, [prependVersion]);
 
   useLayoutEffect(() => {
+    atBottomRef.current = true;
+    setNearBottom(true);
+  }, [chat?.id]);
+
+  useLayoutEffect(() => {
     const el = scroller.current;
     if (!el || !paneShown || !atBottomRef.current) return;
     let cancelled = false;
@@ -2191,7 +2197,7 @@ function Conversation({
       if (raf2) cancelAnimationFrame(raf2);
       programmaticScrollRef.current = false;
     };
-  }, [chat?.id, last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
+  }, [chat?.id, last?.id, last?.body.length, messages.length, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
@@ -3799,7 +3805,7 @@ export const Said = memo(function Said({
           ref={bodyRef}
           data-chat-message-body=""
           data-sender={m.senderName}
-          className={`max-w-full min-w-0 rounded-2xl px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "bg-fill ring-1 ring-bad" : "bg-accent/5 ring-1 ring-line"} ${optimistic?.status === "sending" ? "nt-send" : ""}`}
+          className={`max-w-full min-w-0 rounded-2xl border px-4 py-3 sm:max-w-xl ${optimistic?.status === "failed" ? "border-bad bg-fill" : "border-line bg-accent/5"} ${optimistic?.status === "sending" ? "nt-send" : ""}`}
         >
           <RichText text={m.body} className="text-sm" />
         </div>
