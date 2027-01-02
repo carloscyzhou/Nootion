@@ -1320,31 +1320,33 @@ function Conversation({
   const canEdit = mayEdit && !chat?.archived && !chat?.readOnly;
   const draftName = `chat:${chat?.id ?? `${projectId ?? spaceId}:${agentIds?.join() ?? ""}`}`;
   const { body, setBody, files } = useDraft(spaceId, draftName);
+  const bodyRef = useRef(body);
+  bodyRef.current = body;
   const asr = useAsrStatus();
   const voiceAnchorRef = useRef<{ start: number; len: number } | null>(null);
   const applyVoiceText = useCallback(
     (text: string, isFinal: boolean) => {
-      setBody((prev) => {
-        const el = box.current;
-        let anchor = voiceAnchorRef.current;
-        if (!anchor) {
-          const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
-          const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
-          const start = Math.max(0, Math.min(selStart, prev.length));
-          const len = Math.max(0, Math.min(selEnd, prev.length) - start);
-          anchor = { start, len };
+      const prev = bodyRef.current;
+      const el = box.current;
+      let anchor = voiceAnchorRef.current;
+      if (!anchor) {
+        const selStart = el && typeof el.selectionStart === "number" ? el.selectionStart : prev.length;
+        const selEnd = el && typeof el.selectionEnd === "number" ? el.selectionEnd : selStart;
+        const start = Math.max(0, Math.min(selStart, prev.length));
+        const len = Math.max(0, Math.min(selEnd, prev.length) - start);
+        anchor = { start, len };
+      }
+      const before = prev.slice(0, anchor.start);
+      const after = prev.slice(anchor.start + anchor.len);
+      const next = `${before}${text}${after}`;
+      const caret = anchor.start + text.length;
+      bodyRef.current = next;
+      voiceAnchorRef.current = isFinal ? { start: caret, len: 0 } : { start: anchor.start, len: text.length };
+      setBody(() => next);
+      requestAnimationFrame(() => {
+        if (box.current && document.activeElement === box.current) {
+          box.current.setSelectionRange(caret, caret);
         }
-        const before = prev.slice(0, anchor.start);
-        const after = prev.slice(anchor.start + anchor.len);
-        const next = `${before}${text}${after}`;
-        const caret = anchor.start + text.length;
-        voiceAnchorRef.current = isFinal ? { start: caret, len: 0 } : { start: anchor.start, len: text.length };
-        requestAnimationFrame(() => {
-          if (box.current && document.activeElement === box.current) {
-            box.current.setSelectionRange(caret, caret);
-          }
-        });
-        return next;
       });
     },
     [setBody],

@@ -39,8 +39,8 @@ export function VoiceInputButton({
           ? "h-6 rounded-md px-2 text-xs"
           : "h-6 w-6 rounded-md"
         : showLabel
-          ? "h-8 rounded-lg px-2.5 text-xs"
-          : "h-8 w-8 rounded-full";
+          ? "h-7 rounded-lg px-2 text-xs"
+          : "h-7 w-7 rounded-full";
 
   const colorClass = active
     ? "bg-accent text-white hover:bg-accent-hover"
@@ -62,7 +62,7 @@ export function VoiceInputButton({
       {busy ? (
         <Loader2 size={iconSize} className="animate-spin shrink-0" aria-hidden />
       ) : state === "recording" ? (
-        <Square size={Math.max(10, iconSize - 4)} className="fill-current shrink-0" aria-hidden />
+        <Square size={Math.max(9, iconSize - 6)} className="fill-current shrink-0" aria-hidden />
       ) : (
         <Mic size={iconSize} className="shrink-0" aria-hidden />
       )}

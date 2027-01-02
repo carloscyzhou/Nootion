@@ -99,6 +99,8 @@ interface DashScopeMessage {
   payload?: {
     output?: {
       sentence?: {
+        sentence_id?: number;
+        begin_time?: number;
         text?: string;
         sentence_end?: boolean;
       };
@@ -270,6 +272,8 @@ export function createAsr(opts: {
     let started = false;
     let stopping = false;
     let closed = false;
+    let lastPartialText = "";
+    let lastFinalKey = "";
     const pendingChunks: Buffer[] = [];
     let pendingBytes = 0;
 
@@ -371,8 +375,22 @@ export function createAsr(opts: {
       } else if (event === "result-generated") {
         const sentence = msg?.payload?.output?.sentence;
         if (typeof sentence?.text === "string" && sentence.text.length > 0) {
-          if (sentence.sentence_end === true) callbacks.onFinal(sentence.text);
-          else callbacks.onPartial(sentence.text);
+          const sentenceKey =
+            typeof sentence.sentence_id === "number"
+              ? `id:${sentence.sentence_id}`
+              : typeof sentence.begin_time === "number"
+                ? `t:${sentence.begin_time}`
+                : `txt:${sentence.text}`;
+          if (sentence.sentence_end === true) {
+            if (sentenceKey !== lastFinalKey) {
+              lastFinalKey = sentenceKey;
+              lastPartialText = "";
+              callbacks.onFinal(sentence.text);
+            }
+          } else if (sentence.text !== lastPartialText) {
+            lastPartialText = sentence.text;
+            callbacks.onPartial(sentence.text);
+          }
         }
       } else if (event === "task-finished") {
         complete();

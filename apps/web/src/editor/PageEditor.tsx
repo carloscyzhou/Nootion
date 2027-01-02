@@ -438,7 +438,6 @@ function CollabEditor({
         {editor && canEdit && !touch && asr.enabled && (
           <VoiceInputButton
             size="sm"
-            showLabel={voice.active}
             state={voice.state}
             onClick={voice.toggle}
             data-editor-voice=""
