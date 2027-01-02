@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentTaskInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
+import { AGENT_MAX_FILES, AGENT_MESSAGE_KINDS, AGENT_TASK_PRIORITIES, CHAT_ACTIVITY_MAX, TASK_STALLED_MS, effortSchema, modelSchema, toolUseInputSchema, type AgentMessageInfo, type AgentTaskInfo, type AgentToolUse, type AgentUnresponsiveInfo } from "./agents.js";
 import { redactSecrets } from "./agent-redact.js";
 import { t } from "./i18n/index.js";
 
@@ -113,6 +113,18 @@ export interface EvaluateChatAutoCompactInput {
 }
 
 /**
+ * Latest-turn occupancy that can fit in the known window. A count above the window is cumulative usage, not occupancy.
+ * @param tokens Reported context tokens, if any.
+ * @param limit Trusted model window, if known.
+ * @returns The token count, or null when it is missing, negative, or larger than the window.
+ */
+export function measuredContextTokens(tokens: number | null | undefined, limit: number | null | undefined): number | null {
+  if (typeof tokens !== "number" || !Number.isFinite(tokens) || tokens < 0) return null;
+  if (typeof limit === "number" && Number.isFinite(limit) && limit > 0 && tokens > limit) return null;
+  return Math.round(tokens);
+}
+
+/**
  * Single source of truth for Nootion auto-compact watermark, UI warning, and Runner trigger condition:
  * - `off`: never triggers Nootion auto-compact or alerts (manual `/compact` and CLI native compaction unaffected).
  * - `custom`: compares real latest-turn context tokens against the user's configured threshold.
@@ -129,12 +141,13 @@ export function evaluateChatAutoCompact(input: EvaluateChatAutoCompactInput): Ag
   const safeChars = Math.max(0, Math.round(input.chars));
   const safeMessages = Math.max(0, Math.round(input.messageCount));
   const hasLimit = typeof input.contextLimit === "number" && Number.isFinite(input.contextLimit) && input.contextLimit > 0;
+  const measuredTokens = measuredContextTokens(input.contextTokens, input.contextLimit);
   // A non-zero token reading (or 0 right after compact when no unsummarized messages exist) is real token telemetry;
   // 0 with existing unsummarized messages means the CLI has not reported per-turn tokens.
+  // A count above the known window is cumulative usage and is treated as unmeasured.
   const hasMeasuredTokens =
-    typeof input.contextTokens === "number" &&
-    Number.isFinite(input.contextTokens) &&
-    (input.contextTokens > 0 || (input.contextTokens === 0 && safeMessages === 0));
+    measuredTokens !== null &&
+    (measuredTokens > 0 || (measuredTokens === 0 && safeMessages === 0));
   const eligible = cfg.autoCompactMode !== "off" && safeMessages > CHAT_KEPT_WHOLE;
 
   if (cfg.autoCompactMode === "off") {
@@ -165,12 +178,12 @@ export function evaluateChatAutoCompact(input: EvaluateChatAutoCompactInput): Ag
     unit = "tokens";
     threshold = cfg.autoCompactThreshold!;
     basis = "custom_tokens";
-    current = hasMeasuredTokens ? Math.round(input.contextTokens!) : null;
-  } else if (hasMeasuredTokens && (hasLimit || input.contextTokens! > 0)) {
+    current = hasMeasuredTokens ? measuredTokens : null;
+  } else if (hasMeasuredTokens && (hasLimit || measuredTokens! > 0)) {
     unit = "tokens";
     basis = "tokens";
     threshold = hasLimit ? Math.max(CHAT_AUTO_COMPACT_MIN_THRESHOLD, Math.round(input.contextLimit! * CHAT_AUTO_COMPACT_TOKEN_RATIO)) : CHAT_AUTO_COMPACT_DEFAULT_CUSTOM_TOKENS;
-    current = Math.round(input.contextTokens!);
+    current = measuredTokens;
   } else if (hasLimit) {
     unit = "chars";
     basis = "model_chars";
@@ -498,6 +511,8 @@ export const agentChatActionsInput = z.object({
         after: z.array(z.number().int().min(1)).max(20).default([]),
         /** False: done once submitted. */
         review: z.boolean().optional(),
+        /** Ids of the files of what was asked that this task needs; left out, all of them go with it. */
+        files: z.array(z.string().trim().min(1).max(300)).max(AGENT_MAX_FILES).optional(),
         why: z.string().trim().max(300).default(""),
       }),
     )
@@ -522,6 +537,8 @@ export const agentChatActionsInput = z.object({
         agent: z.string().trim().min(1).max(120).optional(),
         /** False: this conversation needn't review what it asks for. */
         review: z.boolean().optional(),
+        /** Which files go with the message, as in tasks. */
+        files: z.array(z.string().trim().min(1).max(300)).max(AGENT_MAX_FILES).optional(),
       }),
     )
     .max(12)
@@ -721,6 +738,8 @@ export interface AgentChatContext {
   messages: Pick<AgentMessageInfo, "id" | "seq" | "fromType" | "senderName" | "body">[];
   /** Historical project conversations referenced via `@` in this conversation (sanitized & budget-capped). */
   referencedChats?: AgentReferencedChat[];
+  /** Skills the person named with `@` in the current turn; follow them this reply. */
+  requestedSkills?: { id: string; name: string; description: string; instructions: string; truncated?: boolean }[];
   memory: { kind: string; title: string; body: string }[];
   team: { name: string; kind: string; duty: string; online: boolean; /** Of its plan, in percent; null: not known. */ left: number | null; models: string[]; efforts: string[] }[];
   tasks: { id?: string; title: string; status: string; agent: string | null; percent: number | null; lastProgressAt?: string | null; lastProgress?: string | null; unresponsiveSince?: string | null }[];

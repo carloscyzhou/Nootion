@@ -1,12 +1,14 @@
 import { createDraftHistory, pushDraftHistory, redoDraftHistory, undoDraftHistory, type DraftHistory } from "./draftHistory";
 import { mentionDraft } from "./mentionDraft";
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
-import { ArrowLeft, Check, CheckSquare, ChevronRight, FileText, History, ListChecks, MessageSquareText, RotateCw, type LucideIcon } from "lucide-react";
+import { ArrowLeft, Check, CheckSquare, ChevronRight, FileText, History, ListChecks, MessageSquareText, RotateCw, Sparkles, type LucideIcon } from "lucide-react";
 import {
   CHAT_MENTION_DEFAULT_TURNS,
   CHAT_MENTION_MAX_MESSAGES,
   CHAT_MENTION_MAX_TURNS,
+  formatSkillMention,
   parseChatMentionRef,
+  skillMatchesQuery,
   t,
   type AgentChatInfo,
   type AgentChatMessagesResponse,
@@ -14,6 +16,7 @@ import {
   type AgentMessageInfo,
   type AgentTaskInfo,
   type PageSummary,
+  type SkillInfo,
 } from "@nootion/shared";
 import { SkeletonBar } from "../components/Skeleton";
 import { api } from "../lib/api";
@@ -50,6 +53,7 @@ const NO_FILES: string[] = [];
 const NO_PAGES: PageSummary[] = [];
 const NO_CHATS: AgentChatInfo[] = [];
 const NO_TASKS: AgentTaskInfo[] = [];
+const NO_SKILLS: SkillInfo[] = [];
 
 /** Historical conversations inside a project (active and archived, own and read-only shared), excluding the current chat. */
 export function projectChats(
@@ -158,12 +162,15 @@ export function formatPageMention(page: Pick<PageSummary, "id" | "title">): stri
   return `[${safe}](/page/${page.id})`;
 }
 
+export { formatSkillMention };
+
 type Choice =
   | { kind: "agent"; key: string; agent: AgentInfo }
   | { kind: "task"; key: string; task: AgentTaskInfo }
   | { kind: "page"; key: string; page: PageSummary }
   | { kind: "chat"; key: string; chat: AgentChatInfo }
   | { kind: "file"; key: string; path: string }
+  | { kind: "skill"; key: string; skill: SkillInfo }
   | { kind: "command"; key: string; command: SlashCommand };
 
 const RECENT_TURN_PRESETS = [2, 3, 5] as const;
@@ -176,6 +183,7 @@ export function useMentions({
   pages = NO_PAGES,
   chats = NO_CHATS,
   files = NO_FILES,
+  skills = NO_SKILLS,
   commands = [],
   body,
   setBody,
@@ -188,6 +196,7 @@ export function useMentions({
   pages?: PageSummary[];
   chats?: AgentChatInfo[];
   files?: string[];
+  skills?: readonly SkillInfo[];
   commands?: SlashCommand[];
   body: string;
   setBody: (body: string) => void;
@@ -257,6 +266,10 @@ export function useMentions({
         : NO_TASKS,
     [tasks, q, naming],
   );
+  const foundSkills = useMemo(
+    () => (naming ? skills.filter((s) => s.enabled && skillMatchesQuery(s, q)).slice(0, 20) : NO_SKILLS),
+    [skills, q, naming],
+  );
   const agentNames = useMemo(() => new Map(agents.map((a) => [a.id, a.name])), [agents]);
 
   const choices: Choice[] = dismissed
@@ -270,6 +283,7 @@ export function useMentions({
           ...foundPages.map((page): Choice => ({ kind: "page", key: `p:${page.id}`, page })),
           ...foundChats.map((chat): Choice => ({ kind: "chat", key: `h:${chat.id}`, chat })),
           ...found.map((p): Choice => ({ kind: "file", key: `f:${p}`, path: p })),
+          ...foundSkills.map((skill): Choice => ({ kind: "skill", key: `s:${skill.id}`, skill })),
         ]
       : slashTyped
         ? commands
@@ -376,6 +390,12 @@ export function useMentions({
     }
     if (choice.kind === "page") {
       const inserted = formatPageMention(choice.page);
+      const start = caret - (query?.length ?? 0) - 1;
+      put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
+      return;
+    }
+    if (choice.kind === "skill") {
+      const inserted = formatSkillMention(choice.skill);
       const start = caret - (query?.length ?? 0) - 1;
       put(`${body.slice(0, start)}${inserted} ${body.slice(caret)}`, start + inserted.length + 1);
       return;
@@ -605,7 +625,7 @@ export function useMentions({
             choose(c);
           }}
           className={`flex h-10 shrink-0 cursor-pointer items-center gap-2.5 rounded-lg px-2.5 ${i === active ? "bg-fill" : ""}`}
-          {...(c.kind === "chat" ? { "data-mention-chat": c.chat.id } : c.kind === "task" ? { "data-mention-task": c.task.id } : {})}
+          {...(c.kind === "chat" ? { "data-mention-chat": c.chat.id } : c.kind === "task" ? { "data-mention-task": c.task.id } : c.kind === "skill" ? { "data-mention-skill": c.skill.id } : {})}
         >
           {c.kind === "agent" ? (
             <>
@@ -660,6 +680,14 @@ export function useMentions({
               <span className="flex min-w-0 flex-1 items-baseline gap-2" title={c.path}>
                 <span className="max-w-3/4 shrink-0 truncate text-sm">{c.path.split("/").pop()}</span>
                 <span className="min-w-0 truncate text-xs text-dim">{c.path.split("/").slice(0, -1).join("/")}</span>
+              </span>
+            </>
+          ) : c.kind === "skill" ? (
+            <>
+              <Sparkles size={16} className="shrink-0 text-dim" aria-hidden />
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-sm">{c.skill.name}</span>
+                <span className="block truncate text-xs text-dim">{c.skill.description || c.skill.tags.join(", ") || t("skills.title")}</span>
               </span>
             </>
           ) : (

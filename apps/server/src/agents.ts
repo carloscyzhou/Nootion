@@ -13,6 +13,7 @@ import {
   CONTEXT_PACK_DEFAULTS,
   lastTools,
   leanJson,
+  measuredContextTokens,
   modelCatalog,
   modelToRun,
   MAX_SAME_REASON_BLOCK_CYCLES,
@@ -163,6 +164,7 @@ import {
 } from "./db/schema.js";
 import { HttpError, notFound } from "./http.js";
 import { toMarkdown } from "./markdown.js";
+import { requestedSkillsOf } from "./skills.js";
 import { avatarUrl } from "./users.js";
 import { getPageRole, getWorkspaceRole, memberWorkspaceIds } from "./permissions.js";
 
@@ -536,6 +538,22 @@ export function createAgentCollaboration(app: FastifyInstance) {
     }
   }
 
+  /**
+   * Whether this agent can take the task now. A refusal leaves the card as it was.
+   * @param to Agent named to go on.
+   * @param model Model named with the change; one the card had before is dropped where the next agent lacks it.
+   */
+  function assertCanTake(to: AgentRow, model: string | undefined) {
+    if (to.revokedAt) throw new HttpError(409, "agent_gone", `${to.name} is no longer there.`);
+    if (to.paused) throw new HttpError(409, "agent_paused", `${to.name} is paused.`);
+    if (to.status === "offline") throw new HttpError(409, "agent_offline", `${to.name} is offline.`);
+    if (!model || scopeOf(to.identityId) === "conversation") return;
+    const catalog = catalogOf(identityOf(to.identityId));
+    if (catalog?.models.length && !catalog.models.some((m) => m.id === model || m.aliases?.includes(model))) {
+      throw new HttpError(400, "unknown_model", `${to.name} cannot run ${model}.`);
+    }
+  }
+
   /** Whether a task is new work for an agent, which it leaves while its plan is nearly used up: not one it is on, nor a part of that one. */
   function isNewTo(agentId: string, task: TaskRow): boolean {
     const on = (t: TaskRow | undefined) => t?.assigneeAgentId === agentId && ["claimed", "in_progress"].includes(t.status);
@@ -620,7 +638,8 @@ export function createAgentCollaboration(app: FastifyInstance) {
       rulesVersion: users.agentRulesVersion,
       updatedAt: users.agentRulesUpdatedAt,
     }).from(users).where(eq(users.id, userId)).get();
-    if (row?.rules) {
+    // A time without a text: the person emptied them, so the old ones stay away.
+    if (row && (row.rules || row.updatedAt)) {
       return { rules: row.rules, rulesVersion: row.rulesVersion, updatedAt: (row.updatedAt ?? new Date()).toISOString() };
     }
     if (spaceId) {
@@ -3899,7 +3918,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
       const usedInput = withFallbackModel(input, chatAgent, { chat });
       const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
       if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, chatAgent.id, usedInput);
-      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextTokens !== undefined) {
+        const limit = input.contextLimit ?? chat.contextLimit;
+        chatPatch.contextTokens = input.contextTokens === null ? null : measuredContextTokens(input.contextTokens, limit);
+      }
       if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
       if (Object.keys(chatPatch).length > 0) {
         db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
@@ -3972,7 +3994,10 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (chat && memberOf(chat.spaceId)) {
       const chatPatch: Partial<typeof agentChats.$inferInsert> = {};
       if (usedIn(usedInput).tokens > 0) chatPatch.usageBy = addUsage(chat.usageBy, usedBy, usedInput);
-      if (input.contextTokens !== undefined) chatPatch.contextTokens = input.contextTokens;
+      if (input.contextTokens !== undefined) {
+        const limit = input.contextLimit ?? chat.contextLimit;
+        chatPatch.contextTokens = input.contextTokens === null ? null : measuredContextTokens(input.contextTokens, limit);
+      }
       if (input.contextLimit !== undefined) chatPatch.contextLimit = input.contextLimit;
       if (Object.keys(chatPatch).length > 0) {
         db.update(agentChats).set(chatPatch).where(eq(agentChats.id, chat.id)).run();
@@ -5319,14 +5344,29 @@ export function createAgentCollaboration(app: FastifyInstance) {
         };
         db.insert(agentTaskTools)
           .values({ ...row, taskId: task.id, id: id ?? randomUUID() })
-          .onConflictDoUpdate({ target: [agentTaskTools.taskId, agentTaskTools.id], set: row })
+          .onConflictDoUpdate({
+            target: [agentTaskTools.taskId, agentTaskTools.id],
+            set: {
+              agentId: row.agentId,
+              name: row.name,
+              what: row.what,
+              input: row.input,
+              output: row.output,
+              ok: row.ok,
+              ms: row.ms,
+              status: row.status,
+              exitCode: row.exitCode,
+              outputState: row.outputState,
+              statusReason: row.statusReason,
+            },
+          })
           .run();
       }
       const rows = db
         .select({ id: agentTaskTools.id, name: agentTaskTools.name })
         .from(agentTaskTools)
         .where(eq(agentTaskTools.taskId, task.id))
-        .orderBy(asc(agentTaskTools.at))
+        .orderBy(asc(agentTaskTools.at), sql`rowid`)
         .all();
       const kept = lastTools(rows, TOOLS_KEPT).map((row) => row.id);
       if (kept.length < rows.length) {
@@ -5396,7 +5436,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .select()
       .from(agentTaskTools)
       .where(and(eq(agentTaskTools.taskId, taskId), toolId ? eq(agentTaskTools.id, toolId) : undefined))
-      .orderBy(asc(agentTaskTools.at))
+      .orderBy(asc(agentTaskTools.at), sql`rowid`)
       .all();
     if (!rows.length) {
       const freshTask = db.select().from(agentTasks).where(eq(agentTasks.id, taskId)).get();
@@ -6374,8 +6414,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
     if (caller.type === "agent") requirePlan(to, now);
     const from = agentRow(task.assigneeAgentId);
     const why = opts.why === "reassigned" && (task.waitsFor === "quota" || (from && quotaOut(quotaOf(from)))) ? "quota" : opts.why;
-    // One it can't take: as the next agent is set.
-    const known = catalogOf(identityOf(to.identityId))?.models.some((m) => m.id === task.model || m.aliases?.includes(task.model));
+    // One it can't take: as the next agent is set. A model named in this handoff is the one that counts.
+    const nextModel = (typeof opts.set?.model === "string" ? opts.set.model : task.model) || "";
+    const known = !nextModel || catalogOf(identityOf(to.identityId))?.models.some((m) => m.id === nextModel || m.aliases?.includes(nextModel));
     const started = begun(task) || !["proposed", "todo"].includes(task.status);
     const place = { ...task, ...(opts.branch !== undefined ? { branch: opts.branch } : {}), ...(opts.worktree !== undefined ? { worktree: opts.worktree } : {}) };
     const updated = db
@@ -6389,7 +6430,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
         pendingHandoffToAgentId: to.id,
         handoff: started ? packOf(place, { ...opts, why, to }, now) : task.handoff,
         ...(opts.note !== undefined ? { handoffNote: opts.note } : {}),
-        ...(task.model && !known ? { model: "", effort: "" } : {}),
+        ...(nextModel && !known ? { model: "", effort: "" } : {}),
         blockedReason: null,
         waitsFor: null,
         resumesAt: null,
@@ -6800,9 +6841,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
     // Begun, and given to one other agent: it goes there with all that was done (a queue of several takes it with that, too).
     const next = given?.length === 1 ? agentRow(given[0]!) : undefined;
     const goesOn = moved && !input.status && begun(task) && !["proposed", "in_review", "done", "cancelled"].includes(task.status);
+    const tuneChanged =
+      (input.model !== undefined && input.model !== task.model) || (input.effort !== undefined && input.effort !== task.effort);
+    const retune =
+      !!prevAssignee &&
+      tuneChanged &&
+      !moved &&
+      !input.status &&
+      begun(task) &&
+      ["claimed", "in_progress"].includes(task.status);
     // In the queue with nobody on it, there is nobody to hand it on from: the next one takes it from there.
     if (goesOn && next && !(task.status === "todo" && !prevAssignee)) {
       if (task.pendingHandoffToAgentId !== next.id) {
+        assertCanTake(next, input.model);
         tellInvited(caller, task, shared!.invited.filter((id) => !task.invitedAgentIds.includes(id)), now);
         const handed = handOn(caller, task, next, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
         syncDependencyRelations();
@@ -6814,6 +6865,19 @@ export function createAgentCollaboration(app: FastifyInstance) {
       tellBudget();
       // Said once more: it waits for that one already.
       return sameWait;
+    }
+    // Same agent, new model or thinking effort: stop the current run and start again with the new settings.
+    // One that could not start again now (away, paused, its plan nearly used up) finishes its run; the next start uses them.
+    const current = retune ? agentRow(prevAssignee) : undefined;
+    const restarts =
+      !!current && scopeOf(current.identityId) !== "conversation" && !current.paused && current.status !== "offline" &&
+      !quotaOut(quotaOf(current)) && !quotaLow(quotaOf(current), now) && !thresholdOf(current, now).blocked;
+    if (current && restarts) {
+      assertCanTake(current, input.model);
+      const handed = handOn(caller, task, current, { why: "reassigned", set: { ...changes, attemptCount: resetAttempts } }, now);
+      syncDependencyRelations();
+      tellBudget();
+      return handed;
     }
     let updated = db
       .update(agentTasks)
@@ -7992,6 +8056,12 @@ export function createAgentCollaboration(app: FastifyInstance) {
           .filter((s) => s.enabled)
           .map(({ name, description, tags }) => ({ name, description, tags }))
       : [];
+    const requestedSkills = requestedSkillsOf(app.skills, actorOwnerId, [
+      taskRow.description,
+      taskRow.acceptanceCriteria,
+      effectiveSpec,
+      ...allTaskMsgs.filter((m) => m.fromType === "human").map((m) => m.body),
+    ]);
     const ownTask = !taskRow.ownerUserId || taskRow.ownerUserId === actorOwnerId;
     const ownerConnectors =
       actorOwnerId && ownTask
@@ -8115,6 +8185,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
       },
       ...(memory.length ? { memory } : {}),
       ...(skills.length ? { skills } : {}),
+      ...(requestedSkills.length ? { requestedSkills } : {}),
       ...(connectors.length ? { connectors } : {}),
       sectionHashes,
       ...(cachedSections.length ? { cachedSections } : {}),

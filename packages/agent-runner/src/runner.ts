@@ -44,7 +44,7 @@ import { readCodexSessionContext, type PlanUsage } from "./account.js";
 import { toSanitizedSyncPayload, type LocalRunnerAccount } from "./accounts.js";
 import type { OnActivity, RunProgress } from "./activity.js";
 import { compactCodex } from "./native-compact.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, type ChatSession } from "./chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, buildSummaryPrompt, buildTitlePrompt, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, withFileIds, type ChatSession } from "./chat.js";
 import { canAnswer, readLocalCodexModelContextLimit } from "./clis.js";
 import type { FairCliQueue } from "./fair-queue.js";
 import { fetchFiles, filesFolder, filesOf, filesToSend, optimizeScreenshotsForSend, removeFolder, sendLinked, type LocalFile } from "./files.js";
@@ -305,6 +305,8 @@ export class AgentRunner {
   private readonly replayed = new Set<string>();
   private readonly recoveredSpaces = new Set<string>();
   private readonly taken = new Set<string>();
+  /** Chat mentions seen while another agent owned the turn. After a handoff the same id is answered. */
+  private readonly skippedMentions = new Set<string>();
   /** Inbox messages kept until their conversation turn is settled, so a dropped queue item can be answered later. */
   private readonly held = new Map<string, { spaceId: string; message: AgentMessageInfo }>();
   private readonly toAnswer: { spaceId: string; message: AgentMessageInfo }[] = [];
@@ -715,19 +717,10 @@ export class AgentRunner {
 
   /** The command line said that its plan is used up: nothing is started until it is there again. */
   private async outOfQuota(err: QuotaError, countCycle = false): Promise<void> {
-    const session = this.checkSession();
-    if (!session.guiAvailable) {
-      if (this.probeTimer) {
-        clearTimeout(this.probeTimer);
-        this.probeTimer = null;
-      }
-      this.tries = 0;
-      this.loopStopped = false;
-      this.quota = { state: "unknown", reason: session.hint, resetsAt: null, probe: guiSessionUnknownProbe(session) };
-      this.log("warn", `${session.hint} (${session.reason}); downgraded probe/auth signal to unknown (non-blocking)`);
-      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
-      return;
-    }
+    /**
+     * A quota error from a run that already happened is evidence.
+     * A missing GUI session only makes a later keychain probe unreliable; it must not turn that error into "unknown" and retry at once.
+     */
     const wasOut = this.usedUp;
     if (!wasOut) this.tries = 0;
     const key = quotaReasonKey(err.signedOut, err.message);
@@ -794,17 +787,10 @@ export class AgentRunner {
   private async tryPlan(): Promise<void> {
     if (!this.running || !this.usedUp || this.probeDisabled || this.loopStopped) return;
     const session = this.checkSession();
-    if (!session.guiAvailable) {
-      const unknownProbe = guiSessionUnknownProbe(session);
-      this.quota = { state: "unknown", reason: session.hint, resetsAt: null, probe: unknownProbe };
-      this.tries = 0;
-      this.oddTries = 0;
-      this.log("warn", `${session.hint} (${session.reason}); skipping probe and reporting unknown (non-blocking)`);
-      await this.sendHeartbeat().catch((e) => this.log("warn", `Heartbeat failed: ${(e as Error).message}`));
-      this.toAnswer.push(...this.postponed.splice(0));
-      void this.answerNext();
-      void this.readMessages();
-      void this.reconcileAndWork();
+    /** A caller-supplied probe does not need the login keychain. The default probe does, and without it the hold stays. */
+    if (!session.guiAvailable && !this.config.probe) {
+      this.log("warn", `${session.hint} (${session.reason}); keeping the quota hold until a GUI session can probe`);
+      this.planProbe();
       return;
     }
     const signedOut = this.quota!.state === "signed_out";
@@ -1229,10 +1215,18 @@ export class AgentRunner {
       const recover = this.recoveredSpaces.has(spaceId) ? "" : "&recoverChats=1";
       const { messages, recoveredIds } = await this.api<{ messages: AgentMessageInfo[]; recoveredIds?: string[] }>("GET", `/spaces/${encodeURIComponent(spaceId)}/agents/messages/inbox?limit=50${recover}`);
       for (const message of messages) {
-        if (this.taken.has(message.id)) continue;
-        this.taken.add(message.id);
-        if (recoveredIds?.includes(message.id)) this.replayed.add(message.id);
         const me = this.me.find((s) => s.spaceId === spaceId)?.agent;
+        // A mention skipped while another agent owned the turn can come back after a handoff. A turn we already tried stays skipped.
+        const handedHere =
+          this.skippedMentions.has(message.id) &&
+          !!me &&
+          message.threadId.startsWith("chat:") &&
+          message.toAgentId === me.id &&
+          !this.held.has(message.id);
+        if (this.taken.has(message.id) && !handedHere) continue;
+        this.taken.add(message.id);
+        if (handedHere) this.skippedMentions.delete(message.id);
+        if (recoveredIds?.includes(message.id)) this.replayed.add(message.id);
         const named = !!me && (message.toAgentId === me.id || message.mentions.includes(me.id));
         if (named) this.log("info", `Message from ${message.senderName} (${message.kind}): ${short(message.body)}`);
         if (this.config.onMessage) {
@@ -1255,7 +1249,10 @@ export class AgentRunner {
           ).catch((e) => this.log("warn", `Couldn't acknowledge mid-task message: ${(e as Error).message}`));
           continue;
         }
-        if (!named || !(await this.expectsAnswer(message, me))) continue;
+        if (!named || !(await this.expectsAnswer(message, me))) {
+          if (me && message.threadId.startsWith("chat:") && message.toAgentId && message.toAgentId !== me.id) this.skippedMentions.add(message.id);
+          continue;
+        }
         this.held.set(message.id, { spaceId, message });
         if (message.interrupt && message.threadId.startsWith("chat:")) this.interruptChat(spaceId, message);
         else {
@@ -1795,10 +1792,16 @@ export class AgentRunner {
       runSignal.throwIfAborted();
       const seen: RunProgress = {};
       const fallbackModel = model || me.tuning?.defaults?.model || this.usualModelNow();
-      const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string) => {
+      const resolveContext = (ctxTokens?: number, ctxLimit?: number, ranModel?: string, cumulativeUsageOnly = false) => {
         if (!opts?.updateContext) return {};
         const limit = resolveTrustedLimit(ctxLimit, ranModel || fallbackModel);
-        if (ctxTokens !== undefined) return { contextTokens: ctxTokens, contextLimit: limit };
+        /** Grok's result usage sums every model call. That sum is not the window, even when it still fits. */
+        if (cumulativeUsageOnly) return { contextTokens: null, ...(limit !== null ? { contextLimit: limit } : {}) };
+        if (ctxTokens !== undefined) {
+          // Cumulative usage can exceed the window. Clear the stored count so the ring does not show a percent above 100.
+          if (limit !== null && ctxTokens > limit) return { contextTokens: null, contextLimit: limit };
+          return { contextTokens: ctxTokens, contextLimit: limit };
+        }
         if (limit !== null && limit !== (ctx.chat.contextLimit ?? null)) return { contextLimit: limit };
         return {};
       };
@@ -1833,7 +1836,7 @@ export class AgentRunner {
         }
         throw err;
       });
-      const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model);
+      const ctxPatch = resolveContext(said.contextTokens ?? seen.contextTokens, said.contextLimit ?? seen.contextLimit, said.model ?? seen.model, said.cumulativeUsageOnly);
       if (said.tokensUsed > 0 || said.costCentsUsed > 0 || "contextTokens" in ctxPatch || "contextLimit" in ctxPatch) {
         await this.sendHeartbeat(this.usedIn(said, fallbackModel), { chatId: ctx.chat.id, ...ctxPatch });
       }
@@ -1920,8 +1923,9 @@ export class AgentRunner {
     const sentFiles = batch.flatMap((m, i) => (m.files ?? []).map((file) => ({ file, from: batch.length > 1 ? `message ${i + 1}` : "the message" })));
     const folder = sentFiles.length ? filesFolder(cwd, message.id) : null;
     let text: string;
+    let files: LocalFile[] = [];
     try {
-      const files = folder ? await this.fetchFiles(sentFiles, folder) : [];
+      files = folder ? await this.fetchFiles(sentFiles, folder) : [];
       let said: Awaited<ReturnType<typeof ask>> | null = null;
       if (session) {
         try {
@@ -1976,7 +1980,7 @@ export class AgentRunner {
     let said = answer.text;
     if (answer.actions) {
       try {
-        const { tasks, updatedTasks = [] } = await this.api<{ tasks: AgentTaskInfo[]; updatedTasks?: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, answer.actions);
+        const { tasks, updatedTasks = [] } = await this.api<{ tasks: AgentTaskInfo[]; updatedTasks?: AgentTaskInfo[] }>("POST", `${chatUrl}/actions`, withFileIds(answer.actions, files));
         if (!said) {
           const parts: string[] = [];
           if (tasks.length) parts.push(say(`已创建 ${tasks.length} 个任务`, `Made ${tasks.length} task(s)`));

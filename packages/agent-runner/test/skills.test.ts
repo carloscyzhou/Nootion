@@ -163,6 +163,36 @@ describe("runner skill bundle sync", () => {
     });
     expect(prompt).toContain(v2Dir);
     expect(prompt).toContain("NOOTION_SKILLS_DIR");
+    const named = buildAgentPrompt({
+      kind: "codex",
+      mode: "implement",
+      worktreePath: "/tmp/repo",
+      branch: "develop",
+      mcpUrl: "http://nootion.local/mcp",
+      agentToken: "nta_test",
+      contextPack: {
+        task: {
+          id: "t1",
+          title: "Make figure",
+          description: "Desc",
+          acceptanceCriteria: "- [ ] ok",
+          priority: "medium",
+          status: "in_progress",
+          attemptCount: 0,
+          version: 1,
+        } as never,
+        rules: "",
+        skills: [{ name: "CVPR Figure", description: "Diagram generator", tags: ["figure"] }],
+        requestedSkills: [{ id: "sk1", name: "CVPR Figure", description: "Diagram generator", instructions: "Run scripts/gen.sh" }],
+        connectors: [],
+        dependencies: [],
+        relatedPages: [],
+        memory: [],
+        discussionSummary: { recentMessages: [] },
+      } as never,
+    });
+    expect(named).toContain("Skills named for this turn");
+    expect(named).toContain("Run scripts/gen.sh");
   });
 
   it("rejects path traversal entries without writing outside target directory", async () => {

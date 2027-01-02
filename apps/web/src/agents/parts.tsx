@@ -211,16 +211,25 @@ const STATUS_COLOR: Record<AgentTaskStatus, string> = {
   handoff_pending: "text-link",
 };
 
+/** Reserved width so task-list status stays in one column when neighbouring cells appear or vanish. */
+export const TASK_STATUS_COL = "w-24 shrink-0 truncate text-right";
+
 export function StatusText({ status, reviewing, className = "" }: { status: AgentTaskStatus; reviewing?: boolean; className?: string }) {
   if (reviewing && status === "in_review") {
+    const label = t("agents.status.reviewing");
     return (
-      <span className={`inline-flex items-center gap-1 font-medium whitespace-nowrap text-link ${className}`} data-status-reviewing="">
+      <span className={`inline-flex items-center justify-end gap-1 font-medium whitespace-nowrap text-link ${className}`} title={label} data-status-reviewing="">
         <Loader2 size={12} className="shrink-0 animate-spin motion-reduce:animate-none" aria-hidden />
-        {t("agents.status.reviewing")}
+        {label}
       </span>
     );
   }
-  return <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`}>{t(`agents.status.${status}`)}</span>;
+  const label = t(`agents.status.${status}`);
+  return (
+    <span className={`font-medium whitespace-nowrap ${STATUS_COLOR[status]} ${className}`} title={label}>
+      {label}
+    </span>
+  );
 }
 
 /** Bars of a signal: more of them for a higher priority. */
@@ -327,6 +336,22 @@ export function quotaWindowPeriod(minutes: number | null): string {
   if (minutes % 1440 === 0) return `${minutes / 1440}d`;
   if (minutes % 60 === 0) return `${minutes / 60}h`;
   return `${minutes}m`;
+}
+
+/**
+ * Model pool a plan window belongs to, so Gemini and Claude/GPT limits stay on separate rows.
+ * @param name Window name reported by the CLI.
+ * @returns Pool label, or an empty string when the window is not model-specific.
+ */
+export function quotaModelLayer(name: string | null | undefined): string {
+  const n = (name ?? "").trim();
+  if (!n) return "";
+  if (/gemini/i.test(n)) return "Gemini";
+  if (/claude/i.test(n) && /gpt/i.test(n)) return "Claude / GPT";
+  if (/grok/i.test(n)) return "Grok";
+  const family = n.match(/opus|sonnet|haiku|fable/i)?.[0].toLowerCase();
+  if (family) return family[0]!.toUpperCase() + family.slice(1);
+  return /claude|gpt/i.test(n) ? n : "";
 }
 
 export function quotaWindowScopeLabel(minutes: number | null): string {
@@ -503,11 +528,13 @@ export function QuotaRing({
   quota,
   kind,
   model,
+  alignPeriods = false,
 }: {
   plan?: AgentPlan | null;
   quota?: Pick<AgentQuota, "state"> | null;
   kind?: AgentKind;
   model?: string;
+  alignPeriods?: boolean;
 }) {
   const { windows, entries, lowest, percent } = quotaRingWindows(plan, quota, kind, model);
   if (!entries.length) return null;
@@ -517,7 +544,7 @@ export function QuotaRing({
 
   return (
     <span
-      className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium tabular-nums"
+      className={`shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium tabular-nums ${alignPeriods ? "inline-grid grid-cols-2" : "inline-flex"}`}
       title={details}
       aria-label={details}
       data-quota-ring={String(primaryPct)}
@@ -529,7 +556,7 @@ export function QuotaRing({
         return (
           <span
             key={entry.period || String(idx)}
-            className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap ${tone}`}
+            className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap ${tone} ${alignPeriods ? (entry.kind && entry.kind !== "short" ? "col-start-2 w-19" : "col-start-1 w-19") : ""}`}
             data-quota-item={entry.kind ?? "limit"}
           >
             <svg className="size-3.5 shrink-0 -rotate-90" viewBox="0 0 18 18" aria-hidden>
@@ -550,7 +577,7 @@ export function QuotaRing({
             {entry.period && (
               <span
                 className={`rounded px-1 text-xs leading-4 ${
-                  entry.kind === "weekly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
+                  entry.kind === "weekly" || entry.kind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill font-normal text-dim"
                 }`}
               >
                 {entry.period}

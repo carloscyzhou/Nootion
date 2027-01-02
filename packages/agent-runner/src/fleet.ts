@@ -312,7 +312,10 @@ export class Fleet {
 
   private async maybeAutoUpdate(): Promise<void> {
     if (!this.opts.background || !this.startedRunnerHash || this.checkingUpdate || this.stopped) return;
-    const baseUrl = savedConnections(this.opts.home, this.dataDir)[0]?.baseUrl;
+    // A host whose agents all run as isolated accounts has no connection of its own, only its control channel.
+    const baseUrl =
+      savedConnections(this.opts.home, this.dataDir)[0]?.baseUrl ??
+      (this.opts.managedAccount ? undefined : readControlConfig(this.opts.home, this.dataDir)?.baseUrl);
     if (!baseUrl) return;
     this.checkingUpdate = true;
     try {
@@ -321,6 +324,7 @@ export class Fleet {
           baseUrl,
           runnerPath: installedRunnerPath(this.opts.home),
           startedHash: this.startedRunnerHash,
+          fetchFn: this.opts.fetchFn,
         }).catch(() => ({ updated: false, downloaded: false }));
         if (res.updated) {
           this.updatePending = true;
@@ -332,7 +336,7 @@ export class Fleet {
         }
       }
       if (!this.updatePending) return;
-      const busy = [...this.runners.values()].some((r) => r.isBusy);
+      const busy = [...this.runners.values()].some((r) => r.isBusy) || this.control?.isBusy;
       if (busy) return;
       this.say("All agents idle: restarting runner to apply update.");
       await restartAfterCleanup(() => this.stop(), (message) => this.say(message));

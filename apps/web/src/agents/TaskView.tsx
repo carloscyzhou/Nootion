@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 import {
   AlertTriangle,
@@ -12,12 +13,13 @@ import {
   FileDiff,
   FileText,
   HelpCircle,
+  Loader2,
   Pause,
   Play,
   UserPlus,
   type LucideIcon,
 } from "lucide-react";
-import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun } from "@nootion/shared";
+import { chosenModel, leftOrHalf, LOW, runFor, t, type AgentInfo, type AgentTaskInfo, type AgentTaskRun, type AgentToolUse } from "@nootion/shared";
 import { Avatar } from "../components/Avatar";
 import { ErrorText } from "../components/ui";
 import { Badge } from "../ui/badge";
@@ -37,6 +39,7 @@ import {
   STEPS,
   stepStates,
   testText,
+  spacePath,
   useAgentAction,
   useAgentSpace,
 } from "./data";
@@ -55,7 +58,8 @@ import { useMobileHeader } from "./mobileHeader";
 import { RichText } from "./RichText";
 import { Section } from "./Split";
 import { TaskCollabPane } from "./TaskCollabPane";
-import { ProgressSection } from "./ToolLog";
+import { ProgressSection, TaskToolSlice, toolsForRound } from "./ToolLog";
+import { api } from "../lib/api";
 import { UsageTable, usageText, withRest } from "./Usage";
 
 export function TaskView({ task }: { task: AgentTaskInfo }) {
@@ -97,6 +101,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
   const detailsBody = (
     <div className="@container space-y-5">
       <div className="space-y-3 empty:hidden">
+        <HandingOver task={task} asked={patch.isPending ? patch.variables?.body : undefined} />
         <Invitations task={task} />
         {task.status === "paused" && task.paused && (
           <Notice tone="amber" icon={Pause} data={{ "data-paused": "" }}>
@@ -154,7 +159,7 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
             <Part title={t("agents.task.rounds")} data="rounds">
               <ul className="divide-y divide-line">
                 {task.rounds.map((r) => (
-                  <RoundRow key={r.round} round={r} />
+                  <RoundRow key={r.round} task={task} round={r} />
                 ))}
               </ul>
             </Part>
@@ -362,8 +367,8 @@ export function TaskView({ task }: { task: AgentTaskInfo }) {
       <div className="hidden min-h-0 flex-1 overflow-hidden @4xl:grid @4xl:grid-cols-[minmax(0,1fr)_25rem] @6xl:grid-cols-[minmax(0,1fr)_28rem]">
         <div className="ag-scroll min-h-0 overflow-y-auto overscroll-contain px-5 py-5 @6xl:px-7">{detailsBody}</div>
         <section className="flex min-h-0 flex-col overflow-hidden border-l border-line bg-card/55 pt-4" aria-label={t("agents.collab.exchanges")}>
-          <h2 className="mb-3 shrink-0 px-4 text-sm font-semibold tracking-tight text-ink">{t("agents.collab.exchanges")}</h2>
-          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} hideLatestProcess={showProgress} />
+          <h2 className={`mb-3 shrink-0 px-4 ${headingClass}`}>{t("agents.collab.exchanges")}</h2>
+          <TaskCollabPane key={task.id} task={task} sendBack={sendBack} onSentBack={() => setSendBack(0)} />
         </section>
       </div>
 
@@ -464,8 +469,16 @@ function currentReviewers(task: AgentTaskInfo, agents: AgentInfo[]) {
 }
 
 /** One execution round. The summary stays on one line until opened. */
-function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[number] }) {
+function RoundRow({ task, round }: { task: AgentTaskInfo; round: NonNullable<AgentTaskInfo["rounds"]>[number] }) {
+  const { spaceId } = useAgentSpace();
   const [open, setOpen] = useState(false);
+  const toolsQuery = useQuery({
+    queryKey: ["agents", spaceId, "task-tools", task.id],
+    queryFn: () => api<{ tools: AgentToolUse[] }>(spacePath(spaceId, `/tasks/${task.id}/tools`)),
+    enabled: open,
+  });
+  const knownTools = toolsQuery.data?.tools ?? task.activity?.tools ?? [];
+  const tools = toolsForRound(knownTools, round, task.rounds ?? []);
   return (
     <li className="py-1 text-xs">
       <button
@@ -490,8 +503,8 @@ function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[numbe
       </button>
       {open && (
         <div className="space-y-1.5 px-6 pb-2 text-dim" data-task-round-detail={round.round}>
-          {round.agentName && <p className="text-ink">{round.agentName}</p>}
-          {round.resultSummary && <p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p>}
+          {round.agentName && <p className="truncate text-ink" title={round.agentName}>{round.agentName}</p>}
+          {round.resultSummary && <Clamp max={120}><p className="whitespace-pre-wrap text-ink [overflow-wrap:anywhere]">{round.resultSummary}</p></Clamp>}
           {round.reviewComment && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.reviewComment}</p>}
           {round.testResult && <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">{round.testResult}</p>}
           <p className="tabular-nums">
@@ -505,6 +518,15 @@ function RoundRow({ round }: { round: NonNullable<AgentTaskInfo["rounds"]>[numbe
                 </li>
               ))}
             </ul>
+          )}
+          {toolsQuery.isError ? (
+            <button type="button" className="h-8 text-xs text-bad" onClick={() => void toolsQuery.refetch()}>
+              {toolsQuery.error.message} {t("agents.chat.retry")}
+            </button>
+          ) : toolsQuery.isPending && !knownTools.length ? (
+            <div className="h-8 animate-pulse text-xs text-dim motion-reduce:animate-none">{t("common.loading")}</div>
+          ) : (
+            <TaskToolSlice task={task} tools={tools} steps={[]} active={isAtWork(task) && round === task.rounds?.at(-1)} />
           )}
         </div>
       )}
@@ -603,6 +625,9 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
       ? t("agents.task.budget.space")
       : t("agents.task.budget.by", { name: task.tokenBudgetBy.name ?? t("agents.someone") });
   const ranBy = task.ran && allAgents.find((a) => a.id === (task.assigneeAgentId ?? task.lastSubmittedByAgentId));
+  const ranName = (run: { model: string; effort: string }) => (ranBy ? runsWith({ tuning: ranBy.tuning, ...run }) : "");
+  const ranSet = ranBy ? runFor(ranBy, { ...task, dependsOnCount: task.dependsOn.length, mode: "implement" }) : null;
+  const ranDiffers = !!(task.ran && ranBy && ranSet && isAtWork(task) && !task.ran.saves && !ranSet.saves && ranName(ranSet) !== ranName(task.ran));
   const pr = task.prUrl && /^https?:/.test(task.prUrl) ? task.prUrl : null;
 
   return (
@@ -637,7 +662,7 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             <EffortPicker agent={run} usual={usual?.effort} task={size} disabled={fixed} onChange={update} className={CELL_PICKER} />
           </Property>
         )}
-        {task.ran && ranBy && (
+        {ranDiffers && task.ran && ranBy && (
           <Property label={t("agents.task.ran")}>
             <Ran task={task} ran={task.ran} agent={ranBy} />
           </Property>
@@ -653,11 +678,12 @@ function Properties({ task, canEdit, update }: { task: AgentTaskInfo; canEdit: b
             <ProjectPicker bare arrow className={CELL_PICKER} disabled={fixed} value={projectId} onChange={(id) => update({ projectId: id })} />
           </Property>
         )}
-        <Property label={t("agents.task.usage")}>
-          <span className="truncate tabular-nums" title={task.tokensUsed.toLocaleString()}>
-            {used}
-          </span>
-        </Property>
+        {/* Told by agent and in total below, once there is any. */}
+        {!task.tokensUsed && (
+          <Property label={t("agents.task.usage")}>
+            <span className="truncate tabular-nums">{used}</span>
+          </Property>
+        )}
         <Property label={t("agents.task.budget")} aside={limitBy}>
           <Picker
             bare
@@ -747,6 +773,23 @@ const Property = ({ label, aside, children }: { label: string; aside?: string; c
     <dd className="mt-1 flex h-8 min-w-0 items-center text-sm font-medium text-ink">{children}</dd>
   </div>
 );
+
+/** Shown from the click until the next agent has taken over. */
+function HandingOver({ task, asked }: { task: AgentTaskInfo; asked: unknown }) {
+  const { allAgents } = useAgentSpace();
+  const to = (asked as { assigneeAgentIds?: string[] } | undefined)?.assigneeAgentIds;
+  const chosen = to?.find((id) => id !== task.assigneeAgentId);
+  const sending = chosen && task.assigneeAgentId ? allAgents.find((a) => a.id === chosen)?.name : undefined;
+  const waiting = task.status === "handoff_pending" ? task.pendingHandoffToName : null;
+  if (!sending && !waiting) return null;
+  const text = sending ? t("agents.chat.switching", { name: sending }) : t("agents.handoff.waiting", { name: waiting! });
+  return (
+    <div role="status" className={`${cardClass} flex h-12 min-w-0 items-center gap-2.5 px-4 text-sm font-medium text-ink`} data-handing-over={sending ? "sending" : "waiting"}>
+      <Loader2 size={16} className="shrink-0 animate-spin text-accent motion-reduce:animate-none" aria-hidden />
+      <span className="min-w-0 truncate" title={text}>{text}</span>
+    </div>
+  );
+}
 
 /** From whom to whom it went, and what went with it: whoever goes on reads this, not all that was before. */
 function Handoff({ task }: { task: AgentTaskInfo }) {
@@ -862,12 +905,14 @@ function SwitchAgent({ task }: { task: AgentTaskInfo }) {
     .filter((a) => a.id !== task.assigneeAgentId && a.scope !== "conversation" && !a.parentAgentId && !a.paused && a.status !== "offline" && leftOrHalf(a) > LOW)
     .sort((a, b) => leftOrHalf(b) - leftOrHalf(a));
   if (!others.length) return null;
+  const goingTo = others.find((a) => a.id === (act.variables?.body as { assigneeAgentIds?: string[] } | undefined)?.assigneeAgentIds?.[0])?.name;
   return (
     <div className="mt-3 flex justify-center" data-switch-agent>
       <button type="button" ref={trigger} aria-haspopup="dialog" aria-expanded={open} disabled={act.isPending}
         className="h-9 max-w-full truncate rounded-lg bg-fill px-3 text-sm font-medium text-ink hover:bg-fill-hover focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
         onClick={() => setOpen(!open)}>
-        {t("agents.handoff.switchTo")}
+        {act.isPending && <Loader2 size={14} className="mr-1.5 inline animate-spin text-accent motion-reduce:animate-none" aria-hidden />}
+        {act.isPending && goingTo ? t("agents.chat.switching", { name: goingTo }) : t("agents.handoff.switchTo")}
       </button>
       {open && (
         <Popover anchor={trigger.current} width={CASCADE_POPOVER_WIDTH} onClose={close}>

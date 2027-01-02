@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { ChildProcess } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RunnerCommandInfo, RunnerCommandUpdateInput } from "@nootion/shared";
+import { runnerWorkspaceConfigSchema, type RunnerCommandInfo, type RunnerCommandUpdateInput } from "@nootion/shared";
 import {
   clearCliVersionCache,
   classifyCliInstallFailure,
@@ -21,7 +21,8 @@ import { bindPersonalRunner, claimPersonalRunner, extractAuthUrl, PersonalRunner
 import { Fleet } from "../src/fleet.js";
 import { cliEnvForAccount, createAccount, deleteAccount, getAccount, listAccounts, updateAccount } from "../src/accounts.js";
 import { savedConnections } from "../src/connect.js";
-import { currentWorkspaceConfig, explicitSpaceProject, inspectWorkDir, setWorkDir } from "../src/projects.js";
+import { cloneRepository, currentWorkspaceConfig, explicitSpaceProject, inspectWorkDir, saveWorkDir, setWorkDir } from "../src/projects.js";
+import { execFileSync } from "node:child_process";
 import { chatDirectory } from "../src/runner.js";
 
 let home: string;
@@ -1006,6 +1007,44 @@ describe("Clean new bind, host account scan/adopt, web workdir & space chat isol
     expect(fs.readFileSync(path.join(next, "Nootion", "note"), "utf8")).toBe("original");
     expect(fs.existsSync(leftover)).toBe(false);
     expect(fs.readFileSync(path.join(next, "Nootion-Chats", "chat.md"), "utf8")).toBe("conversation");
+  });
+
+  it("uses the working directory itself when it is already the project checkout", () => {
+    const checkout = path.join(home, "Nootion");
+    fs.mkdirSync(checkout, { recursive: true });
+    execFileSync("git", ["init"], { cwd: checkout, stdio: "ignore" });
+    execFileSync("git", ["remote", "add", "origin", "https://github.com/carloscyzhou/Nootion.git"], { cwd: checkout, stdio: "ignore" });
+    saveWorkDir(home, checkout);
+    const found = cloneRepository(home, { owner: "carloscyzhou", repo: "Nootion", cloneUrl: "https://github.com/carloscyzhou/Nootion.git" });
+    expect(found).toBe(path.resolve(checkout));
+    expect(fs.existsSync(path.join(checkout, "Nootion"))).toBe(false);
+    expect(currentWorkspaceConfig(home).checkoutDir).toBe(path.resolve(checkout));
+    expect(currentWorkspaceConfig(home).checkoutDirs).toEqual([path.resolve(checkout)]);
+  });
+
+  it("lists each project checkout under a parent working directory", () => {
+    const root = path.join(home, "GitHub");
+    const nootion = path.join(root, "Nootion");
+    const other = path.join(root, "Other");
+    for (const dir of [nootion, other]) {
+      fs.mkdirSync(dir, { recursive: true });
+      execFileSync("git", ["init"], { cwd: dir, stdio: "ignore" });
+    }
+    saveWorkDir(home, root);
+    const ws = currentWorkspaceConfig(home);
+    expect(ws.cloneRoot).toBe(path.resolve(root));
+    expect(ws.checkoutDir).toBeNull();
+    expect(ws.checkoutDirs).toEqual([path.resolve(nootion), path.resolve(other)].sort((a, b) => a.localeCompare(b)));
+    expect(ws.checkoutDirs?.some((dir) => dir.endsWith(`${path.sep}Nootion${path.sep}Nootion`))).toBe(false);
+  });
+
+  it("reports no more checkouts than the server takes in a heartbeat", () => {
+    const root = path.join(home, "GitHub");
+    for (let i = 0; i < 60; i++) fs.mkdirSync(path.join(root, `repo-${i}`, ".git"), { recursive: true });
+    saveWorkDir(home, root);
+    const ws = currentWorkspaceConfig(home);
+    expect(ws.checkoutDirs).toHaveLength(50);
+    expect(runnerWorkspaceConfigSchema.safeParse(ws).success).toBe(true);
   });
 
   it("shares one working directory across chats and still honours an explicit directory", () => {

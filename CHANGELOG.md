@@ -12,6 +12,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- AI agents: on a phone a conversation opens on its newest messages, not on its tasks, and is found again where it was left.
+  What agents discuss with each other stands where it took place. A task's messages end at the bottom, above the message
+  box. Handing a task on shows at once that it is under way, and a task made in a conversation gets only the pictures and
+  files it needs.
+- AI agents: the accounts page also holds editing a CLI's model and effort, terminal access, MCP, chat agents and archived
+  CLIs, in place of the CLI list of the sidebar. Limits are told per model, and a computer's working directory shows each
+  project checkout, to copy.
+- The client update reminder is one compact row, with refresh and the unsaved-work warning. Installed skills can be searched, and `@` in a composer names a skill for that turn.
+- AI agents: a task's details keep the live steps and the one expandable round list on the left; the right pane is the
+  collaboration messages only. Changing the assignee, model or thinking effort of a running task hands it on at once, and a
+  refusal leaves the card as it was. File changes show added and removed lines, and the commit list keeps only the commits
+  that task recorded.
 - AI agents: a project opens on its conversations, which come before the board. Long lists scroll in place and load more by
   themselves, without "Show all"; what they were narrowed down to is kept.
 
@@ -24,6 +36,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- AI agents: the runner of a computer whose agents all run as separate accounts updates itself again. It looked for the
+  server among its own agents, had none, and never checked. It waits for sign-ins and CLI installs to end first.
 - AI agents: choosing a model brings its thinking effort along instead of leaving it blank. In the settings of a project nothing
   overlaps any more and members show by name; the short fields of a memory entry share one row.
 - AI agents: a task that named no reviewer was given to any other agent there when it was submitted. Whoever gave the task

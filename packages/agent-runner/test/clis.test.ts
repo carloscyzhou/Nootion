@@ -106,6 +106,10 @@ describe("command lines of several makers", () => {
     const tune = { model: "some-model", effort: "high" };
     const args = (kind: string) => invocation(kind, "work", "Do it", "/wt", home, tune).args.join(" ");
     expect(args("codex")).toMatch(/^exec --model some-model -c model_reasoning_effort="high" --cd/);
+    expect(invocation("codex", "work", "Do it", "/wt", home, tune, "thread-id").args).toEqual([
+      "exec", "--model", "some-model", "-c", 'model_reasoning_effort="high"',
+      "--cd", "/wt", "--sandbox", "danger-full-access", "resume", "--json", "thread-id", "Do it",
+    ]);
     expect(args("claude-code")).toMatch(/^--model some-model --effort high -p Do it/);
     expect(args("antigravity")).toMatch(/^--model some-model --effort high -p Do it/);
     expect(args("opencode")).toMatch(/^run --model some-model --variant high Do it/);

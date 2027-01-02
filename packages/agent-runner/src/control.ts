@@ -325,6 +325,7 @@ export interface PersonalRunnerControlOptions {
 export class PersonalRunnerControl {
   private readonly handled = new Set<string>();
   private readonly activeLogins = new Map<string, ActiveLoginSession>();
+  private executing = 0;
   private stopped = false;
   private heartbeatTimer: NodeJS.Timeout | null = null;
   private cliCheckTimer: NodeJS.Timeout | null = null;
@@ -338,6 +339,11 @@ export class PersonalRunnerControl {
   constructor(private readonly opts: PersonalRunnerControlOptions) {
     // Another account can replace the shared bundle before this process restarts.
     this.startedHash = opts.startedRunnerHash ?? sha256File(installedRunnerPath(opts.home)) ?? "";
+  }
+
+  /** A sign-in or a command (such as a CLI install) is under way: a restart now would cut it off. */
+  get isBusy(): boolean {
+    return this.executing > 0;
   }
 
   private get fetchFn(): typeof fetch {
@@ -516,6 +522,7 @@ export class PersonalRunnerControl {
   async dispatchCommand(cmd: RunnerCommandInfo): Promise<void> {
     if (this.handled.has(cmd.id)) return;
     this.handled.add(cmd.id);
+    this.executing++;
     try {
       await this.executeCommand(cmd);
     } catch (err) {
@@ -523,6 +530,8 @@ export class PersonalRunnerControl {
         status: "failed",
         error: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      this.executing--;
     }
   }
 

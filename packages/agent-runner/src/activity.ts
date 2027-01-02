@@ -511,12 +511,43 @@ export const watchStream = (cwd: string, onActivity: OnActivity) =>
     for (const tool of event ? toolsIn(event, cwd) : []) onActivity(tool);
   });
 
+/** One public progress piece: protocol deltas append, snapshots replace the same segment. */
+type SaidPiece = { id: string; text: string; kind: "delta" | "snapshot" | "grok"; stamped?: boolean };
+
+/** Buffered public progress for the sentence between two tools. `published` is how far of a Grok sentence is already shown. */
+type SaidBuf = { id: string; text: string; kind: SaidPiece["kind"] | ""; grokParts: { text: string; stamped: boolean }[]; published: number };
+
+const emptySaid = (): SaidBuf => ({ id: "", text: "", kind: "", grokParts: [], published: 0 });
+
+/**
+ * Rebuilds a Grok sentence from `--include-partial-messages`: incremental deltas, then the whole message.
+ * A trailing whole message equals the join of the pieces before it; a final echo may omit `timestamp_ms`.
+ * @param parts Assistant texts of the current Grok sentence, in arrival order.
+ * @returns The sentence to keep for this segment.
+ */
+function grokSaidText(parts: { text: string; stamped: boolean }[]): string {
+  let kept = parts;
+  while (kept.length >= 2 && !kept.at(-1)!.stamped && kept.at(-1)!.text === kept.at(-2)!.text) kept = kept.slice(0, -1);
+  // Once only: what is left are the deltas, which may repeat each other. A sentence told in one delta has its whole message just after.
+  // A later snapshot that starts with the join of the pieces before it is the same sentence growing, not a second copy.
+  const deltas = kept.slice(0, -1);
+  const joined = deltas.map((part) => part.text).join("");
+  const last = kept.at(-1)?.text ?? "";
+  if (deltas.length && joined && (last === joined || last.startsWith(joined))) kept = [kept.at(-1)!];
+  return kept.map((part) => part.text).join("");
+}
+
+/** Checklist lines only: the next public sentence must start a new segment, or it is glued onto the last step. */
+function checklistOnly(text: string): boolean {
+  return Boolean(text.trim()) && !text.replace(/^\s*[-*] \[[ xX]\] .*$/gm, "").trim();
+}
+
 /** What an agent writes in an event, by the message it is part of: Claude Code tells a text whole, Antigravity in pieces. */
-function textIn(event: Event): { id: string; text: string } | null {
+function textIn(event: Event): SaidPiece | null {
   if (event.type === "item.completed") {
     const item = record(event.item);
     if (item.type === "agent_message" && typeof item.text === "string" && item.phase !== "final_answer") {
-      return { id: String(item.id ?? ""), text: item.text };
+      return { id: String(item.id ?? ""), text: item.text, kind: "snapshot" };
     }
   }
   if (event.type === "assistant") {
@@ -526,11 +557,41 @@ function textIn(event: Event): { id: string; text: string } | null {
       .filter((c) => c.type === "text" && typeof c.text === "string")
       .map((c) => c.text)
       .join("\n");
-    return text ? { id: String(message.id ?? ""), text } : null;
+    if (!text) return null;
+    // Grok assistant lines have no message id: partial deltas and the whole sentence share this shape.
+    if (!message.id) return { id: "", text, kind: "grok", stamped: event.timestamp_ms != null };
+    return { id: String(message.id), text, kind: "snapshot" };
   }
   const step = record(event.step_update);
   if (event.event !== "step_update" || step.step_type !== "agent_response" || typeof step.text_delta !== "string") return null;
-  return { id: `step-${step.step_index}`, text: step.text_delta };
+  return { id: `step-${step.step_index}`, text: step.text_delta, kind: "delta" };
+}
+
+/**
+ * Merges one protocol piece into the current public-progress segment.
+ * `text_delta` always appends; a snapshot replaces that segment; Grok keeps every fragment so a trailing whole message can be recognized, and `published` hides the prefix already shown.
+ * Tool boundaries clear the buffer so the next sentence is a new entry. Replay of a new watcher keeps the same said ids.
+ * @param said Current segment buffer.
+ * @param next Newly arrived delta, snapshot, or Grok piece.
+ * @returns Updated segment buffer.
+ */
+function mergeSaid(said: SaidBuf, next: SaidPiece): SaidBuf {
+  if (next.kind === "grok") {
+    const piece = { text: next.text, stamped: next.stamped !== false };
+    // A snapshot of the same checklist message replaces the held list. A later sentence starts a new segment.
+    if (said.kind === "grok" && checklistOnly(said.text)) {
+      const checklistAt = next.text.search(/^[-*] \[[ xX]\] /m);
+      if (checklistAt > 0) return { id: "", text: grokSaidText([piece]), kind: "grok", grokParts: [piece], published: 0 };
+      if (checklistAt < 0) return { id: "", text: next.text, kind: "grok", grokParts: [piece], published: 0 };
+    }
+    const grokParts = said.kind === "grok" ? [...said.grokParts, piece] : [piece];
+    const published = said.kind === "grok" ? said.published : 0;
+    return { id: "", text: grokSaidText(grokParts).slice(published), kind: "grok", grokParts, published };
+  }
+  const sameSegment = Boolean(said.text) && Boolean(next.id) && next.id === said.id && said.kind === next.kind;
+  if (!sameSegment) return { id: next.id, text: next.text, kind: next.kind, grokParts: [], published: 0 };
+  if (next.kind === "delta") return { ...said, text: said.text + next.text };
+  return { ...said, text: next.text };
 }
 
 /**
@@ -544,14 +605,18 @@ export const watchToolStream = (
   logDir?: string,
 ) => {
   let geminiTurn = 0;
-  let said = { id: "", text: "" };
+  let said = emptySaid();
   /** Each published sentence needs its own id: Grok assistant events have no message id, and a reused id would overwrite the previous thought. */
   let saidSeq = 0;
+  /** Opening sentence already shown with a checklist, so a later snapshot of the same message is not published twice. */
+  let lastPublished = "";
   function publishProgress(aside: string) {
     const { text: clean } = sanitizeAgentText(aside, AGENT_TOOL_USE_LIMITS.maxOutputChars);
+    said = emptySaid();
+    if (!clean || clean === lastPublished) return;
+    lastPublished = clean;
     saidSeq += 1;
     onActivity({ id: `said-${saidSeq}`.slice(0, 128), name: "Thinking", what: clean.split("\n").find((l) => l.trim())?.trim().slice(0, 120) ?? "", status: "success", outputState: "captured", output: clean });
-    said = { id: "", text: "" };
   }
   return lineReader((line) => {
     const event = grokEvent(parse(line));
@@ -560,19 +625,23 @@ export const watchToolStream = (
     const own = !event.parent_tool_use_id;
     if (event.type === "tool_use") geminiTurn++;
     const text = !own ? null : event.type === "message" && event.role === "assistant" && typeof event.content === "string"
-      ? { id: `gemini-${geminiTurn}`, text: event.content }
+      ? { id: `gemini-${geminiTurn}`, text: event.content, kind: "delta" as const }
       : textIn(event);
     if (text) {
-      said = text.id && text.id === said.id ? { id: said.id, text: said.text + text.text } : text;
+      said = mergeSaid(said, text);
       const plan = planFromText(said.text);
       if (plan) {
         onActivity(plan);
         // The sentence before a checklist is complete even when the list is streaming.
         const start = said.text.search(/^[-*] \[[ xX]\] /m);
         if (start > 0 && said.text.slice(0, start).trim()) {
-          const remaining = { ...said, text: said.text.slice(start) };
+          const checklist = said.text.slice(start);
+          const held = said;
           publishProgress(said.text.slice(0, start).trim());
-          said = remaining;
+          // Keep the checklist for later plan updates, but drop the sentence so the next public line is its own thought.
+          said = held.kind === "grok"
+            ? { id: "", text: checklist, kind: "grok", grokParts: [{ text: checklist, stamped: true }], published: 0 }
+            : { ...held, text: checklist, published: held.published + start };
         }
       }
       // Explicit public commentary can be shown immediately, even without another tool.
@@ -931,8 +1000,11 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
     }
     if (event.usage && typeof event.usage === "object") {
       const u = readUsage(event.usage);
-      const ctx = readContextTokens(event.usage);
       const limit = readContextLimit(event) ?? readContextLimit(event.usage);
+      if (limit) lastKnownLimit = limit;
+      // A result's usage is the whole run. It is not the latest turn's window occupancy.
+      const rawCtx = event.type === "result" ? 0 : readContextTokens(event.usage);
+      const ctx = rawCtx > 0 && (!lastKnownLimit || rawCtx <= lastKnownLimit) ? rawCtx : 0;
       if (u.tokens || ctx || limit) onProgress({ ...(u.tokens ? { tokens: u.tokens, inputTokens: u.inputTokens, outputTokens: u.outputTokens } : {}), ...(ctx ? { contextTokens: ctx } : {}), ...(limit ? { contextLimit: limit } : {}) });
     }
     if (event.event === "init") {
@@ -962,9 +1034,10 @@ export function watchRun(onProgress: (p: RunProgress) => void) {
     const usage = record(message.usage ?? step.usage);
     const id = message.id ?? step.step_index;
     const isOwnAssistant = event.type === "assistant" && !event.parent_tool_use_id;
-    const ctx = isOwnAssistant || event.event === "step_update" ? readContextTokens(usage) : 0;
+    const rawCtx = isOwnAssistant || event.event === "step_update" ? readContextTokens(usage) : 0;
     const limit = readContextLimit(usage) ?? readContextLimit(step);
     if (limit) lastKnownLimit = limit;
+    const ctx = rawCtx > 0 && (!lastKnownLimit || rawCtx <= lastKnownLimit) ? rawCtx : 0;
     if (id === undefined || typeof usage.output_tokens !== "number") {
       if (ctx > 0 || limit) {
         onProgress({ ...(ctx > 0 ? { contextTokens: ctx } : {}), ...(limit ? { contextLimit: limit } : {}) });
@@ -1085,7 +1158,9 @@ export function asOneAnswer(stdout: string): string {
     const last = [...assistants].reverse().find((e) => e.timestamp_ms == null) ?? assistants.at(-1);
     const answer = last ? textOf(last).trim() : "";
     if (end && answer) {
-      return JSON.stringify(events.map((e) => (e === end ? { ...e, result: answer } : e)));
+      const hadToolCalls = events.some((e) => e.type === "tool_call");
+      // Grok result.usage sums every model call in the session. It is not the current window occupancy.
+      return JSON.stringify(events.map((e) => (e === end ? { ...e, result: answer, ...(hadToolCalls ? { cumulativeUsageOnly: true } : {}) } : e)));
     }
   }
   return JSON.stringify(

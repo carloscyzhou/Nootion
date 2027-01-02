@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { CheckCircle2, Folder, Layers } from "lucide-react";
+import { CheckCircle2, ChevronRight, Folder, Layers } from "lucide-react";
 import { AGENT_KINDS, t, type AgentInfo } from "@nootion/shared";
 import { Modal } from "../components/ui";
 import { agentsOf, useAgentBoard } from "./data";
@@ -8,6 +8,30 @@ import { Pane, PaneBody, Section } from "./Split";
 
 /** External MCP conversation connection (CLI accounts are managed exclusively under Personal Runners). */
 export type ConnectWay = "chat";
+
+/** One-line MCP entry: the server address and the join instruction open only when asked. */
+export function McpAccessRow({ projectId }: { projectId: string | null }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="overflow-hidden rounded-2xl bg-card ring-1 ring-line" data-mcp-access>
+      <button
+        type="button"
+        className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+        aria-expanded={open}
+        onClick={() => setOpen((v) => !v)}
+        data-mcp-toggle
+      >
+        <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${open ? "rotate-90" : ""}`} />
+        <span className="min-w-0 flex-1 truncate">{t("agents.quota.mcp")}</span>
+      </button>
+      {open && (
+        <div className="space-y-3 border-t border-line px-4 py-3">
+          <JoinByChat projectId={projectId} />
+        </div>
+      )}
+    </div>
+  );
+}
 
 /** Connects an external conversation via MCP (legacy standalone "from CLI" entry removed in favor of Runner management). */
 export function ConnectAgentsDialog({ projectId, onClose }: { first?: ConnectWay; projectId: string | null; onClose: () => void }) {

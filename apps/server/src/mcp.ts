@@ -41,6 +41,7 @@ import {
   SKILL_RULES,
   skillCacheDirName,
   skillFilesIn,
+  skillMatchesQuery,
   type SkillInfo,
   MEMORY_SCOPES,
   MEMORY_STATUSES,
@@ -167,7 +168,7 @@ Working with other agents. When the person asks this conversation to connect to 
 - To listen: call agent_wait; when it answers with idle: true (nothing to do), NEVER output any status message to the person (no "still listening" / "no new tasks") — call agent_wait again immediately and silently, until they tell you to stop. With a task: task_claim, context_pack, the work itself, task_update_progress with steps (after each, and at least every 5 minutes), task_submit, then agent_wait again. Asked to review: task_review.
 - A question that must be answered: message_send with kind "question", in a line or two, with options, the one you recommend, and default_action: what you do if nobody answers before timeout_sec. It goes to whoever gave you the task, and on to someone else when they aren't there; go on with what doesn't depend on it, and call agent_wait for the answer. Asked yourself (questions in agent_wait): answer at once with reply_to_id, before anything else; if only your person can say, ask them now.
 - Other services of your person (their connectors, when they have any): connector_list tells which and what they do, connector_call uses them, connector_add connects a new MCP server, connector_update changes or disables one, connector_check refreshes its tools, and connector_delete removes one when your person asks.
-- Reusable skills of your person: skill_list tells which skills are available, skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
+- Reusable skills of your person: skill_list tells which skills are available (optional query and tag), skill_get reads a skill's full instructions, skill_add creates a new one, skill_update changes it or turns it off and on, skill_delete removes it, and skill_import_url imports one from a URL (e.g. a GitHub or raw Markdown/SKILL.md link) when your person sends one.
 - Giving out work. ${DISPATCH_RULES}
 - Existing tasks come first. Look them up with task_list or task_get before task_create. Paused: task_resume. Done, and the original requirements were not met: task_rework (same card, new round). New work that builds on a finished card: task_continue. Still open and the requirements changed: task_steer. In review: task_review, not a new card.
 - Conversations & shared memory: use \`chat_list\` (filter by \`project_id\`, search \`query\`, include archived) and \`chat_read\` (paginated with \`before_seq\`/\`after_seq\`, or a partial reference with \`ref\`: \`summary\`, \`recent\` + \`turns\`, or \`messages\` + \`message_ids\`) to inspect conversation history you can view: your own chats, including those without a project, and shared project chats of others (read-only & sanitized). A quote from here keeps the selected message and up to 5 earlier visible ones; \`chat_read\` with those \`message_ids\` returns that range. Others' non-project chats stay hidden. Use \`project_memory\` to read a project's "Current progress & TODO" (当前进度与待办) card together with its shared memory entries.
@@ -1189,17 +1190,18 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
       "skill_list",
       {
         title: "List reusable skills",
-        description: `Reusable skills defined by your person for all agents: ${skills.map((s) => s.name).join(", ")}. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
+        description: `Reusable skills defined by your person for all agents: ${skills.map((s) => s.name).join(", ")}. Pass query to search by name, description or tag. Call skill_get with a skill name to load its full instructions whenever relevant to your task.`,
         inputSchema: {
+          query: z.string().max(80).optional().describe("Search name, description or tags."),
           tag: z.string().max(40).optional().describe("Optional tag filter."),
           disabled: z.boolean().optional().describe("Also those that are turned off."),
         },
         annotations: read,
       },
-      async ({ tag, disabled }) => {
+      async ({ query, tag, disabled }) => {
         const { skills: list } = await call<SkillsResponse>("GET", disabled ? "/skills?all=1" : "/skills");
         const needle = tag?.trim().toLowerCase();
-        const filtered = list.filter((s) => !needle || s.tags.some((x) => x.toLowerCase() === needle));
+        const filtered = list.filter((s) => (!needle || s.tags.some((x) => x.toLowerCase() === needle)) && skillMatchesQuery(s, query ?? ""));
         return json(filtered.map(skillFacts));
       },
     );
@@ -1446,7 +1448,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     .array(z.string().min(1).max(64))
     .max(AGENT_MAX_FILES)
     .optional()
-    .describe("Pictures and files that go with it: ids from file_upload, of files you were given, or of files of pages of the space.");
+    .describe("Pictures and files that go with it, only those it needs: ids from file_upload, of files you were given, or of files of pages of the space.");
   const CUT_SHORT = "… (whole: context_pack)";
   const taskModelParam = z.string().max(120).optional().describe("For this task only: the model, as agent_list's tuning names it. Left out: as its agent is set. A dearer one only when the person asked.");
   const taskEffortParam = z.string().max(30).optional().describe("For this task only: how hard it thinks. Left out: as its agent is set.");
@@ -1551,7 +1553,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "List runner accounts",
       description:
-        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Claude Code accounts use kind claude-code. Never includes keys, tokens, passwords, or local paths. API-key and gateway accounts have no ChatGPT or Claude subscription windows. Installation, login, API-key and gateway login, the single working directory with automatic measurement, permission and iCloud checks, and migration progress, runner update receipts, pause, delete, and quota floors stay with the person in Accounts & Quota.",
+        "Read-only, sanitized list of your person's CLI runner accounts across machines: status, masked handle, fingerprint, quota windows, and dispatch floors. Claude Code accounts use kind claude-code. Never includes keys, tokens, passwords, or local paths. API-key and gateway accounts have no ChatGPT or Claude subscription windows. Installation, login, API-key and gateway login, the single working directory with automatic measurement, permission and iCloud checks, and migration progress, runner update receipts, pause, delete, and quota floors stay with the person on the Accounts, quota and access page.",
       inputSchema: { space_id: spaceParam },
       annotations: read,
     },
@@ -1565,7 +1567,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_tools",
     {
       title: "List task tool calls",
-      description: "Retained task execution history by agent. Public progress, tool calls and per-run plans. Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
+      description: "Retained task execution history by agent, in event order. Public progress, tool calls and per-run plans. A tool update stays at its first report; a progress fragment updates its own thought; replaying the same ids does not duplicate. Prefer a small limit and summary for discovery, then tool_id for details. Use message_thread for exchanges and task_get for official steps.",
       inputSchema: {
         task_id: id("task"),
         tool_id: z.string().max(128).optional().describe("Optional specific tool record id."),
@@ -1594,7 +1596,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_files",
     {
       title: "List task changed files and commits",
-      description: "Lists modified files, git status, and recent commits in a task's workspace (or for a specific commit).",
+      description: "Lists modified files with added and removed line counts, and only the commits this task recorded. A commit outside that list is ignored.",
       inputSchema: {
         task_id: id("task"),
         commit: z.string().max(64).optional().describe("Optional commit hash to inspect."),
@@ -1624,7 +1626,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     "task_file",
     {
       title: "Read a task file and diff",
-      description: "Reads the current content and git diff of a specific file path in a task's workspace (or at a specific commit).",
+      description: "Reads the current content and git diff of a specific file path in a task's workspace. A commit counts only when this task recorded it.",
       inputSchema: {
         task_id: id("task"),
         path: z.string().min(1).max(500).describe("Relative file path inside the task workspace."),
@@ -1725,7 +1727,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Read a conversation's messages",
       description:
-        "Reads a conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations and your own chats without a project). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Queued messages are withheld until their turn, even by ID. Messages include files and page links; a linked task's result files are on task_get. A full read of an owned conversation includes allTasks, scoped to that conversation with or without a project. On owned conversations, chat_read returns compactionDriver (codex for native controls with a resumable thread, cli for provider-managed context). Chat metadata includes decisionMode (ask or autonomous; only the owner can change it) and contextTokens (latest-turn occupancy, null until reported), contextLimit (trusted model window, null when unknown), auto-compact mode and token settings to read (legacy character limits reset to automatic; Codex triggers native compaction before resume using measured tokens only, Claude Code, Grok Build and Antigravity manage their own windows), plus the live tool count while a reply is in progress; changing compact limits stays with the person. Do not treat cumulative usage as context occupancy. Plan-tool completions without a name are left out of that live trace so later tools keep showing. Owned conversation messages include the retained tool records and public progress thoughts in activity, without a record-count cap. Raw reasoning stays private. Long session rebuilds can use a portable summary and ten recent messages. Use selected IDs to verify source messages. A direct send jumps ahead of messages already in the queue; those queued messages stay and are answered after. An answer does not settle earlier messages that another agent never answered. Switching agent waits for the current reply. After that reply, or when the previous agent is idle, leftover unanswered messages move to the current agent. Failed CLI turns include an error summary. HTML gateway responses are summarized with the HTTP status when available. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
+        "Reads a conversation's metadata, summary, participating agents, and paginated historical messages (including archived conversations and your own chats without a project). Defaults to the latest messages; pass before_seq (nextBeforeSeq) to page backwards into older history or after_seq (nextAfterSeq) to fetch newer messages. For a partial reference, pass ref: summary (metadata and summary only), recent (last turns, default 3), or messages with message_ids. Queued messages are withheld until their turn, even by ID. Messages include files and page links; a linked task's result files are on task_get. A full read of an owned conversation includes allTasks, scoped to that conversation with or without a project. On owned conversations, chat_read returns compactionDriver (codex for native controls with a resumable thread, cli for provider-managed context). Chat metadata includes decisionMode (ask or autonomous; only the owner can change it) and contextTokens (latest-turn occupancy, null until reported or when the stored count is above contextLimit), contextLimit (trusted model window, null when unknown), auto-compact mode and token settings to read (legacy character limits reset to automatic; Codex triggers native compaction before resume using measured tokens only, Claude Code, Grok Build and Antigravity manage their own windows), plus the live tool count while a reply is in progress; changing compact limits stays with the person. Do not treat cumulative usage as context occupancy. A count above the window is reported as null and does not trigger auto-compact. Grok Build result usage sums every model call in the turn; after tool calls that sum is cleared and occupancy stays null until a single-call count is reported. Plan-tool completions without a name are left out of that live trace so later tools keep showing. Owned conversation messages include the retained tool records and public progress thoughts in activity, without a record-count cap. Raw reasoning stays private. Long session rebuilds can use a portable summary and ten recent messages. Use selected IDs to verify source messages. A direct send jumps ahead of messages already in the queue; those queued messages stay and are answered after. An answer does not settle earlier messages that another agent never answered. Switching agent waits for the current reply. After that reply, or when the previous agent is idle, leftover unanswered messages move to the current agent. Failed CLI turns include an error summary. HTML gateway responses are summarized with the HTTP status when available. Permissions match the web UI: other people's non-project chats are inaccessible and shared project chats are read-only & sanitized.",
       inputSchema: {
         chat_id: id("conversation"),
         limit: z.number().int().min(1).max(100).optional().describe("Maximum messages per page (default 30)."),
@@ -3531,7 +3533,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Update task",
       description:
-        "Approves a 'proposed' task ('todo'), gives a task to someone else, changes its priority, dependencies, pages, deadline, budget, or acceptance criteria, or cancels it: for conversations of the person whose task it is, and for the agent that gave it. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
+        "Approves a 'proposed' task ('todo'), gives a task to someone else, changes its priority, dependencies, pages, deadline, budget, model, thinking effort, or acceptance criteria, or cancels it: for conversations of the person whose task it is, and for the agent that gave it. While the task is running, a new assignee, model or effort hands it on at once (for the same agent, if it can start again now; else from its next start); a refusal leaves the card as it was. Agents cannot set 'in_review' or 'done' here: that takes task_submit, then task_review.",
       inputSchema: {
         task_id: id("task"),
         status: z.enum(AGENT_TASK_STATUSES).optional(),
@@ -3667,7 +3669,7 @@ function defineTools(call: Call, scope: TokenScope, define: (name: string, confi
     {
       title: "Fetch unread messages (inbox)",
       description:
-        "The messages you haven't read, oldest first, or all those since a cursor ('seq:42', message id, or ISO-8601 timestamp), and marks them read, unless mark_read is false. As an agent: those to you, or to everyone. As the person: what concerns them and their agents, notices of the system included. Never what you sent yourself: message_thread shows both sides. Use alongside SSE/WebSocket push for reconnect catch-up.",
+        "The messages you haven't read, oldest first, or all those since a cursor ('seq:42', message id, or ISO-8601 timestamp), and marks them read, unless mark_read is false. As an agent: those to you, or to everyone. After a chat handoff, a message reassigned to you is delivered again even if you already read it while it belonged to another agent. As the person: what concerns them and their agents, notices of the system included. Never what you sent yourself: message_thread shows both sides. Use alongside SSE/WebSocket push for reconnect catch-up.",
       inputSchema: {
         since: z.string().optional().describe("Cursor ('seq:N'), message id, or ISO-8601 timestamp; omit for unread messages."),
         limit: z.number().int().min(1).max(200).optional().describe("Max messages to return (default 50)."),

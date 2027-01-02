@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { chatTextLength, dispatch, evaluateChatAutoCompact, knownModelContextLimit, modelCatalog, modelContextLimit, type AgentChatContext, type AgentInfo } from "@nootion/shared";
 import { watchRun, type RunProgress } from "../src/activity.js";
 import { buildAnswerInvocation, buildChatInvocation } from "../src/adapters.js";
-import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress } from "../src/chat.js";
+import { asOne, buildChatFollowUp, buildChatPrompt, CHAT_WHOLE_CHARS, chatParts, lastThatFit, readChatAnswer, readTitle, replaySummary, summaryParts, takenTogether, toCompress, withFileIds } from "../src/chat.js";
 import { canResumeAnswer, defaultsOf } from "../src/clis.js";
 import { sendLinked } from "../src/files.js";
 
@@ -117,6 +117,11 @@ describe("what was said in a conversation", () => {
       evaluateChatAutoCompact({ mode: "off", chars: 500_000, messageCount: 50, contextTokens: 250_000, contextLimit: 258_400 }),
     ).toMatchObject({ mode: "off", enabled: false, nearThreshold: false, shouldCompact: false });
     expect(toCompress(msgs10, { autoCompactMode: "off", contextTokens: 250_000, contextLimit: 258_400 })).toBeNull();
+
+    // Cumulative usage above the window is not occupancy and must not force a compact.
+    expect(
+      evaluateChatAutoCompact({ mode: "custom", customThreshold: 100_000, customUnit: "tokens", chars: 26_000, messageCount: 10, contextTokens: 2_367_217, contextLimit: 500_000 }),
+    ).toMatchObject({ current: null, shouldCompact: false, nearThreshold: false });
 
     // 8. Emoji / surrogate-pair char counting matches SQLite LENGTH(body) (Unicode code points, not UTF-16 code units)
     const emoji300 = Array.from({ length: 7 }, (_, i) => ({ id: `e${i}`, seq: i + 1, fromType: "human" as const, senderName: "", body: "😀".repeat(300) }));
@@ -506,6 +511,13 @@ describe("referenced project conversations in chat prompts and follow-ups", () =
     expect(followUp).toContain("Auth Design");
     expect(followUp).toContain("Agreed on HttpOnly cookies.");
 
+    const named = {
+      ...baseCtx,
+      requestedSkills: [{ id: "sk1", name: "Code Review", description: "Review diffs", instructions: "Check tests." }],
+    };
+    expect(buildChatPrompt(named, { name: "agy", duty: "", message: msg, before: [] })).toContain("Check tests.");
+    expect(buildChatFollowUp(named, { id: "sess-1", seq: 0, told: prevTold }, { message: msg, before: [], keyOf })).toContain("Skills named for this turn");
+
     const partialPrompt = buildChatPrompt(
       {
         ...baseCtx,
@@ -521,4 +533,16 @@ describe("referenced project conversations in chat prompts and follow-ups", () =
     expect(partialPrompt).toContain("chat_id: ref-msg; selected messages (1); read-only shared; agents: antigravity");
     expect(partialPrompt).toContain("Root cause was race condition.");
   });
+});
+
+it("gives a task only the files it names, by their names on this computer", () => {
+  const files = ["image.png", "image-2.png"].map((name, i) => ({ id: `f${i + 1}`, path: `/tmp/x/${name}`, name: "image.png", from: "the message" }));
+  const block = (part: string) => `\`\`\`json\n{"tasks":[{"title":"Build"${part}}]}\n\`\`\``;
+  const filesOf = (part: string) => withFileIds(readChatAnswer(block(part), "m1").actions!, files).tasks[0]!.files;
+  expect(filesOf(',"files":["image-2.png"]')).toEqual(["f2"]);
+  expect(filesOf(',"files":["/tmp/x/image.png"]')).toEqual(["f1"]);
+  expect(filesOf(',"files":[]')).toEqual([]);
+  // Left out, or named wrongly: better all than none.
+  expect(filesOf("")).toBeUndefined();
+  expect(filesOf(',"files":["screenshot 1"]')).toBeUndefined();
 });

@@ -12,6 +12,8 @@ export const FILES_DIR = ".nootion-files";
 
 /** One brought to this computer, and what it came with. */
 export interface LocalFile {
+  /** In Nootion. */
+  id: string;
   path: string;
   name: string;
   from: string;
@@ -91,7 +93,7 @@ export async function fetchFiles(
       const res = await get(file);
       if (!res.ok || !res.body) throw new Error(`HTTP ${res.status}`);
       await pipeline(Readable.fromWeb(res.body as ReadableStream), fs.createWriteStream(target));
-      here.push({ path: target, name: file.name, from });
+      here.push({ id: file.id, path: target, name: file.name, from });
     } catch (err) {
       fs.rmSync(target, { force: true });
       failed(file, err as Error);

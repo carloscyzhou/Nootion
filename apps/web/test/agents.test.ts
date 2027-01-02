@@ -30,7 +30,9 @@ import {
 import { standing } from "../src/agents/Board";
 import { nextProjectRailClick, nextRailOpen, RailSheet } from "../src/agents/pane";
 import { rollupProgress } from "../src/agents/CollaborationView";
-import { agentState, clock, kindName, loadOf, QuotaRing, quotaRingWindows, quotaText } from "../src/agents/parts";
+import { agentState, clock, kindName, loadOf, QuotaRing, quotaModelLayer, quotaRingWindows, quotaText } from "../src/agents/parts";
+import fs from "node:fs";
+import path from "node:path";
 import { matching } from "../src/agents/PageTree";
 import { Limit, whyNoPlan, windowName } from "../src/agents/PlanUsage";
 import { AgentRow, healthOf } from "../src/agents/QuotaView";
@@ -70,6 +72,15 @@ describe("the plans of the agents", () => {
     expect(windowName(limit)).toBe("5 hours");
     expect(windowName({ name: "opus", minutes: 10_080 })).toBe("7 days · opus");
     expect(windowName({ name: "", minutes: null })).toBe("Limit");
+  });
+
+  it("shows a plan window period and model pool on two lines", () => {
+    const html = renderToStaticMarkup(
+      createElement(Limit, { window: { name: "Claude and GPT models", minutes: 300, usedPercent: 10, resetsAt: null } }),
+    );
+    expect(html).toContain("Claude and GPT models");
+    expect(html).toContain("h-24");
+    expect(html.indexOf("Claude and GPT models")).toBeGreaterThan(html.indexOf("5"));
   });
 
   it("shows extra paid usage as money, not as a remaining percentage", () => {
@@ -144,6 +155,14 @@ describe("the plans of the agents", () => {
       ],
     };
     expect(quotaRingWindows(partialPlan, null, "claude-code").entries.map((e) => `${e.period}:${e.percent}`)).toEqual(["7d:65"]);
+  });
+
+  it.each([[10_080, "7d"], [43_200, "30d"]])("keeps a standalone Grok window of %i minutes in the long column", (minutes, period) => {
+    const plan = { at: new Date().toISOString(), windows: [{ name: "Grok", minutes, usedPercent: 1, resetsAt: null }] };
+    const html = renderToStaticMarkup(createElement(QuotaRing, { plan, kind: "grok-build", alignPeriods: true }));
+    expect(html).toContain(`data-quota-windows="${period}:99"`);
+    expect(html).toContain("col-start-2");
+    expect(html).not.toContain("col-start-1");
   });
 
   it("shows 0% left on the exhausted window even when the plan still reports 1%", () => {
@@ -688,39 +707,20 @@ it("offers to delete an agent joined through MCP, at the end of its row, to its 
 });
 
 describe("mobile project navigation rail", () => {
-  it("expands the clicked project, enters its chat, and keeps the mobile rail open", () => {
-    // From all tasks or another project
-    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: false })).toEqual({
-      open: true,
+  it("enters the clicked project's board and keeps the mobile rail open", () => {
+    expect(nextProjectRailClick({ here: false, inside: false, onBoard: true })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // Already expanded another project
-    expect(nextProjectRailClick({ here: false, inside: false, onChat: true, open: true })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: false })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // From a board / closed / activity view of the same project -> jump back to chat, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: false, open: true })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: true, onBoard: true })).toEqual({
       navigate: true,
       closeRail: false,
     });
-    // From a task or agent detail inside the same project -> jump back to chat, stay expanded & keep rail open
-    expect(nextProjectRailClick({ here: true, inside: true, onChat: true, open: true })).toEqual({
-      open: true,
-      navigate: true,
-      closeRail: false,
-    });
-    // Already on this project's chat -> toggle expanded state without closing the rail
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: true })).toEqual({
-      open: false,
-      navigate: false,
-      closeRail: false,
-    });
-    expect(nextProjectRailClick({ here: true, inside: false, onChat: true, open: false })).toEqual({
-      open: true,
+    expect(nextProjectRailClick({ here: true, inside: false, onBoard: true })).toEqual({
       navigate: false,
       closeRail: false,
     });
@@ -736,9 +736,10 @@ describe("mobile project navigation rail", () => {
     // End-to-end state sequence: open rail -> click project (stays open & expands) -> click chat/task (closes rail, keeps expanded state)
     let railOpen = true;
     const opened: Record<string, boolean> = {};
-    const projectClick = nextProjectRailClick({ here: false, inside: false, onChat: true, open: false });
-    opened["proj-a"] = projectClick.open;
+    const projectClick = nextProjectRailClick({ here: false, inside: false, onBoard: false });
+    opened["proj-a"] = true;
     railOpen = nextRailOpen(railOpen, projectClick.closeRail);
+    expect(projectClick.navigate).toBe(true);
     expect(opened["proj-a"]).toBe(true);
     expect(railOpen).toBe(true);
 
@@ -793,13 +794,22 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   expect(html).toContain("data-task-thinking-outside");
   expect(html).toContain("Verifying tests");
   expect(html).toContain("Inspecting layout details");
+  expect(html).not.toContain("data-task-progress");
   expect(html).not.toContain("data-latest-interactions");
   expect(html).toContain('data-tool-row="run_command"');
   expect(html).toContain("h-7");
   expect(html).not.toContain('data-tool-row="Plan"');
+  expect(html.indexOf("Inspecting layout details")).toBeLessThan(html.indexOf("Verifying tests"));
   expect(html.indexOf("Verifying tests")).toBeLessThan(html.indexOf('data-tool-row="run_command"'));
   const outside = html.split('data-tool-row="run_command"')[0] ?? "";
   expect(outside).toContain("Verifying tests");
+  const collapsedLive = renderToStaticMarkup(
+    createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: activeTask, defaultOpen: false }) })),
+  );
+  expect(collapsedLive).toContain("data-task-progress");
+  expect(collapsedLive).toContain("Verifying tests");
+  expect(collapsedLive).not.toContain("Inspecting layout details");
+  expect(collapsedLive).not.toContain("data-tool-log-container");
 
   const doneTask = task("task-1", "done", { activity: { at, toolCalls: 3, filesChanged: 1, tools } });
   const folded = renderToStaticMarkup(
@@ -825,9 +835,9 @@ it("renders task ToolLog with prose thinking, folded consecutive tools, and fixe
   const steppedHtml = renderToStaticMarkup(
     createElement(QueryClientProvider, { client: qc }, createElement(AgentSpaceProvider, { value: space, children: createElement(ToolLog, { task: stepped, currentIdx: 1, defaultOpen: false }) })),
   );
-  expect(steppedHtml).toContain("data-latest-interactions");
-  expect(steppedHtml).toContain('data-tool-row="run_command"');
-  expect(steppedHtml).not.toContain("Verifying tests");
+  expect(steppedHtml).toContain("data-task-progress");
+  expect(steppedHtml).toContain("Verifying tests");
+  expect(steppedHtml).not.toContain("data-latest-interactions");
   expect(steppedHtml).not.toContain("Inspecting layout details");
   expect(steppedHtml).toContain("data-step-list");
   expect(steppedHtml).not.toContain("data-step-interactions-toggle");
@@ -933,7 +943,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     expect(readCliOrder({ getItem: () => JSON.stringify(["grok-build", "codex"]) }).slice(0, 2)).toEqual(["grok-build", "codex"]);
   });
 
-  it("drops an offline global agent that never had a CLI account", () => {
+  it("keeps an offline global agent that never had a CLI account", () => {
     const now = new Date("2026-12-31T12:00:00Z");
     const agent = {
       id: "ag-old",
@@ -950,12 +960,35 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
       budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
     } as unknown as AgentInfo;
     const grouped = groupAccountsByRunnerAndCli([], [{ id: "id-old", agent, members: [agent], spaces: ["s1"] } as unknown as AgentInSpaces], [], now);
-    expect(grouped.allRows).toEqual([]);
-    expect(grouped.unattached).toEqual([]);
+    expect(grouped.allRows.map((row) => row.name)).toEqual(["old-no-account"]);
+    expect(grouped.unattached.map((row) => row.name)).toEqual(["old-no-account"]);
     expect(grouped.removed).toEqual([]);
   });
 
-  it("drops a revoked agent that never had a CLI account, and hides conversation agents", () => {
+  it("keeps archived global CLIs findable even without an account record", () => {
+    const now = new Date("2026-12-31T12:00:00Z");
+    const agent = {
+      id: "ag-archived",
+      identityId: "id-archived",
+      spaceId: "s1",
+      ownerUserId: "u1",
+      name: "archived-cli",
+      kind: "claude-code" as const,
+      scope: "global" as const,
+      status: "offline" as const,
+      archived: true,
+      paused: true,
+      quota: null,
+      plan: null,
+      budget: { tokensUsedToday: 0, costCentsUsedToday: 0, usageResetDay: "2026-12-31" },
+    } as unknown as AgentInfo;
+    const grouped = groupAccountsByRunnerAndCli([], [{ id: "id-archived", agent, members: [agent], spaces: ["s1"] } as unknown as AgentInSpaces], [], now);
+    expect(grouped.allRows).toEqual([]);
+    expect(grouped.unattached).toEqual([]);
+    expect(grouped.removed.map((row) => row.name)).toEqual(["archived-cli"]);
+  });
+
+  it("keeps a revoked agent that never had a CLI account, and hides conversation agents", () => {
     const now = new Date("2026-12-31T12:00:00Z");
     const mkAgent = (id: string, name: string, extra: Partial<AgentInfo> = {}): AgentInSpaces => {
       const a = {
@@ -992,7 +1025,7 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
     );
     expect(grouped.allRows.map((row) => row.name)).toEqual([]);
     expect(grouped.unattached).toEqual([]);
-    expect(grouped.removed).toEqual([]);
+    expect(grouped.removed.map((row) => row.name)).toEqual(["old-no-account"]);
   });
 
   it("keeps one row when two runner accounts share the same CLI fingerprint", () => {
@@ -1130,6 +1163,38 @@ describe("Runner -> CLI -> Account -> Quota grouping & ConnectAgents simplificat
         now,
       ).blocked,
     ).toBe(false);
+  });
+
+  it("names the model pool of a plan window so an exhausted pool is identifiable", () => {
+    expect(quotaModelLayer("Gemini Models")).toBe("Gemini");
+    expect(quotaModelLayer("Claude and GPT models")).toBe("Claude / GPT");
+    expect(quotaModelLayer("opus")).toBe("Opus");
+    expect(quotaModelLayer("GPT-5.3-Codex-Spark")).toBe("GPT-5.3-Codex-Spark");
+    expect(quotaModelLayer("Pro+")).toBe("");
+    expect(quotaModelLayer("pay-as-you-go")).toBe("");
+    expect(quotaModelLayer("")).toBe("");
+  });
+
+  it("keeps CLI edit, terminal access, chat agents and disconnected accounts on one page, with MCP on one row", () => {
+    const quota = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/QuotaView.tsx"), "utf8");
+    const page = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
+    const runner = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/RunnerControlSection.tsx"), "utf8");
+    const connect = fs.readFileSync(path.join(import.meta.dirname, "../src/agents/ConnectAgents.tsx"), "utf8");
+    expect(connect).toContain("data-mcp-access");
+    expect(quota).toContain("McpAccessRow");
+    expect(quota).toContain("data-terminal-access");
+    expect(quota).toContain("data-chat-agents");
+    expect(quota).toContain("data-chat-agents-empty");
+    expect(quota).toContain("data-archived-cli");
+    expect(quota).toContain("data-disconnected-accounts");
+    expect(quota).toContain("data-cli-edit-modal");
+    expect(page).not.toContain("agents.team.global");
+    expect(runner).toContain("data-runner-log-slot");
+    expect(runner).toContain("data-quota-model");
+    expect(runner).toContain("data-workdir-paths");
+    expect(runner).toContain("checkoutDirs");
+    expect(runner).toContain("visibleCli");
+    expect(quota).toContain("visibleCli");
   });
 
   it("removes legacy standalone terminal/accounts CLI connect tabs from ConnectAgentsDialog", () => {

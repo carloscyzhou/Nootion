@@ -456,6 +456,69 @@ it("defaults to asking, persists the owner's decision mode, and tells the runner
   }
 });
 
+it("keeps consecutive turns' thinking and tools on the message they belong to, live and after reload", async () => {
+  const gates: Array<() => void> = [];
+  const { chat, say } = await begin(async ({ prompt, onActivity }) => {
+    if (naming(prompt)) return result("连续思考");
+    const turn = prompt!.split("## Current turn (address every request below)").at(-1) ?? prompt!;
+    const which = turn.includes("second ask") ? "second" : "first";
+    onActivity?.({ id: `think-${which}`, name: "Thinking", what: `${which} thought`, status: "running", output: `${which} thought` });
+    onActivity?.({ id: `tool-${which}`, name: "Read", what: `${which}.ts`, status: "running" });
+    await new Promise<void>((done) => gates.push(done));
+    onActivity?.({ id: `tool-${which}`, name: "Read", what: `${which}.ts`, status: "success", output: "ok" });
+    return result(`did ${which}`);
+  });
+  const live = async () =>
+    (await admin.get(url(`/chats/${chat.id}`))).json() as {
+      chat: AgentChatInfo;
+      liveActivity: { replyToId?: string; tools: { name: string; what: string }[] } | null;
+      messages: AgentMessageInfo[];
+    };
+
+  const first = await say("first ask");
+  await soon(async () => {
+    const state = await live();
+    expect(state.chat.waiting).toBe(true);
+    expect(state.liveActivity?.replyToId).toBe(first.id);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Thinking" && t.what === "first thought")).toBe(true);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Read" && t.what === "first.ts")).toBe(true);
+  });
+
+  const second = await say("second ask");
+  const queued = await live();
+  expect(queued.liveActivity?.replyToId).toBe(first.id);
+  expect(queued.messages.some((m) => m.id === second.id)).toBe(true);
+  expect(queued.liveActivity?.tools.some((t) => t.what === "second thought")).toBe(false);
+
+  gates[0]!();
+  await soon(async () => {
+    const state = await live();
+    const reply = state.messages.find((m) => m.fromType === "agent" && m.replyToId === first.id);
+    expect(reply?.activity?.some((t) => t.name === "Thinking" && t.what === "first thought")).toBe(true);
+    expect(reply?.activity?.some((t) => t.name === "Read" && t.what === "first.ts")).toBe(true);
+    expect(state.liveActivity?.replyToId).toBe(second.id);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Thinking" && t.what === "second thought")).toBe(true);
+    expect(state.liveActivity?.tools.some((t) => t.name === "Read" && t.what === "second.ts")).toBe(true);
+    expect(state.liveActivity?.tools.some((t) => t.what === "first thought")).toBe(false);
+  });
+
+  gates[1]!();
+  await soon(async () => expect((await live()).chat.waiting).toBe(false));
+
+  const reloaded = await live();
+  const firstReply = reloaded.messages.find((m) => m.fromType === "agent" && m.replyToId === first.id);
+  const secondReply = reloaded.messages.find((m) => m.fromType === "agent" && m.replyToId === second.id);
+  expect(firstReply?.body).toBe("did first");
+  expect(secondReply?.body).toBe("did second");
+  expect(firstReply?.activity?.some((t) => t.what === "first thought")).toBe(true);
+  expect(firstReply?.activity?.some((t) => t.what === "first.ts")).toBe(true);
+  expect(firstReply?.activity?.some((t) => t.what === "second thought" || t.what === "second.ts")).toBe(false);
+  expect(secondReply?.activity?.some((t) => t.what === "second thought")).toBe(true);
+  expect(secondReply?.activity?.some((t) => t.what === "second.ts")).toBe(true);
+  expect(secondReply?.activity?.some((t) => t.what === "first thought" || t.what === "first.ts")).toBe(false);
+  expect(reloaded.liveActivity).toBeNull();
+});
+
 it("supports pausing an active chat turn and managing queued messages (reorder, remove, promote)", async () => {
   const { chat, say, read } = await begin(null);
   const m1 = await say("first active");
@@ -492,6 +555,28 @@ it("supports pausing an active chat turn and managing queued messages (reorder, 
   expect(tasks).toHaveLength(0);
 });
 
+it("rejects a stale queue retract after the runner has taken the message", async () => {
+  const releases: (() => void)[] = [];
+  const { chat, say } = await begin(async ({ prompt }) => {
+    if (naming(prompt)) return result("收回竞态");
+    await new Promise<void>((done) => releases.push(done));
+    return result("done");
+  });
+  await say("first");
+  await soon(async () => expect(releases).toHaveLength(1));
+  const queued = await say("second");
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: queued.id })).statusCode).toBe(200);
+  const again = await say("second again");
+  expect((await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: again.id })).statusCode).toBe(200);
+  const waiting = await say("now processing");
+  releases[0]!();
+  await soon(async () => expect(releases).toHaveLength(2));
+  const conflict = await admin.post(url(`/chats/${chat.id}/queue`), { action: "remove", messageId: waiting.id });
+  expect(conflict.statusCode).toBe(409);
+  expect(conflict.json()).toMatchObject({ error: "already_processing" });
+  releases[1]!();
+});
+
 it("answers all that waited in one turn, and neither what was taken back nor what is being answered can be taken back again", async () => {
   const prompts: string[] = [];
   const releases: (() => void)[] = [];
@@ -500,7 +585,7 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
     prompts.push(prompt!);
     await new Promise<void>((done) => releases.push(done));
     return prompts.length === 2
-      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","agents":["claude"],"why":"x"}]}\n```')
+      ? result('did both\n```json\n{"tasks":[{"title":"Use the file","description":"Do it","acceptance":"- [ ] Done","agents":["claude"],"why":"x"},{"title":"Needs none","acceptance":"- [ ] Done","agents":["claude"],"files":[]}]}\n```')
       : result(`answer ${prompts.length}`);
   });
   const form = new FormData();
@@ -524,8 +609,9 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
   expect(prompts[1]).toContain("last waiting");
   expect(prompts[1]).toContain("spec.txt");
   expect(prompts[1]).not.toContain("changed my mind");
-  expect((await queue(a.id)).statusCode).toBe(404);
-  expect((await queue(c.id)).statusCode).toBe(404);
+  expect((await queue(a.id)).statusCode).toBe(409);
+  expect((await queue(c.id)).statusCode).toBe(409);
+  expect((await queue(a.id)).json()).toMatchObject({ error: "already_processing" });
   // Said while they are answered: a turn of its own, that can still be taken back.
   const d = await say("one more");
   releases[1]!();
@@ -538,6 +624,8 @@ it("answers all that waited in one turn, and neither what was taken back nor wha
   expect(prompts).toHaveLength(3);
   const tasks = (await admin.get(url("/tasks"))).json().tasks as { title: string; files: { name: string }[] }[];
   expect(tasks.find((x) => x.title === "Use the file")!.files.map((f) => f.name)).toEqual(["spec.txt"]);
+  // Only what it names goes with a task.
+  expect(tasks.find((x) => x.title === "Needs none")!.files).toEqual([]);
 });
 
 it("lets go of messages it couldn't answer together, so that they can be taken back", async () => {
@@ -685,6 +773,44 @@ it("moves pending messages on quota exhaustion without replaying them on reset",
   expect((await call(token, inbox)).messages).toHaveLength(0);
   expect((await call(worker.token, inbox)).messages.map((m: AgentMessageInfo) => m.id)).toEqual([first.id, second.id]);
   expect((await call(worker.token, url(`/chats/${chat.id}/context`))).context.pendingIds).toEqual([first.id, second.id]);
+});
+
+it("redelivers a handed-off chat message the next agent already read as a mention", async () => {
+  const projectId = (await admin.post(url("/projects"), { name: "Handoff" })).json().project.id as string;
+  const { token, agent, baseUrl } = await begin(null);
+  const chat = (await admin.post(url("/chats"), { agentId: agent.id, projectId })).json().chat as AgentChatInfo;
+  const worker = (await admin.post(url("/tokens"), { name: "backup-read", kind: "gemini-cli" })).json();
+  const call = async (key: string, path: string, payload?: object) => {
+    const res = await app.inject({ method: payload ? "POST" : "GET", url: path,
+      headers: { authorization: `Bearer ${key}` }, ...(payload ? { payload } : {}) });
+    expect(res.statusCode, res.body).toBe(200);
+    return res.json();
+  };
+  await call(worker.token, "/api/agents/heartbeat", { status: "idle" });
+  const backup = new AgentRunner({
+    baseUrl, agentToken: worker.token, kind: "gemini-cli", repoDir, dataDir: repoDir, autoReview: false,
+    disableQuotaProbe: true, fallbackPollIntervalMs: 200, log: () => {},
+    answerer: async ({ prompt }) => ({ text: prompt?.includes("Name the conversation") ? "交接" : "接手后已回答", tokensUsed: 1, costCentsUsed: 0 }),
+  });
+  try {
+    await backup.start();
+    const asked = (await admin.post(url(`/chats/${chat.id}/messages`), { body: "哪五项失败的测试？" })).json().message as AgentMessageInfo;
+    expect(asked.mentions).toContain(worker.agent.id);
+    await vi.waitFor(async () => {
+      const state = (await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] };
+      expect(state.messages.find((m) => m.id === asked.id)?.readBy).toContain(worker.agent.id);
+    }, { timeout: 8000 });
+    expect(((await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] }).messages.some((m) => m.body === "接手后已回答")).toBe(false);
+    await call(token, "/api/agents/heartbeat", { status: "idle", quota: { state: "exhausted" } });
+    await admin.patch(url(`/chats/${chat.id}`), { backupAgentId: worker.agent.id, backupModel: "gemini-2.5-pro", backupEffort: "high" });
+    expect((await call(token, url(`/chats/${chat.id}/quota-handoff`), { messageId: asked.id })).moved).toBe(true);
+    await vi.waitFor(async () => {
+      const state = (await admin.get(url(`/chats/${chat.id}`))).json() as { messages: AgentMessageInfo[] };
+      expect(state.messages.some((m) => m.body === "接手后已回答")).toBe(true);
+    }, { timeout: 8000 });
+  } finally {
+    await backup.stop();
+  }
 });
 
 it("recalls the active message without dropping an already queued follow-up", async () => {
@@ -1014,6 +1140,11 @@ it("persists chat context window, model-switch refresh, configurable auto-compac
   const m7 = await say("msg6-" + "b".repeat(7400));
 
   const gpt6Read = (await read()).chat;
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 2_367_217, contextLimit: 500_000 });
+  expect((await read()).chat.contextTokens).toBeNull();
+  expect((await read()).chat.autoCompact?.shouldCompact).toBe(false);
+  await call(token, "/api/agents/heartbeat", { status: "idle", chatId: chat.id, contextTokens: 48_000, contextLimit: 258_400 });
+
   expect(gpt6Read).toMatchObject({
     contextTokens: 48_000,
     contextLimit: 258_400,

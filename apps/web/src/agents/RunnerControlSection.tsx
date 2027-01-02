@@ -6,6 +6,7 @@ import {
   ArrowUpCircle,
   CheckCircle2,
   ChevronRight,
+  Copy,
   CircleAlert,
   Download,
   Ellipsis,
@@ -64,7 +65,7 @@ import { Button } from "../ui/button";
 import { Empty } from "../ui/empty";
 import { mostTelling } from "./AgentView";
 import type { AgentInSpaces } from "./data";
-import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaText, Segments } from "./parts";
+import { AgentMark, Ago, aggregateCliPlan, cardClass, clock, CopyLine, IconButton, inputClass, kindName, QuotaRing, quotaModelLayer, quotaText, Segments } from "./parts";
 import { Limit, whyNoPlan, windowName } from "./PlanUsage";
 import { ProbeDetails } from "./ProbeDetails";
 import { detectWindows } from "./RunnerGuide";
@@ -204,10 +205,12 @@ export function groupAccountsByRunnerAndCli(
 
   for (const row of allRows) {
     const conversation = row.shown?.scope === "conversation";
-    const hasAccount = Boolean(row.account || row.shown?.plan?.account?.fingerprint || row.shown?.sharedAccount?.fingerprint);
     if (conversation) continue;
-    // Global agents without a CLI account are dropped once they are gone. A live login still waiting for its fingerprint stays.
-    if (!hasAccount && row.shown?.scope === "global" && (row.shown.revokedAt || row.shown.archived || row.shown.status === "offline")) continue;
+    // Archived or revoked global CLIs stay findable, including those without an account record.
+    if (row.shown?.scope === "global" && (row.shown.archived || row.shown.revokedAt)) {
+      removed.push(row);
+      continue;
+    }
     kept.push(row);
     let targetRunnerId: string | null = null;
     if (row.runnerId && runnerIds.has(row.runnerId)) {
@@ -362,6 +365,7 @@ export function RunnerControlSection({
   onRemoveAgent,
   onEditThreshold,
   onRenameAccount,
+  onEditCli,
 }: {
   runnersQuery: ReturnType<typeof usePersonalRunners>;
   byRunner: Map<string, Map<AgentKind, UnifiedAccountRow[]>>;
@@ -377,6 +381,7 @@ export function RunnerControlSection({
   onRemoveAgent: (a: AgentInfo) => void;
   onEditThreshold: (row: UnifiedAccountRow) => void;
   onRenameAccount: (row: UnifiedAccountRow, name: string) => void | Promise<unknown>;
+  onEditCli?: (row: UnifiedAccountRow) => void;
 }) {
   const qc = useQueryClient();
   const [unbinding, setUnbinding] = useState<PersonalRunnerInfo | null>(null);
@@ -534,7 +539,8 @@ export function RunnerControlSection({
         const logsOpen = activeCmd ? Boolean(showLogsFor[activeCmd.id]) : false;
         const cliAccountsMap = byRunner.get(runner.id) ?? new Map<AgentKind, UnifiedAccountRow[]>();
         const ws = runner.workspaceConfig;
-        const workdirSummary = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot || t("agents.runner.workdirMissing");
+        const workdirPath = ws?.defaultDir || ws?.cloneRoot || ws?.chatRoot || "";
+        const workdirSummary = workdirPath || t("agents.runner.workdirMissing");
 
         // Extra non-built-in CLI accounts (if any custom CLI exists on this runner)
         const extraKinds = [...cliAccountsMap.keys()].filter((k) => visibleCli(k) && !(AGENT_CLI_KINDS as readonly string[]).includes(k));
@@ -642,9 +648,21 @@ export function RunnerControlSection({
             {/* Runner Workspace & Local Login Detection Bar */}
             <div className={RUNNER_TOOLBAR} data-runner-toolbar={runner.id}>
               <FolderOpen size={15} className="shrink-0 text-dim" aria-hidden />
-              <span className="min-w-0 flex-1 truncate text-xs text-dim" title={workdirSummary}>
+              <span className="min-w-0 flex-1 truncate text-xs text-dim" title={workdirSummary} data-workdir-summary={runner.id}>
                 {workdirSummary}
               </span>
+              <IconButton
+                label={t("common.copy")}
+                disabled={!workdirPath}
+                onClick={() => {
+                  if (!workdirPath) return;
+                  void navigator.clipboard.writeText(workdirPath);
+                }}
+                className="size-8 disabled:opacity-50"
+                data-workdir-copy={runner.id}
+              >
+                <Copy size={15} />
+              </IconButton>
               <div className="flex shrink-0 items-center gap-1">
                 <Button
                   size="sm"
@@ -668,9 +686,10 @@ export function RunnerControlSection({
               </div>
             </div>
 
-            {/* Active / Recent Command Banner (logs strictly collapsed by default) */}
-            {activeCmd && activeCmd !== maintenance && !maintenanceTimeout && (
-              <div className="px-4 py-2.5 @3xl:px-5" data-runner-command={activeCmd.status}>
+            {/* Reserved command row: present with or without logs so the card height does not jump. */}
+            <div className="min-h-12 min-w-0 px-4 @3xl:px-5" data-runner-log-slot={runner.id}>
+            {activeCmd && activeCmd !== maintenance && !maintenanceTimeout ? (
+              <div className="flex min-h-12 min-w-0 flex-col justify-center" data-runner-command={activeCmd.status}>
                 <div className="flex min-h-7 min-w-0 items-center gap-2">
                   {activeCmd.status === "pending" || activeCmd.status === "running" || activeCmd.status === "waiting_callback" ? (
                     <LoaderCircle size={15} className="shrink-0 animate-spin text-link motion-reduce:animate-none" />
@@ -733,7 +752,10 @@ export function RunnerControlSection({
                   </pre>
                 )}
               </div>
+            ) : (
+              <div className="h-12" aria-hidden />
             )}
+            </div>
 
             {/* CLI Type Layer (one merged group per CLI kind -> nested Account + Quota rows) */}
             <ul className={`divide-y divide-line ${cliDrag ? "select-none" : ""}`} data-runner-cli-list={runner.id}>
@@ -824,6 +846,7 @@ export function RunnerControlSection({
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
+                          alignPeriods
                           plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
                           quota={cliAccounts.length > 0 && cliAccounts.every((row) => quotaOut(row.shown?.quota)) ? { state: "exhausted" } : null}
                           kind={tool.kind}
@@ -902,6 +925,7 @@ export function RunnerControlSection({
                             }
                             onEditThreshold={() => onEditThreshold(row)}
                             onRename={row.shown ? (name) => onRenameAccount(row, name) : undefined}
+                            onEditCli={row.shown && onEditCli ? () => onEditCli(row) : undefined}
                           />
                         ))}
                       </ul>
@@ -921,6 +945,7 @@ export function RunnerControlSection({
                       </div>
                       <div className="flex min-w-0 items-center @2xl:shrink-0 @max-2xl:order-last @max-2xl:h-5 @max-2xl:basis-full @max-2xl:overflow-x-auto @max-2xl:pl-21 @2xl:empty:hidden">
                         <QuotaRing
+                          alignPeriods
                           plan={aggregateCliPlan(cliAccounts.map((row) => planWithoutApiKeyWindows(row.shown?.plan ?? row.account?.plan ?? null, row.account?.maskedHandle, row.account?.label, row.name, row.shown?.name, row.shown?.plan?.account?.label)))}
                           quota={cliAccounts.length > 0 && cliAccounts.every((row) => quotaOut(row.shown?.quota)) ? { state: "exhausted" } : null}
                           kind={kind}
@@ -1111,6 +1136,7 @@ export function RunnerAccountBlock({
   onRemove,
   onEditThreshold,
   onRename,
+  onEditCli,
 }: {
   row: UnifiedAccountRow;
   indented?: boolean;
@@ -1122,6 +1148,7 @@ export function RunnerAccountBlock({
   onRemove: (() => void) | null;
   onEditThreshold: () => void;
   onRename?: (name: string) => void | Promise<unknown>;
+  onEditCli?: () => void;
 }) {
   const [usageOpen, setUsageOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
@@ -1230,6 +1257,17 @@ export function RunnerAccountBlock({
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {onEditCli && shown && (
+            <IconButton
+              label={t("agents.quota.cliEdit")}
+              disabled={busy}
+              onClick={onEditCli}
+              className="size-8"
+              data-cli-edit={r.key}
+            >
+              <SquarePen size={15} />
+            </IconButton>
+          )}
           {canThreshold && (
             <Button
               size="sm"
@@ -1331,13 +1369,23 @@ export function RunnerAccountBlock({
         </form>
       )}
 
-      {/* Quota Layer: Multi-pool & 5h/7d windows directly under the account */}
+      {/* Account layer, then one row per model pool so an exhausted pool is named. */}
       {windows.length > 0 ? (
-        <ul className={LIMITS} data-account-limits={r.key}>
-          {windows.map((w, i) => (
-            <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} plan={plan} quota={shown?.quota} />
-          ))}
-        </ul>
+        <div className="space-y-3" data-account-limits={r.key}>
+          {[...new Set(windows.map((w) => quotaModelLayer(w.name)))].map((layer) => {
+            const group = windows.filter((w) => quotaModelLayer(w.name) === layer);
+            return (
+              <div key={layer || "account"} className="space-y-2" data-quota-model={layer || "account"}>
+                {layer ? <p className="h-5 truncate text-xs font-medium text-ink" title={layer}>{layer}</p> : null}
+                <ul className={LIMITS}>
+                  {group.map((w, i) => (
+                    <Limit key={`${w.name}-${w.minutes ?? i}`} window={w} plan={plan} quota={shown?.quota} />
+                  ))}
+                </ul>
+              </div>
+            );
+          })}
+        </div>
       ) : why && (
         <p className="text-xs text-dim" data-no-plan>
           {why}
@@ -1389,6 +1437,7 @@ export function RunnerControlSkeleton() {
         <SkeletonBar className="h-3 w-40" />
         <SkeletonBar className="ml-auto h-7 w-28 shrink-0" />
       </div>
+      <div className="h-12" aria-hidden />
       {[0, 1, 2].map((i) => (
         <div key={i} className={CLI_ROW}>
           <SkeletonBar className="size-8 shrink-0" />
@@ -1406,7 +1455,7 @@ export function RunnerControlSkeleton() {
 }
 
 /** One-time terminal bind modal: copy once, runner connects cleanly with zero accounts to ownerUserId. */
-export function BindRunnerModal({ onClose }: { onClose: () => void }) {
+export function BindRunnerModal({ onClose, embedded = false }: { onClose: () => void; embedded?: boolean }) {
   const qc = useQueryClient();
   const [windows, setWindows] = useState(detectWindows);
   const [deviceName, setDeviceName] = useState("");
@@ -1444,8 +1493,7 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
 
   const commandText = windows ? binding?.windowsCommand ?? "" : binding?.command ?? "";
 
-  return (
-    <Modal title={t("agents.runner.bindTitle")} onClose={onClose}>
+  const panel = (
       <div className="flex min-h-0 flex-1 flex-col gap-4" data-bind-runner-modal={status}>
         <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-1 -m-1">
           {status !== "bound" && (
@@ -1507,12 +1555,19 @@ export function BindRunnerModal({ onClose }: { onClose: () => void }) {
           <ErrorText error={create.error ?? live.error} />
         </div>
 
+        {!embedded && (
         <div className="flex shrink-0 justify-end gap-2">
           <Button variant={status === "bound" ? "primary" : "plain"} onClick={onClose}>
             {t(status === "bound" ? "common.close" : "common.cancel")}
           </Button>
         </div>
+        )}
       </div>
+  );
+  if (embedded) return panel;
+  return (
+    <Modal title={t("agents.runner.bindTitle")} onClose={onClose}>
+      {panel}
     </Modal>
   );
 }
@@ -1606,16 +1661,19 @@ export function WorkDirModal({ runner, onClose }: { runner: PersonalRunnerInfo; 
             )}
           </div>
 
-          {ws?.chatRoot && ws.chatRoot !== ws.cloneRoot && (
-            <dl className="grid min-w-0 grid-cols-2 gap-x-3 text-xs">
-              {[[t("agents.runner.workdirRepos"), ws.cloneRoot], [t("agents.runner.workdirDefault"), ws.chatRoot]].map(([label, dir]) => (
-                <div key={label} className="min-w-0">
-                  <dt className="h-5 truncate text-dim" title={label}>{label}</dt>
-                  <dd className="h-6 truncate select-text font-mono text-ink" title={dir}>{dir}</dd>
-                </div>
+          <div className="space-y-2" data-workdir-paths>
+            {[
+              [t("agents.runner.workdirRepos"), ws?.cloneRoot],
+              ...((ws?.checkoutDirs?.length ? ws.checkoutDirs : [ws?.checkoutDir || (ws?.defaultDirIsGit ? ws.defaultDir : null)]).map(
+                (dir) => [t("agents.runner.workdirCheckout"), dir] as [string, string | null | undefined],
+              )),
+              [t("agents.runner.workdirDefault"), ws?.chatRoot],
+            ]
+              .filter((entry): entry is [string, string] => Boolean(entry[1]))
+              .map(([label, dir]) => (
+                <CopyLine key={`${label}:${dir}`} label={label} text={dir} />
               ))}
-            </dl>
-          )}
+          </div>
           <div className="flex h-8 items-center text-xs text-dim" data-workdir-size>
             <span className="tabular-nums">{t("agents.runner.workdirSize", { size: measuredBytes == null ? "—" : formatWorkDirBytes(measuredBytes) })}</span>
           </div>

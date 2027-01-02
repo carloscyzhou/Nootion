@@ -337,6 +337,12 @@ export function prepareTaskWorktree(opts: {
   return prepared();
 }
 
+/** What a fast-forward to the main branch brought in is not the task's own; merges are left out by following the first parent. */
+const broughtIn = (worktreePath: string): string[] =>
+  git(worktreePath, ["reflog", "--format=%H%x09%gs", "HEAD"])
+    .split("\n")
+    .flatMap((l) => (/^\w+\tmerge (origin\/)?(develop|main|master): Fast-forward/.test(l) ? [`^${l.split("\t")[0]}`] : []));
+
 /** Summarizes modified/committed files in a worktree relative to baseCommit without dumping huge raw diffs (§7.8). */
 /** How many files are changed since a commit, and what tells one state of them from the next. */
 export function filesTouched(worktreePath: string, baseCommit: string): { count: number; state: string; files: string[]; commits: { id: string; title: string }[] } | null {
@@ -344,7 +350,7 @@ export function filesTouched(worktreePath: string, baseCommit: string): { count:
     const list = (args: string[]) => gitRaw(worktreePath, ["-c", "core.quotepath=off", ...args]).split("\0").filter(Boolean);
     const files = [...new Set([...list(["diff", "--name-only", "-z", baseCommit]), ...list(["ls-files", "--others", "--exclude-standard", "-z"])])];
     const changedAt = (file: string) => fs.statSync(path.join(worktreePath, file), { throwIfNoEntry: false })?.mtimeMs ?? 0;
-    const commits = git(worktreePath, ["log", "--no-merges", "--format=%h%x09%s", "-20", `${baseCommit}..HEAD`])
+    const commits = git(worktreePath, ["log", "--no-merges", "--first-parent", "--format=%h%x09%s", "-20", `${baseCommit}..HEAD`, ...broughtIn(worktreePath)])
       .split("\n")
       .flatMap((l) => (l ? [{ id: l.split("\t")[0]!, title: l.split("\t").slice(1).join(" ").slice(0, 200) }] : []));
     return { count: files.length, state: [commits[0]?.id, ...files.map((f) => `${f}:${changedAt(f)}`)].join("\n"), files: files.filter((f) => f.length <= 300).slice(0, 60), commits };

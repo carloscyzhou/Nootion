@@ -329,6 +329,134 @@ describe("what a command line does", () => {
     expect(out[0]?.output).toBe("Checking tests");
   });
 
+  it("keeps Codex, Claude Code, and Grok progress interleaved with tools, and replay keeps the same ids", () => {
+    const seen = (events: object[]) => {
+      const out: ToolActivityUpdate[] = [];
+      const read = watchToolStream("/w", (u) => u && out.push(u));
+      for (const event of events) read(Buffer.from(`${JSON.stringify(event)}\n`));
+      read.flush();
+      return out.filter((u) => u.name === "Thinking" || u.status === "running").map((u) => `${u.name}:${u.id?.startsWith("said-") ? u.output : u.id}`);
+    };
+    expect(seen([
+      { type: "item.completed", item: { type: "agent_message", id: "a", text: "进度A" } },
+      { type: "item.started", item: { type: "command_execution", id: "ta", command: "echo a" } },
+      { type: "item.completed", item: { type: "command_execution", id: "ta", command: "echo a", aggregated_output: "a", exit_code: 0, status: "completed" } },
+      { type: "item.completed", item: { type: "agent_message", id: "b", text: "进度B" } },
+      { type: "item.started", item: { type: "command_execution", id: "tb", command: "echo b" } },
+    ])).toEqual(["Thinking:进度A", "Bash:ta", "Thinking:进度B", "Bash:tb"]);
+    expect(seen([
+      { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "进度A" }], stop_reason: "tool_use" } },
+      { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "ta", name: "Read", input: { file_path: "/w/a.ts" } }] } },
+      { type: "user", message: { content: [{ type: "tool_result", tool_use_id: "ta", content: "a" }] } },
+      { type: "assistant", message: { id: "m2", content: [{ type: "text", text: "进度B" }], stop_reason: "tool_use" } },
+      { type: "assistant", message: { id: "m2", content: [{ type: "tool_use", id: "tb", name: "Read", input: { file_path: "/w/b.ts" } }] } },
+    ])).toEqual(["Thinking:进度A", "Read:ta", "Thinking:进度B", "Read:tb"]);
+    expect(seen([
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "进度" }] } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "A" }] } },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" }, result: { success: { content: "a" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "进度B" }] } },
+      { type: "tool_call", subtype: "started", call_id: "tb", tool_call: { readToolCall: { args: { path: "/w/b.ts" } } } },
+    ])).toEqual(["Thinking:进度A", "Read:ta", "Thinking:进度B", "Read:tb"]);
+    const replay = [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "进度A" }] } },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+    ];
+    const first: ToolActivityUpdate[] = [];
+    const second: ToolActivityUpdate[] = [];
+    const feed = (bucket: ToolActivityUpdate[]) => {
+      const read = watchToolStream("/w", (u) => u && bucket.push(u));
+      for (const event of replay) read(Buffer.from(`${JSON.stringify(event)}\n`));
+    };
+    feed(first);
+    feed(second);
+    expect(first.map((u) => u.id)).toEqual(second.map((u) => u.id));
+  });
+
+  it("keeps repeated and prefix-overlapping thought deltas, snapshot updates, and replay ids", () => {
+    const thoughts = (events: object[]) => {
+      const out: ToolActivityUpdate[] = [];
+      const read = watchToolStream("/w", (u) => u && out.push(u));
+      for (const event of events) read(Buffer.from(`${JSON.stringify(event)}\n`));
+      read.flush();
+      return out.filter((u) => u.name === "Thinking" || u.status === "running");
+    };
+    const delta = (step_index: number, text_delta: string) => ({ event: "step_update", step_update: { step_index, step_type: "agent_response", text_delta } });
+    const tool = (step_index: number, path: string) => ({ event: "step_update", step_update: { step_index, step_type: "tool", state: "ACTIVE", tool_name: "read_file", tool_info: { parameters: { Path: path } } } });
+    expect(thoughts([delta(1, "哈"), delta(1, "哈"), tool(2, "/w/a.ts")]).map((u) => u.output ?? u.id)).toEqual(["哈哈", "step-2"]);
+    expect(thoughts([delta(1, "思考"), delta(1, "思"), tool(2, "/w/a.ts")])[0]?.output).toBe("思考思");
+    expect(thoughts([delta(1, "哈"), delta(1, "哈"), delta(1, "哈"), tool(2, "/w/a.ts")])[0]?.output).toBe("哈哈哈");
+    expect(thoughts([
+      { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "进度" }] } },
+      { type: "assistant", message: { id: "m1", content: [{ type: "text", text: "进度A" }] } },
+      { type: "assistant", message: { id: "m1", content: [{ type: "tool_use", id: "ta", name: "Read", input: { file_path: "/w/a.ts" } }] } },
+    ]).map((u) => u.output ?? u.id)).toEqual(["进度A", "ta"]);
+    expect(thoughts([
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈哈" }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" }, result: { success: { content: "a" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "哈" }] }, timestamp_ms: 3 },
+      { type: "tool_call", subtype: "started", call_id: "tb", tool_call: { readToolCall: { args: { path: "/w/b.ts" } } } },
+    ]).map((u) => `${u.name}:${u.name === "Thinking" ? u.output : u.id}`)).toEqual(["Thinking:哈哈", "Read:ta", "Thinking:哈", "Read:tb"]);
+    const replay = [delta(1, "哈"), delta(1, "哈"), tool(2, "/w/a.ts")];
+    const once = thoughts(replay);
+    const twice = thoughts(replay);
+    expect(once.map((u) => u.id)).toEqual(twice.map((u) => u.id));
+    expect(once[0]?.output).toBe("哈哈");
+  });
+
+  it("keeps a later Grok sentence after a checklist, and does not repeat the plan", () => {
+    const opening = "我先看你发的截图。";
+    const later = "截图里你的提问被中断了。";
+    const checklist = "- [ ] 查看截图与当前仓库状态\n- [ ] 确认五项失败测试及原因\n- [ ] 查清交接为何耗时、问题出在哪\n- [ ] 用中文说明结论";
+    const whole = `${opening}\n${checklist}`;
+    const out: ToolActivityUpdate[] = [];
+    const read = watchToolStream("/w", (u) => u && out.push(u));
+    for (const event of [
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: opening }] }, timestamp_ms: 1 },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: whole }] }, timestamp_ms: 2 },
+      { type: "tool_call", subtype: "started", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" } } } },
+      { type: "tool_call", subtype: "completed", call_id: "ta", tool_call: { readToolCall: { args: { path: "/w/a.ts" }, result: { success: { content: "a" } } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: later }] }, timestamp_ms: 3 },
+      { type: "tool_call", subtype: "started", call_id: "tb", tool_call: { readToolCall: { args: { path: "/w/b.ts" } } } },
+    ]) read(Buffer.from(`${JSON.stringify(event)}\n`));
+    read.flush();
+    const thoughts = out.filter((u) => u.name === "Thinking").map((u) => u.output);
+    expect(thoughts).toEqual([opening, later]);
+    const plans = out.filter((u) => u.steps);
+    expect(plans.at(-1)?.steps?.map((s) => s.title)).toEqual([
+      "查看截图与当前仓库状态",
+      "确认五项失败测试及原因",
+      "查清交接为何耗时、问题出在哪",
+      "用中文说明结论",
+    ]);
+  });
+
+  it("does not treat Grok result usage as context occupancy after tool calls", () => {
+    const grok = lines(
+      { type: "thinking", subtype: "delta", text: "plan" },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "开始" }] }, timestamp_ms: 1 },
+      { type: "tool_call", subtype: "started", call_id: "call-1", tool_call: { shellToolCall: { args: { command: "echo ok" } } } },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "检查完成。" }] } },
+      { type: "result", subtype: "success", result: "开始检查完成。", usage: { inputTokens: 2_367_217, outputTokens: 40 } },
+    );
+    const parsed = parseCliUsageAndOutput(asOneAnswer(grok), () => 500_000);
+    expect(parsed.text).toBe("检查完成。");
+    expect(parsed.inputTokens).toBe(2_367_217);
+    expect(parsed.contextTokens).toBeUndefined();
+    expect(parsed.cumulativeUsageOnly).toBe(true);
+    const resolved = resolveCliContext("grok-build", asOneAnswer(grok), { fallbackModel: "grok-4.7" });
+    expect(resolved.contextTokens).toBeUndefined();
+    expect(resolved.cumulativeUsageOnly).toBe(true);
+    const progress: RunProgress[] = [];
+    const watcher = watchRun((p) => progress.push(p));
+    watcher(Buffer.from(`${grok}\n`));
+    expect(progress.some((p) => (p.contextTokens ?? 0) > 500_000)).toBe(false);
+  });
+
   it("keeps thinking deltas and Codex reasoning out while parsing Codex --json tool events", () => {
     const out: ToolActivityUpdate[] = [];
     const reader = watchToolStream("/w", (u) => u && out.push(u));

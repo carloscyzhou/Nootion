@@ -1,7 +1,6 @@
-import { visibleCli } from "./cliOrder";
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { ChevronRight, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
+import { ChevronRight, MessageSquare, Pause, Play, Plus, RefreshCw, RotateCw, Trash2 } from "lucide-react";
 import {
   dateTimeFormat,
   isApiKeyAccountLabel,
@@ -9,6 +8,7 @@ import {
   type MessageKey,
   planWithoutApiKeyWindows,
   sortPlanWindows,
+  TASKS_AT_ONCE,
   t,
   type AgentDispatchQuotaThreshold,
   type AgentInfo,
@@ -22,6 +22,7 @@ import { ErrorText, Modal } from "../components/ui";
 import { api } from "../lib/api";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import { Empty } from "../ui/empty";
 import { Progress } from "../ui/progress";
 import { spacePath, type AgentInSpaces, type AgentSpace } from "./data";
 import {
@@ -32,6 +33,7 @@ import {
   IconButton,
   kindName,
   limitingWindow,
+  Picker,
   quotaText,
   quotaWindowDetails,
   quotaWindowKind,
@@ -52,6 +54,9 @@ import {
   type UnifiedAccountRow,
 } from "./RunnerControlSection";
 import { fmtTokens, UsageTable, usageToday } from "./Usage";
+import { McpAccessRow } from "./ConnectAgents";
+import { canChooseEffort, canChooseModel, EffortPicker, ModelPicker } from "./ModelPicker";
+import { visibleCli } from "./cliOrder";
 
 export const healthOf = healthOfAgent;
 
@@ -108,11 +113,13 @@ export function QuotaView({
   team,
   spaces,
   onOpenAgent,
+  onOpenChat,
 }: {
   team: AgentInSpaces[];
   tasks?: AgentTaskInfo[];
   spaces: AgentSpace[];
   onOpenAgent: (identityId: string) => void;
+  onOpenChat?: () => void;
   /** Kept optional for caller compatibility; Runner binding is handled directly here. */
   onConnect?: (() => void) | null;
 }) {
@@ -126,6 +133,9 @@ export function QuotaView({
   const [thresholdTarget, setThresholdTarget] = useState<UnifiedAccountRow | null>(null);
   const [disconnectedOpen, setDisconnectedOpen] = useState(false);
   const [purging, setPurging] = useState<RunnerAccountInfo | null>(null);
+  const [terminalOpen, setTerminalOpen] = useState(false);
+  const [editingCliId, setEditingCliId] = useState<string | null>(null);
+  const [archivedOpen, setArchivedOpen] = useState(false);
 
   const runnersQuery = usePersonalRunners();
   const personalRunners = runnersQuery.data?.runners ?? [];
@@ -136,7 +146,8 @@ export function QuotaView({
     queryFn: () => api<{ accounts: RunnerAccountInfo[] }>(spacePath(spaceId!, "/runner-accounts")),
     enabled: !!spaceId,
   });
-  const accounts = accountsQuery.data?.accounts.filter((account) => visibleCli(account.kind)) ?? [];
+  /** Hidden CLI kinds stay in storage; this page only lists the four visible CLIs. */
+  const accounts = (accountsQuery.data?.accounts ?? []).filter((account) => visibleCli(account.kind));
 
   const invalidateAccounts = () => {
     void qc.invalidateQueries({ queryKey: ["runner-accounts", spaceId] });
@@ -200,13 +211,34 @@ export function QuotaView({
     },
   });
 
+  const visibleTeam = team.filter((entry) => visibleCli(entry.agent.kind));
+  const grouped = groupAccountsByRunnerAndCli(personalRunners, visibleTeam, accounts);
+  const rows = grouped.allRows;
+  const editingCli =
+    (editingCliId &&
+      (team.find((entry) => entry.id === editingCliId || entry.agent.identityId === editingCliId)?.agent ??
+        rows.find((row) => row.shown && (row.shown.identityId === editingCliId || row.shown.id === editingCliId))?.shown ??
+        grouped.removed.find((row) => row.shown && (row.shown.identityId === editingCliId || row.shown.id === editingCliId))?.shown)) ||
+    null;
+
+  /** Saves the CLI model, effort, presets, concurrency, or duty and keeps the dialog on the live agent record. */
+  const saveCli = useMutation({
+    mutationFn: (change: { model?: string; effort?: string; presets?: AgentInfo["presets"]; tasksAtOnce?: number; duty?: string }) => {
+      if (!editingCli) throw new Error("No CLI to update.");
+      return api(spacePath(editingCli.spaceId, `/${editingCli.id}`), { method: "PATCH", body: change });
+    },
+    onSuccess: () => {
+      void qc.invalidateQueries({ predicate: ({ queryKey: k }) => k[0] === "agents" });
+    },
+  });
+
   /** Saves a new agent name and keeps the editor open when the server refuses it. */
   const saveRename = (row: UnifiedAccountRow, name: string) => renameAccount.mutateAsync({ row, name });
 
-  const grouped = groupAccountsByRunnerAndCli(personalRunners, team, accounts);
-  const rows = grouped.allRows;
   /** Removed CLI records that once showed a signed-in account. Conversation agents stay off this list. */
   const disconnected = accounts.filter((account) => account.deletedAt && Boolean(account.maskedHandle || account.plan?.account?.label));
+  const chatAgents = team.filter((a) => a.agent.scope === "conversation" && visibleCli(a.agent.kind));
+  const archivedCli = grouped.removed;
 
   const totalTokens = rows.reduce((s, r) => s + r.tokens, 0);
   // Only what is online, not paused, not limited, and not held by its own threshold counts as available.
@@ -269,7 +301,79 @@ export function QuotaView({
               setThresholdTarget(row);
             }}
             onRenameAccount={(row, name) => saveRename(row, name)}
+            onEditCli={(row) => {
+              if (!row.shown) return;
+              saveCli.reset();
+              setEditingCliId(row.shown.identityId);
+            }}
           />
+        </Section>
+
+        <McpAccessRow projectId={null} />
+
+        <div className={`${cardClass} overflow-hidden`} data-terminal-access>
+          <button
+            type="button"
+            className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+            aria-expanded={terminalOpen}
+            onClick={() => setTerminalOpen((open) => !open)}
+            data-terminal-toggle
+          >
+            <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${terminalOpen ? "rotate-90" : ""}`} />
+            <span className="min-w-0 flex-1 truncate">{t("agents.quota.terminal")}</span>
+          </button>
+          {terminalOpen && (
+            <div className="border-t border-line px-4 py-3">
+              <BindRunnerModal embedded onClose={() => setTerminalOpen(false)} />
+            </div>
+          )}
+        </div>
+
+        <Section title={t("agents.quota.chatAgents")}>
+          {chatAgents.length ? (
+            <ul className={`${cardClass} min-h-14 divide-y divide-line overflow-hidden`} data-chat-agents>
+              {chatAgents.map((a) => (
+                <li key={a.id} className="flex h-14 min-w-0 items-center gap-3 px-4" data-chat-agent={a.id}>
+                  <AgentMark kind={a.agent.kind} size={24} agent={a.agent} />
+                  <button
+                    type="button"
+                    className="min-w-0 flex-1 truncate text-left text-sm font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                    title={a.agent.name}
+                    onClick={() => onOpenAgent(a.id)}
+                  >
+                    {a.agent.name}
+                  </button>
+                  {a.agent.ownerUserId === userId && (
+                    <IconButton
+                      label={t("agents.accounts.removeAgent")}
+                      className="size-8"
+                      onClick={() => {
+                        remove.reset();
+                        setRemoving(a.agent);
+                      }}
+                      data-chat-agent-remove={a.id}
+                    >
+                      <Trash2 size={15} />
+                    </IconButton>
+                  )}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className={`${cardClass} overflow-hidden`} data-chat-agents-empty>
+              <Empty
+                icon={MessageSquare}
+                title={t("agents.quota.chatAgentsEmpty")}
+                action={
+                  onOpenChat ? (
+                    <Button onClick={onOpenChat} data-chat-agents-go>
+                      {t("agents.quota.chatAgentsGo")}
+                    </Button>
+                  ) : null
+                }
+              />
+            </div>
+          )}
         </Section>
 
         {/* Legacy / unattached accounts compatibility section (shown only when unmatched accounts exist) */}
@@ -307,9 +411,43 @@ export function QuotaView({
           </Section>
         )}
 
-        {disconnected.length > 0 && (
-          <Section title={t("agents.quota.disconnected")}>
-            <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
+        {archivedCli.length > 0 && (
+          <Section title={t("agents.quota.archivedCli")}>
+            <div className={`${cardClass} overflow-hidden`} data-archived-cli>
+              <button
+                type="button"
+                className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
+                aria-expanded={archivedOpen}
+                onClick={() => setArchivedOpen((open) => !open)}
+                data-archived-cli-toggle
+              >
+                <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${archivedOpen ? "rotate-90" : ""}`} />
+                <span className="min-w-0 flex-1 truncate">{t("agents.quota.archivedCli")}</span>
+                <span className="shrink-0 text-xs text-dim tabular-nums">{archivedCli.length}</span>
+              </button>
+              {archivedOpen && (
+                <ul className="divide-y divide-line border-t border-line">
+                  {archivedCli.map((row) => (
+                    <li key={row.key} className="flex h-14 min-w-0 items-center gap-3 px-4" data-archived-cli-row={row.key}>
+                      <AgentMark kind={row.kind} size={24} agent={row.shown ?? undefined} />
+                      <button
+                        type="button"
+                        className="min-w-0 flex-1 truncate text-left text-sm font-medium text-ink outline-none hover:text-link focus-visible:ring-2 focus-visible:ring-accent"
+                        title={row.name}
+                        onClick={() => onOpenAgent(row.key)}
+                      >
+                        {row.name}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          </Section>
+        )}
+
+        <Section title={t("agents.quota.disconnected")}>
+          <div className={`${cardClass} overflow-hidden`} data-disconnected-accounts>
               <button
                 type="button"
                 className="flex h-12 w-full items-center gap-2 px-4 text-left text-sm text-ink outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-accent"
@@ -386,12 +524,105 @@ export function QuotaView({
                 </ul>
               )}
               <ErrorText error={renameAccount.error || act.error} />
-            </div>
-          </Section>
-        )}
+          </div>
+        </Section>
       </div>
 
       {showBind && <BindRunnerModal onClose={() => setShowBind(false)} />}
+
+      {editingCli && (
+        <Modal title={t("agents.quota.cliEdit")} onClose={() => setEditingCliId(null)}>
+          <div className="space-y-3" data-cli-edit-modal={editingCli.identityId}>
+            {canChooseModel(editingCli) && (
+              <ModelPicker
+                setsDefault
+                agent={editingCli}
+                disabled={saveCli.isPending}
+                onChange={(change) => saveCli.mutate(change)}
+              />
+            )}
+            {canChooseEffort(editingCli) && (
+              <EffortPicker
+                agent={editingCli}
+                disabled={saveCli.isPending}
+                onChange={(change) => saveCli.mutate(change)}
+              />
+            )}
+            {editingCli.tuning && (canChooseModel(editingCli) || canChooseEffort(editingCli)) && (
+              <div className="space-y-2" data-cli-edit-presets="">
+                <p className="text-xs font-medium text-ink">{t("agents.presets")}</p>
+                {(
+                  [
+                    ["simple", "agents.presets.simple"],
+                    ["complex", "agents.presets.complex"],
+                  ] as const
+                ).map(([tier, labelKey]) => {
+                  const preset = editingCli.presets?.[tier] ?? { model: "", effort: "" };
+                  const presetAgent = { ...editingCli, model: preset.model, effort: preset.effort };
+                  return (
+                    <div key={tier} className="flex min-h-11 flex-wrap items-center gap-2" data-cli-edit-preset={tier}>
+                      <span className="shrink-0 text-sm text-ink">{t(labelKey)}</span>
+                      <span className="ml-auto flex min-w-0 flex-wrap items-center justify-end gap-2">
+                        {canChooseModel(presetAgent) && (
+                          <ModelPicker
+                            agent={presetAgent}
+                            usual={editingCli.model}
+                            disabled={saveCli.isPending}
+                            onChange={(change) => saveCli.mutate({ presets: { [tier]: { model: change.model ?? preset.model, effort: change.effort ?? preset.effort } } })}
+                          />
+                        )}
+                        {canChooseEffort(presetAgent) && (
+                          <EffortPicker
+                            agent={presetAgent}
+                            disabled={saveCli.isPending}
+                            onChange={(change) => saveCli.mutate({ presets: { [tier]: { model: change.model ?? preset.model, effort: change.effort ?? preset.effort } } })}
+                          />
+                        )}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+            <label className="flex min-h-11 items-center justify-between gap-3 text-sm text-ink">
+              <span>{t("agents.atOnce")}</span>
+              <Picker
+                bare
+                arrow
+                disabled={saveCli.isPending}
+                label={t("agents.atOnce")}
+                options={Array.from({ length: TASKS_AT_ONCE.max }, (_, i) => ({ value: `${i + 1}`, label: i ? `${i + 1}` : t("agents.atOnce.one") }))}
+                value={`${editingCli.tasksAtOnce || 1}`}
+                onChange={([n]) => saveCli.mutate({ tasksAtOnce: Number(n) })}
+              />
+            </label>
+            <label className="block space-y-1 text-sm text-ink">
+              <span>{t("agents.team.duty")}</span>
+              <textarea
+                key={editingCli.identityId}
+                defaultValue={editingCli.duty}
+                maxLength={500}
+                rows={3}
+                disabled={saveCli.isPending}
+                className="w-full rounded-lg border border-line bg-card px-3 py-2 text-sm text-ink outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                data-cli-edit-duty=""
+                onBlur={(event) => {
+                  const duty = event.currentTarget.value.trim();
+                  if (duty !== editingCli.duty) saveCli.mutate({ duty });
+                }}
+              />
+            </label>
+            <ErrorText error={saveCli.error} />
+            {saveCli.isError && saveCli.variables && (
+              <div className="flex justify-end">
+                <Button size="sm" disabled={saveCli.isPending} onClick={() => saveCli.mutate(saveCli.variables!)} data-cli-edit-retry>
+                  {t("connectors.retry")}
+                </Button>
+              </div>
+            )}
+          </div>
+        </Modal>
+      )}
 
       {thresholdTarget && (
         <ThresholdModal
@@ -662,37 +893,41 @@ function RowMain({
           <span className="truncate tabular-nums @3xl:hidden">{spent}</span>
         </span>
       </span>
-      {left !== null && (
-        <span className="hidden w-40 shrink-0 @3xl:block" title={leftDetails || undefined} data-left-cell>
-          <span className="flex items-center justify-between gap-2 text-xs tabular-nums">
-            <span className="truncate font-medium text-ink" data-left>
-              {leftText(left)}
+      <span className="hidden w-40 shrink-0 @3xl:block" title={leftDetails || undefined} data-left-cell>
+        {left !== null && (
+          <>
+            <span className="flex items-center justify-between gap-2 text-xs tabular-nums">
+              <span className="truncate font-medium text-ink" data-left>
+                {leftText(left)}
+              </span>
+              {leftBadge && (
+                <span
+                  data-left-window={leftKind ?? undefined}
+                  className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
+                    leftKind === "weekly" || leftKind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
+                  }`}
+                >
+                  {leftBadge}
+                </span>
+              )}
             </span>
-            {leftBadge && (
-              <span
-                data-left-window={leftKind ?? undefined}
-                className={`shrink-0 rounded px-1.5 text-xs leading-4 ${
-                  leftKind === "weekly" || leftKind === "monthly" ? "border border-line bg-card font-medium text-ink" : "bg-fill text-dim"
-                }`}
-              >
-                {leftBadge}
+            <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
+          </>
+        )}
+      </span>
+      <span className="hidden w-56 shrink-0 flex-col items-end gap-1 text-xs text-dim tabular-nums @3xl:flex" data-today-cell>
+        {r.entry && (
+          <>
+            <span className="truncate">{spent}</span>
+            {(input > 0 || output > 0) && (
+              <span className="flex gap-2">
+                <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(input)}`}</Badge>
+                <Badge variant="neutral">{`${t("agents.usage.output")} ${fmtTokens(output)}`}</Badge>
               </span>
             )}
-          </span>
-          <Progress value={left} low={left <= LOW} aria-hidden className="mt-2" />
-        </span>
-      )}
-      {r.entry && (
-        <span className="hidden w-56 shrink-0 flex-col items-end gap-1 text-xs text-dim tabular-nums @3xl:flex" data-today-cell>
-          <span className="truncate">{spent}</span>
-          {(input > 0 || output > 0) && (
-            <span className="flex gap-2">
-              <Badge variant="neutral">{`${t("agents.usage.input")} ${fmtTokens(input)}`}</Badge>
-              <Badge variant="neutral">{`${t("agents.usage.output")} ${fmtTokens(output)}`}</Badge>
-            </span>
-          )}
-        </span>
-      )}
+          </>
+        )}
+      </span>
     </>
   );
 }

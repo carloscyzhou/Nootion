@@ -16,9 +16,14 @@ export function popoverPlacement(
   height: number,
   viewportHeight: number,
   previous?: PopoverSide,
+  viewportTop = 0,
 ): { side: PopoverSide; top: number } {
-  const fitsBelow = anchor.bottom + POPOVER_GAP + height <= viewportHeight;
+  const viewBottom = viewportTop + viewportHeight;
+  const fitsBelow = anchor.bottom + POPOVER_GAP + height <= viewBottom - POPOVER_MARGIN;
   const side: PopoverSide = previous === "top" || !fitsBelow ? "top" : "bottom";
-  const top = side === "top" ? Math.max(POPOVER_MARGIN, anchor.top - height - POPOVER_GAP) : anchor.bottom + POPOVER_GAP;
+  const raw = side === "top" ? anchor.top - height - POPOVER_GAP : anchor.bottom + POPOVER_GAP;
+  const minTop = viewportTop + POPOVER_MARGIN;
+  const maxTop = Math.max(minTop, viewBottom - height - POPOVER_MARGIN);
+  const top = Math.min(Math.max(raw, minTop), maxTop);
   return { side, top };
 }

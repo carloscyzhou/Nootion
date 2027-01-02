@@ -4,6 +4,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { saveControlConfig } from "../src/control.js";
+import { Fleet } from "../src/fleet.js";
 import { checkAndStageRunnerUpdate, isRunningInstalledRunner, sha256Text } from "../src/index.js";
 
 const tmpDirs: string[] = [];
@@ -100,6 +102,47 @@ describe("Runner automatic self-update", () => {
       }) as typeof fetch,
     });
     expect(sibling).toEqual({ updated: true, downloaded: false, nextHash: h2 });
+  });
+
+  it("updates a host whose agents all run as isolated accounts, once its commands are done", async () => {
+    const home = mkTmp();
+    const runnerPath = path.join(home, ".nootion", "runner.mjs");
+    const v1 = `// runner v1\n${"a".repeat(2048)}`;
+    const v2 = `// runner v2\n${"b".repeat(2048)}`;
+    fs.mkdirSync(path.dirname(runnerPath), { recursive: true });
+    fs.writeFileSync(runnerPath, v1, "utf8");
+    saveControlConfig(home, { baseUrl: "https://nootion.example.com", runnerId: "r1", runnerToken: "t1" } as never);
+    const asked: string[] = [];
+    const fleet = new Fleet({
+      home,
+      background: true,
+      configOf: () => ({ repoDir: home }),
+      log: () => {},
+      fetchFn: (async (url: unknown) => {
+        asked.push(String(url));
+        return new Response(v2, { headers: { "x-runner-sha256": sha256Text(v2) } });
+      }) as typeof fetch,
+    });
+    const control = { isBusy: true, stop: async () => {} };
+    const inner = fleet as unknown as { startedRunnerHash: string; control: typeof control; maybeAutoUpdate(): Promise<void> };
+    inner.startedRunnerHash = sha256Text(v1);
+    inner.control = control;
+    vi.stubEnv("XPC_SERVICE_NAME", "com.nootion.runner");
+    vi.stubEnv("INVOCATION_ID", "test");
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => {
+      throw new Error(`exit ${code}`);
+    });
+    try {
+      await inner.maybeAutoUpdate();
+      expect(asked).toEqual(["https://nootion.example.com/api/agents/runner.mjs"]);
+      expect(fs.readFileSync(runnerPath, "utf8")).toBe(v2);
+      expect(exit).not.toHaveBeenCalled();
+      control.isBusy = false;
+      await expect(inner.maybeAutoUpdate()).rejects.toThrow("exit 75");
+    } finally {
+      exit.mockRestore();
+      vi.unstubAllEnvs();
+    }
   });
 });
 

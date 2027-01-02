@@ -1,10 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatInfo, AgentInfo, AgentMessageInfo, AgentTaskInfo } from "@nootion/shared";
-import { boardTabCounts, filterTasksByUser } from "../src/agents/Board";
-import { chatTaskList, mergeChatMessages, reconcileChatWindow, splitChatTasks } from "../src/agents/ChatView";
+import { boardTabCounts, filterTasksByUser, isAtWork } from "../src/agents/Board";
+import { chatScopeRedirect, chatTaskList, chatsForView, mergeChatMessages, reconcileChatWindow, splitChatTasks } from "../src/agents/ChatView";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { buildTaskChain, executorPeople, initiatorPeople, reviewerPeople } from "../src/agents/CollaborationView";
 import { stepsAfter } from "../src/agents/TaskCollabPane";
-import { stepsFromPlan, toolsInWindow } from "../src/agents/ToolLog";
+import { stepsFromPlan, toolsForRound, toolsInWindow } from "../src/agents/ToolLog";
 import { attachmentThumbnailUrl } from "../src/agents/Files";
 import { chatScrollPosition, nextMobileHeaderState } from "../src/agents/mobileHeader";
 
@@ -171,6 +173,46 @@ describe("Stage 2 UI helpers", () => {
     expect(boardTabCounts([t1], [], "u-1")).toEqual({ inProgress: 1, blocked: 0 });
   });
 
+  it("keeps the board user filter compact and scopes chat lists to the current project or unscoped chats", () => {
+    const board = readFileSync(join(import.meta.dirname, "../src/agents/Board.tsx"), "utf8");
+    expect(board).toContain("data-board-user-filter");
+    expect(board).toContain("mb-1.5 flex h-8");
+    expect(board).toContain("h-7 max-md:h-8");
+    expect(board).toContain("pt-1.5 pb-3");
+    const projectChat = { id: "c-p", projectId: "p-1" } as AgentChatInfo;
+    const looseChat = { id: "c-l", projectId: null } as AgentChatInfo;
+    const archivedProjectChat = { id: "c-a", projectId: "p-old" } as AgentChatInfo;
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-1").map((c) => c.id)).toEqual(["c-p"]);
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], null).map((c) => c.id)).toEqual(["c-l"]);
+    expect(chatsForView([projectChat, looseChat, archivedProjectChat], "p-old").map((c) => c.id)).toEqual(["c-a"]);
+    const own = { id: "c-own", projectId: "p-1", agentId: "a-1" } as AgentChatInfo;
+    expect(chatsForView([own, looseChat, archivedProjectChat], null, ["a-1"]).map((c) => c.id)).toEqual(["c-own"]);
+    expect(chatsForView([own, looseChat, archivedProjectChat], "p-1", ["a-1"], "c-l").map((c) => c.id)).toEqual(["c-own"]);
+    const chatView = readFileSync(join(import.meta.dirname, "../src/agents/ChatView.tsx"), "utf8");
+    const agentsPage = readFileSync(join(import.meta.dirname, "../src/agents/AgentsPage.tsx"), "utf8");
+    expect(chatView).not.toContain("openedChat && !scopedChats.some");
+    expect(chatView).toContain("chatScopeRedirect");
+    expect(agentsPage).toContain(".filter((c) => !c.projectId)");
+    expect(agentsPage).not.toContain("!c.projectId || !activeProjectIds.has(c.projectId)");
+    expect(agentsPage).toContain("data-archived-projects");
+    expect(agentsPage).toContain("openConversation(c.projectId, c.id)");
+  });
+
+  it("keeps a task at work while a question put to its own agent is open, not while that agent waits for others", () => {
+    const asked = (askedAgentId: string | null) => ({ question: { askedAgentId } }) as AgentTaskInfo["openQuestion"];
+    const at = (openQuestion: AgentTaskInfo["openQuestion"]) => isAtWork(makeTask({ status: "in_progress", assigneeAgentId: "worker", openQuestion }));
+    expect([at(null), at(asked("worker")), at(asked("lead")), at(asked(null))]).toEqual([true, true, false, false]);
+  });
+
+  it("sends a cross-project chat link to that chat's project and keeps archived project chats reachable", () => {
+    expect(chatScopeRedirect({ projectId: "p-2" }, "p-1")).toBe("p-2");
+    expect(chatScopeRedirect({ projectId: "p-1" }, "p-1")).toBeUndefined();
+    expect(chatScopeRedirect({ projectId: "p-old" }, null)).toBe("p-old");
+    expect(chatScopeRedirect({ projectId: null }, "p-1")).toBeNull();
+    expect(chatScopeRedirect({ projectId: null }, null)).toBeUndefined();
+    expect(chatScopeRedirect(undefined, "p-1")).toBeUndefined();
+  });
+
   it("merges paginated and real-time chat messages without duplicates in ascending seq order", () => {
     const older = [makeMsg("m-1", 1), makeMsg("m-2", 2)];
     const latest = [makeMsg("m-2", 2, "updated"), makeMsg("m-3", 3)];
@@ -259,6 +301,11 @@ describe("Stage 2 UI helpers", () => {
       nextMobileHeaderState({ scrollTop: 60, lastScrollTop: 120, collapsed: true, programmatic: false, keyboardOpen: false, nowMs: 1300, lastToggleMs: 1000 }),
     ).toMatchObject({ collapsed: false, toggled: true });
 
+    // A short upward swipe stays collapsed when the chat asks for a longer pull.
+    expect(
+      nextMobileHeaderState({ scrollTop: 60, lastScrollTop: 120, collapsed: true, programmatic: false, keyboardOpen: false, nowMs: 1300, lastToggleMs: 1000, upThreshold: 96 }),
+    ).toMatchObject({ collapsed: true, toggled: false });
+
     // Virtual keyboard forces compact
     expect(
       nextMobileHeaderState({ scrollTop: 0, lastScrollTop: 0, collapsed: false, programmatic: false, keyboardOpen: true, nowMs: 1500, lastToggleMs: 1000 }),
@@ -339,5 +386,18 @@ describe("Stage 2 UI helpers", () => {
     expect(toolsInWindow(tools, "2026-12-31T00:30:00.000Z", "2026-12-31T01:30:00.000Z").map((use) => use.id)).toEqual(["said-1", "plan-1"]);
     expect(stepsFromPlan("[x] 定位\n[ ] 修复").map((step) => step.title)).toEqual(["定位", "修复"]);
     expect(stepsAfter(tools.slice(0, 2), false, []).map((step) => step.status)).toEqual(["done", "running"]);
+  });
+
+  it("opens one round on the thoughts and tools of that round only", () => {
+    const tools = [
+      { id: "said-1", at: "2026-12-31T01:00:00.000Z", startedAt: "2026-12-31T01:00:00.000Z", name: "Thinking", what: "先看", status: "success" as const },
+      { id: "said-2", at: "2026-12-31T03:00:00.000Z", startedAt: "2026-12-31T03:00:00.000Z", name: "Thinking", what: "再改", status: "success" as const },
+    ];
+    const rounds = [
+      { round: 1, kind: "initial" as const, startedAt: "2026-12-31T00:30:00.000Z", submittedAt: "2026-12-31T02:00:00.000Z", finishedAt: "2026-12-31T02:00:00.000Z", agentId: "ag-1", agentName: "A", branch: null, commits: [], filesChanged: [], testResult: null, resultSummary: null, reviewDecision: null, reviewComment: null, tokensUsed: 0, cliSessionId: null, fallbackReason: null },
+      { round: 2, kind: "rework" as const, startedAt: "2026-12-31T02:30:00.000Z", submittedAt: null, finishedAt: null, agentId: "ag-1", agentName: "A", branch: null, commits: [], filesChanged: [], testResult: null, resultSummary: null, reviewDecision: null, reviewComment: null, tokensUsed: 0, cliSessionId: null, fallbackReason: null },
+    ];
+    expect(toolsForRound(tools, rounds[0]!, rounds).map((use) => use.id)).toEqual(["said-1"]);
+    expect(toolsForRound(tools, rounds[1]!, rounds).map((use) => use.id)).toEqual(["said-2"]);
   });
 });

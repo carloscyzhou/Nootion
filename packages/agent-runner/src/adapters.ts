@@ -11,6 +11,7 @@ import {
   MEMORY_RULES,
   SKILL_RULES,
   PROGRESS_RULES,
+  formatRequestedSkills,
   type AgentContextPack,
   type AgentKind,
   type AgentPlan,
@@ -77,6 +78,8 @@ export interface CliExecutionResult {
   outputTokens?: number;
   /** Latest turn's real context window occupancy in tokens (input + cache). */
   contextTokens?: number;
+  /** True when the command line only reported the sum of several model calls, not the current window. */
+  cumulativeUsageOnly?: boolean;
   /** Model context window limit in tokens (CLI contextWindow or known model table; omitted when unknown). */
   contextLimit?: number;
   /** The model that ran, when the command line said so. */
@@ -115,7 +118,7 @@ export function selectTaskToolGroups(contextPack: AgentContextPack, mode: "imple
     mode === "review" ? "review" : "task",
     "memory",
     ...(mode === "review" ? ["rules_read", "rules_history", "schedule_list", "schedule_get", "schedule_runs"] : ["rules", "schedules"]),
-    ...(skills?.length ? ["skills"] : []),
+    ...(skills?.length || contextPack.requestedSkills?.length ? ["skills"] : []),
     ...(connectors?.length ? ["connectors"] : []),
   ];
   const listed = expandMcpToolGroups(always)!;
@@ -154,7 +157,7 @@ const goesOn = ({ handoff, lastSubmittedByAgentId }: AgentContextPack["task"]) =
 
 /** Builds the headless prompt sent to `codex exec`, `claude -p`, or `agy -p` with full security boundary & context pack. */
 export function buildAgentPrompt(input: CliExecutionInput): string {
-  const { task, dependencies, relatedPages, discussionSummary, skills, connectors, memory, effectiveSpec, cachedSections } = input.contextPack;
+  const { task, dependencies, relatedPages, discussionSummary, skills, requestedSkills, connectors, memory, effectiveSpec, cachedSections } = input.contextPack;
   const sections: string[] = [
     AGENT_SECURITY_BOUNDARY,
     "",
@@ -164,7 +167,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
       : `You are executing Task "${task.title}" (${task.id}) in repository "${input.worktreePath}"${input.branch ? ` on branch "${input.branch}"` : ""}. Work directly on the current branch — do NOT create new branches unless the user explicitly asks you to.${input.isolated ? " It is a git worktree of this task's own, as other tasks run beside it: commit your work here, stay out of other folders of the repository, and don't merge or push: that is done once the task is accepted." : ""}\nWhen only someone else can say how to go on (a decision, an approval, something missing from the card), don't guess: stop, and end with a JSON block {"question":"...","options":["..."],"recommended":"...","default_action":"what you do if nobody answers"}. Leave default_action out for anything dangerous or that can't be undone. You are run again with the answer.\nYour last message goes to the person as the result: in the language of the task card, plainly and shortly, say what is done now, how you checked it, and what is left, if anything. No log of your steps.`,
     DESIGN_RULES,
     ...(input.mode === "implement" ? [PROGRESS_RULES, EFFICIENCY_RULES] : []),
-    ...(input.contextPack.rules ? ["", "## Rules of the Space (set by its people, apply to every task)", input.contextPack.rules] : []),
+    ...(input.contextPack.rules ? ["", "## Rules (this person's global rules, then the project's)", input.contextPack.rules] : []),
     ...(skills?.length
       ? [
           "",
@@ -179,6 +182,7 @@ export function buildAgentPrompt(input: CliExecutionInput): string {
       : input.cachedSkills?.length
         ? ["", "## Local Skill Bundles", ...formatCachedSkillsLines(input.skillsDir, input.cachedSkills)]
         : []),
+    ...(requestedSkills?.length ? ["", ...formatRequestedSkills(requestedSkills)] : []),
     ...(connectors?.length
       ? [
           "",
@@ -380,6 +384,8 @@ export function parseCliUsageAndOutput(
   inputTokens: number;
   outputTokens: number;
   contextTokens?: number;
+  /** True when usage is the sum of several model calls and must not be stored as window occupancy. */
+  cumulativeUsageOnly?: boolean;
   contextLimit?: number;
   model?: string;
   costCentsUsed: number;
@@ -389,6 +395,8 @@ export function parseCliUsageAndOutput(
   let text = rawOutput.trim();
   let used = readUsage(null);
   let contextTokens: number | undefined;
+  /** True when the result only summed several model calls and gave no last-call occupancy. */
+  let cumulativeUsageOnly = false;
   let contextLimit: number | undefined;
   let model: string | undefined;
   let costCentsUsed = 0;
@@ -520,6 +528,12 @@ export function parseCliUsageAndOutput(
       limitOf(model) ??
       undefined;
 
+    /** A summed turn is not the window. Keep an explicit last-call count when the command line gave one. */
+    if (parsed.cumulativeUsageOnly && !(typeof parsed.contextTokens === "number" && parsed.contextTokens > 0)) {
+      cumulativeUsageOnly = true;
+      contextTokens = undefined;
+    }
+
     // Never pass off usage that cannot fit in the model window as single-turn context occupancy.
     if (contextTokens !== undefined && contextLimit !== undefined && contextTokens > contextLimit) {
       contextTokens = undefined;
@@ -553,6 +567,7 @@ export function parseCliUsageAndOutput(
     inputTokens: used.inputTokens,
     outputTokens: used.outputTokens,
     ...(contextTokens ? { contextTokens } : {}),
+    ...(cumulativeUsageOnly ? { cumulativeUsageOnly: true } : {}),
     ...(contextLimit ? { contextLimit } : {}),
     ...(model ? { model } : {}),
     costCentsUsed,
@@ -605,7 +620,7 @@ export interface CliAnswerInput {
   tune?: CliTune;
 }
 
-export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "contextTokens" | "contextLimit" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
+export type AgentAnswerer = (input: CliAnswerInput) => Promise<Pick<CliExecutionResult, "tokensUsed" | "inputTokens" | "outputTokens" | "contextTokens" | "cumulativeUsageOnly" | "contextLimit" | "model" | "costCentsUsed" | "sessionId"> & { text: string }>;
 
 export function buildAnswerPrompt(input: CliAnswerInput): string {
   if (input.prompt) return input.prompt;
@@ -697,9 +712,13 @@ export function resolveCliContext(
   const contextTokens = rollout?.contextTokens ?? parsed.contextTokens;
   const contextLimit = parsed.contextLimit ?? limitOf(parsed.model);
   const model = parsed.model ?? rollout?.model;
+  /** A local session file can still give the last call. Without it, a summed turn stays unmeasured. */
+  const cumulativeUsageOnly = Boolean(parsed.cumulativeUsageOnly) && rollout?.contextTokens == null;
+  const { contextTokens: _parsedTokens, cumulativeUsageOnly: _parsedCumulative, ...rest } = parsed;
   return {
-    ...parsed,
-    ...(contextTokens ? { contextTokens } : {}),
+    ...rest,
+    ...(contextTokens && !cumulativeUsageOnly ? { contextTokens } : {}),
+    ...(cumulativeUsageOnly ? { cumulativeUsageOnly: true } : {}),
     ...(contextLimit ? { contextLimit } : {}),
     ...(model ? { model } : {}),
   };
@@ -739,6 +758,7 @@ export const defaultCliAnswerer: AgentAnswerer = async (input) => {
     inputTokens: resolved.inputTokens,
     outputTokens: resolved.outputTokens,
     ...(resolved.contextTokens ? { contextTokens: resolved.contextTokens } : {}),
+    ...(resolved.cumulativeUsageOnly ? { cumulativeUsageOnly: true } : {}),
     ...(resolved.contextLimit ? { contextLimit: resolved.contextLimit } : {}),
     model: resolved.model,
     costCentsUsed: resolved.costCentsUsed,

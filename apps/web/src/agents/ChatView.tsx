@@ -5,7 +5,9 @@ import {
   ArrowDown,
   ArrowRightLeft,
   Check,
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
   CornerDownRight,
   FileDiff,
@@ -70,7 +72,7 @@ import {
 import { Avatar } from "../components/Avatar";
 import { SkeletonBar, SkeletonLines } from "../components/Skeleton";
 import { Popover } from "../database/Popover";
-import { api } from "../lib/api";
+import { api, ApiError } from "../lib/api";
 import { ask } from "../lib/confirm";
 import { keep, takeKept, useKept } from "../lib/kept";
 import { usePaneSearchParams, useShown } from "../lib/shown";
@@ -86,11 +88,12 @@ import type { FileLinkTarget } from "./fileLinks";
 import { FilePreviewProvider, useWorkspaceTree, WorkspaceFilesDrawer, type FileScope } from "./FileViewer";
 import { MemoryPanel } from "./Memory";
 import { mergeChatMessageMentionIntoDraft, projectChats, projectPages, useMentions, type SlashCommand } from "./Mentions";
+import { useInstalledSkills } from "./SkillsDialog";
 import { ComposerErrorBar, MessageBox, SendButton } from "./MessageBox";
 import { AgentCascadeMenu, AgentCascadePicker, CASCADE_POPOVER_WIDTH, canChooseEffort, canChooseModel, compactTuneSummary, EffortPicker, ModelPicker } from "./ModelPicker";
 import { chatScrollPosition, useMobileHeader } from "./mobileHeader";
 import { PaneResizeHandle, splitPaneKey, usePaneState } from "./pane";
-import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText } from "./parts";
+import { AgentMark, Ago, agentState, Button, cardClass, clock, CopyMarkdownButton, IconButton, Picker, PickerList, QuotaRing, StatusText, TASK_STATUS_COL } from "./parts";
 import { FileTypeIcon, inlineImage, RichText } from "./RichText";
 import { Talk } from "./Timeline";
 import { ChatProcessLog, withoutAsides } from "./ToolLog";
@@ -541,6 +544,114 @@ export function turnOf(
 }
 
 /**
+ * True while this human message is still waiting in the pending queue.
+ *
+ * @param messages Conversation messages used to compute the current turn.
+ * @param messageId The queued message to check.
+ * @param liveReplyToId Live activity reply target, when a turn is in flight.
+ */
+export function queuedMessageStillWaiting(messages: AgentMessageInfo[], messageId: string, liveReplyToId?: string): boolean {
+  return turnOf(messages, liveReplyToId).queued.some((m) => m.id === messageId && m.fromType === "human");
+}
+
+/**
+ * True when a queue retract lost the race because the runner already took the message.
+ *
+ * @param error The failed queue or recall request.
+ */
+export function isQueueAlreadyProcessing(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "already_processing";
+}
+
+/**
+ * Keep a queued message on screen as the turn now being answered, without waiting for a reread.
+ *
+ * @param now Cached conversation, if any.
+ * @param message The message the runner already took.
+ */
+export function markQueuedMessageProcessing<
+  T extends {
+    chat: AgentChatInfo;
+    messages: AgentMessageInfo[];
+    liveActivity?: AgentChatActivity | null;
+  },
+>(now: T | undefined, message: AgentMessageInfo): T | undefined {
+  if (!now) return now;
+  const messages = now.messages.some((item) => item.id === message.id)
+    ? now.messages
+    : [...now.messages, message].sort((a, b) => a.seq - b.seq);
+  const at = now.liveActivity?.at ?? message.createdAt ?? new Date().toISOString();
+  return {
+    ...now,
+    messages,
+    chat: { ...now.chat, waiting: true },
+    liveActivity: {
+      tools: now.liveActivity?.tools ?? [],
+      ...now.liveActivity,
+      at,
+      replyToId: message.id,
+    },
+  };
+}
+
+/** One optimistic queue edit, used to undo only that edit on the current cache. */
+export type QueueUndo =
+  | { action: "remove"; message: AgentMessageInfo; liveActivity?: AgentChatActivity | null }
+  | { action: "promote"; message: AgentMessageInfo; interruptAfterSeq: number | null; liveActivity?: AgentChatActivity | null }
+  | { action: "reorder"; leftId: string; rightId: string; leftSeq: number; rightSeq: number };
+
+/**
+ * Undo one optimistic queue edit on the cache as it is now.
+ * Newer messages, live activity, and processed state that arrived during the request stay.
+ * A failed promote only restores the interrupt flags that edit wrote.
+ *
+ * @param now Cached conversation after any updates that arrived while the request was in flight.
+ * @param edit The optimistic edit this request applied.
+ */
+export function undoQueueEdit<
+  T extends {
+    chat: AgentChatInfo;
+    messages: AgentMessageInfo[];
+    liveActivity?: AgentChatActivity | null;
+  },
+>(now: T | undefined, edit: QueueUndo): T | undefined {
+  if (!now) return now;
+  if (edit.action === "remove") {
+    const messages = now.messages.some((item) => item.id === edit.message.id)
+      ? now.messages
+      : [...now.messages, edit.message].sort((a, b) => a.seq - b.seq);
+    return {
+      ...now,
+      messages,
+      liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
+      chat: { ...now.chat, waiting: unanswered(messages).length > 0 },
+    };
+  }
+  if (edit.action === "promote") {
+    const current = now.messages.find((item) => item.id === edit.message.id);
+    const stillOptimistic = Boolean(current?.interrupt) && current?.interruptAfterSeq === edit.interruptAfterSeq && !edit.message.interrupt;
+    return {
+      ...now,
+      messages: stillOptimistic
+        ? now.messages.map((item) =>
+            item.id === edit.message.id ? { ...item, interrupt: edit.message.interrupt, interruptAfterSeq: edit.message.interruptAfterSeq } : item,
+          )
+        : now.messages,
+      liveActivity: now.liveActivity ?? edit.liveActivity ?? null,
+    };
+  }
+  const left = now.messages.find((item) => item.id === edit.leftId);
+  const right = now.messages.find((item) => item.id === edit.rightId);
+  if (!left || !right || left.seq !== edit.rightSeq || right.seq !== edit.leftSeq) return now;
+  return {
+    ...now,
+    messages: now.messages.map((item) =>
+      item.id === edit.leftId ? { ...item, seq: edit.leftSeq } : item.id === edit.rightId ? { ...item, seq: edit.rightSeq } : item,
+    ),
+  };
+}
+
+/**
  * Whether the composer should offer queue vs direct send.
  * Leftover unanswered messages for a previous idle agent do not count as an active turn.
  *
@@ -677,7 +788,9 @@ interface ChatContextProps {
 
 function contextUsage({ contextLimit, contextTokens }: ChatContextProps) {
   const limit = contextLimit && contextLimit > 0 ? contextLimit : 0;
-  const used = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
+  const reported = contextTokens != null && Number.isFinite(contextTokens) && contextTokens >= 0 ? contextTokens : null;
+  // A count above the window is cumulative usage, not occupancy.
+  const used = reported != null && limit && reported > limit ? null : reported;
   const pending = Boolean(limit) && used == null;
   const pct = limit && used != null ? Math.round(100 * used / limit) : null;
   const usage = t("agents.chat.context.tokens", { current: used == null ? "–" : used.toLocaleString(), max: limit ? limit.toLocaleString() : "–" });
@@ -688,8 +801,9 @@ export function ChatContextRing(props: ChatContextProps) {
   const button = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const { limit, pending, pct, usage } = contextUsage(props);
-  if (!limit) return null;
-  const label = pending || pct == null || !Number.isFinite(pct) ? "–" : pct + "%";
+  // Show the ring only when the window occupancy is a real count inside the window.
+  if (!limit || pending || pct == null || !Number.isFinite(pct)) return null;
+  const label = pct + "%";
   const fill = pct == null ? 0 : Math.max(0, Math.min(100, pct));
   const tone = pending ? "text-dim" : (pct ?? 0) >= 95 ? "text-bad" : (pct ?? 0) >= 80 ? "text-warn" : "text-accent";
   return (
@@ -883,9 +997,8 @@ export function reconcileChatWindow(
     if (presentIds.has(id)) talks[id] = list;
   }
   for (const m of latest.messages) delete talks[m.id];
-  for (const [id, list] of Object.entries(latest.talks ?? {})) {
-    if (presentIds.has(id)) talks[id] = list;
-  }
+  // Those of the turn still open are under the conversation's own id, which is none of a message.
+  Object.assign(talks, latest.talks);
   const oldestSeq = messages[0]?.seq ?? latest.oldestSeq ?? null;
   const latestSeq = messages.at(-1)?.seq ?? latest.latestSeq ?? null;
   const hasMore = keptEarlier.length > 0 ? Boolean(prev.hasMore) : Boolean(latest.hasMore);
@@ -893,10 +1006,30 @@ export function reconcileChatWindow(
   return { messages, tasks, talks, hasMore, oldestSeq, latestSeq, nextBeforeSeq };
 }
 
+/** Conversations in the current chat view: one project's, or those with no project. Archived projects stay out of the unscoped list. */
+export function chatsForView(chats: AgentChatInfo[], projectId: string | null, agentIds?: string[], wanted?: string | null): AgentChatInfo[] {
+  // An agent's own page without a project lists its conversations of every project.
+  if (agentIds) return chats.filter((c) => (!projectId || c.projectId === projectId) && (c.id === wanted || agentIds.includes(c.agentId ?? "")));
+  return chats.filter((c) => (projectId ? c.projectId === projectId : !c.projectId));
+}
+
+/**
+ * When a URL names a chat that belongs to another scope, the project to open it in.
+ * `undefined` means stay; `null` means the unscoped chat list.
+ */
+export function chatScopeRedirect(
+  chat: Pick<AgentChatInfo, "projectId"> | undefined,
+  currentProjectId: string | null,
+): string | null | undefined {
+  if (!chat) return undefined;
+  const target = chat.projectId ?? null;
+  return target === currentProjectId ? undefined : target;
+}
+
 /** The conversations about a project, or about all tasks, or those with one agent: which ones there are, and the one that is open. */
 export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; project: AgentProject | null; agentIds?: string[] }) {
   const [params, setParams] = usePaneSearchParams();
-  const separateList = !project || !!project.archivedAt;
+  const separateList = true;
   const chatList = usePaneState(splitPaneKey("nootion-agents-chats", IN_SPLIT), { ...CHAT_LIST_BOUNDS, defaultCollapsed: IN_SPLIT });
   const within = project ? spaces.filter((s) => s.spaceId === project.spaceId) : spaces;
   const lists = useQueries({
@@ -917,13 +1050,32 @@ export function ChatView({ spaces, project, agentIds }: { spaces: AgentSpace[]; 
       enabled: away,
     })),
   });
-  const archivedChat = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted && (!project || c.projectId === project.id)) : undefined;
-  const loading = !failed && (!listed || (away && !archivedChat && archives.some((q) => q.isFetching)));
-  const chats = lists
-    .flatMap((q) => q.data ?? [])
-    .filter((c) => (!project || c.projectId === project.id) && (!agentIds || c.id === wanted || agentIds.includes(c.agentId ?? "")))
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
-  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? chats[0]);
+  const listedChats = lists.flatMap((q) => q.data ?? []);
+  const wantedListed = wanted && wanted !== NEW ? listedChats.find((c) => c.id === wanted) : undefined;
+  const archivedFound = away ? archives.flatMap((q) => q.data ?? []).find((c) => c.id === wanted) : undefined;
+  const found = wantedListed ?? archivedFound;
+  // An agent's page keeps its own scope; a project that is not among those shown cannot be led to.
+  const reachable = !agentIds && (!found?.projectId || spaces.some((s) => s.projects.some((p) => p.id === found.projectId)));
+  const scopeRedirect = chatScopeRedirect(reachable ? found : undefined, project?.id ?? null);
+  const archivedChat =
+    archivedFound && (!project || archivedFound.projectId === project.id) ? archivedFound : undefined;
+  const loading = !failed && (!listed || (away && !archivedFound && archives.some((q) => q.isFetching)) || scopeRedirect !== undefined);
+  const chats = chatsForView(listedChats, project?.id ?? null, agentIds, wanted).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  const chat = wanted === NEW ? undefined : (chats.find((c) => c.id === wanted) ?? archivedChat ?? (!project ? wantedListed : undefined) ?? (scopeRedirect !== undefined ? undefined : chats[0]));
+  useEffect(() => {
+    if (scopeRedirect === undefined) return;
+    setParams(
+      (p) => {
+        const next = new URLSearchParams(p);
+        if (scopeRedirect) next.set("project", scopeRedirect);
+        else next.delete("project");
+        if (wanted) next.set("chat", wanted);
+        next.set("task", "chat");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [scopeRedirect, wanted, setParams]);
   const writable = within.filter((s) => s.canEdit);
   const [chosen, setChosen] = useState<string | null>(null);
   const open = (id: string, from?: { spaceId: string; projectId: string | null }) => {
@@ -1272,6 +1424,7 @@ function Conversation({
     () => projectChats(spaceChats.data ?? [], spaceArchivedChats.data ?? [], projectId, chat?.id),
     [spaceChats.data, spaceArchivedChats.data, projectId, chat?.id],
   );
+  const installedSkills = useInstalledSkills().data?.skills ?? [];
   const referenceTargetChats = useMemo(
     () => (chat ? quoteTargetChats(spaceChats.data ?? [], chat.id, projectId) : []),
     [spaceChats.data, projectId, chat],
@@ -1295,6 +1448,21 @@ function Conversation({
   const [optimistic, setOptimistic] = useKept(sendingOf(draftName), NONE_SENT);
   const [memory, setMemory] = useState(false);
   const [tasksPref, setTasksPref] = useState<"open" | "closed" | null>(null);
+  // As the container query that puts the panels beside the messages (@5xl).
+  const root = useRef<HTMLElement>(null);
+  const [wide, setWide] = useState(false);
+  useLayoutEffect(() => {
+    const el = root.current?.closest<HTMLElement>("[data-chat-view]");
+    if (!el) return;
+    const measure = () => {
+      if (el.clientWidth) setWide(el.clientWidth >= 64 * parseFloat(getComputedStyle(document.documentElement).fontSize));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
   const [filesOpen, setFilesOpen] = useState(false);
   const [fileTarget, setFileTarget] = useState<FileLinkTarget | null>(null);
   const openFilePreview = useCallback((target: FileLinkTarget) => {
@@ -1336,6 +1504,7 @@ function Conversation({
     },
     enabled: !!chat,
     // News come by themselves; this only makes up for a lost one.
+    refetchOnWindowFocus: true,
     refetchInterval: (q) => {
       const data = q.state.data;
       if (!data) return false;
@@ -1469,8 +1638,9 @@ function Conversation({
     [olderPages?.talks, read.data?.talks],
   );
   const convTasks = useMemo(() => chatTaskList(mergedTasks, liveTasks, read.data?.allTasks), [mergedTasks, liveTasks, read.data?.allTasks]);
-  const tasksActive = convTasks.some((task) => task.status !== "done" && task.status !== "cancelled");
-  const tasksOpen = tasksPref === "open" || (tasksPref === null && tasksActive);
+  const { open: unfinishedTasks } = splitChatTasks(convTasks);
+  // By itself only beside the messages: where there is no room for both it would cover them.
+  const tasksOpen = tasksPref === "open" || (tasksPref === null && unfinishedTasks.length > 0 && wide);
   const showTasksDesktop = Boolean(chat && !memory && tasksOpen);
   const showTasksMobile = Boolean(chat && !memory && tasksOpen);
   const toggleTasksPanel = () => {
@@ -1485,6 +1655,7 @@ function Conversation({
   const programmaticScrollRef = useRef(false);
   const [nearBottom, setNearBottom] = useState(true);
   const atBottomRef = useRef(true);
+  const lastTopRef = useRef(0);
   const updateBottomDistance = useCallback((distance: number) => {
     // A short upward swipe must stop following before the jump button appears.
     atBottomRef.current = distance <= 1;
@@ -1505,6 +1676,7 @@ function Conversation({
   const lastTalk = [...messages].reverse().find((m) => !isReceipt(m) && !isSwitchNotice(m));
   const liveReplyToId = read.data?.liveActivity?.replyToId;
   const { now: answered, queued } = turnOf(messages, liveReplyToId);
+  const openTalks = (chat && mergedTalks[chat.id]) || NO_TALKS;
   const answeringAgent = (answered?.toAgentId ? allAgents.find((a) => a.id === answered.toAgentId) : undefined) ?? agent;
   const queuedBehind = Boolean(answered && answeringAgent && !answeringAgent.runningTaskIds.includes(answered.threadId) && answeringAgent.runningTaskIds.length > 0);
   const activeOtherChat = queuedBehind && (spaceChats.data ?? chats).find(
@@ -1533,7 +1705,6 @@ function Conversation({
   const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
-  const serverQueued = turnOf(serverMessages, liveReplyToId).queued.filter((m) => m.fromType === "human");
   const states = messageStates(messages, liveReplyToId);
   const waiting = !!answered;
   const hasActiveTurn = chatSendModeVisible(answered, chat?.agentId, liveReplyToId, optimisticById.get(answered?.id ?? "")?.status === "failed");
@@ -1543,10 +1714,51 @@ function Conversation({
     mutationFn: ({ path, method = "POST", body }: { path: string; method?: string; body?: unknown }) =>
       api<{ ok: true; message?: AgentMessageInfo }>(spacePath(spaceId, path), { method, body: body ?? {} }),
   });
+  const [queueNotice, setQueueNotice] = useState<string | null>(null);
+  const [recallLocked, setRecallLocked] = useState<ReadonlySet<string>>(() => new Set());
+  /** Restore the taken message as processing at once, then reread in the background. */
+  const noteQueueAlreadyProcessing = (chatId: string, message: AgentMessageInfo) => {
+    const key = ["agents", spaceId, "chat", chatId] as const;
+    setRecallLocked((prev) => {
+      if (prev.has(message.id)) return prev;
+      const next = new Set(prev);
+      next.add(message.id);
+      return next;
+    });
+    void qc.cancelQueries({ queryKey: key, exact: true });
+    qc.setQueryData<Read>(key, (now) => markQueuedMessageProcessing(now, message));
+    setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
+    queueAct.reset();
+    void qc.invalidateQueries({ queryKey: key, exact: true });
+  };
   /** Apply queue edits on the cached conversation at once, then confirm with the server. */
   const runQueueAction = (body: { action: "remove" | "reorder" | "promote"; messageId: string; direction?: "up" | "down" }) => {
-    if (!chat) return;
+    if (!chat || body.messageId.startsWith("opt-")) return;
     const key = ["agents", spaceId, "chat", chat.id] as const;
+    const target = serverMessages.find((m) => m.id === body.messageId);
+    if ((body.action === "remove" || body.action === "promote" || body.action === "reorder") && !queuedMessageStillWaiting(serverMessages, body.messageId, liveReplyToId)) {
+      if (target) noteQueueAlreadyProcessing(chat.id, target);
+      else {
+        setQueueNotice(t("agents.chat.queue.alreadyProcessing"));
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
+      return;
+    }
+    const before = qc.getQueryData<Read>(key);
+    let undo: QueueUndo | null = null;
+    if (body.action === "remove" && target) undo = { action: "remove", message: target, liveActivity: before?.liveActivity };
+    if (body.action === "promote" && target) {
+      const turn = turnOf(before?.messages ?? serverMessages, before?.liveActivity?.replyToId ?? liveReplyToId);
+      undo = { action: "promote", message: target, interruptAfterSeq: turn.now?.seq ?? null, liveActivity: before?.liveActivity };
+    }
+    if (body.action === "reorder" && before) {
+      const queued = turnOf(before.messages, before.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
+      const idx = queued.findIndex((m) => m.id === body.messageId);
+      const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
+      const queuedTarget = queued[idx];
+      const other = queued[swapIdx];
+      if (queuedTarget && other) undo = { action: "reorder", leftId: queuedTarget.id, rightId: other.id, leftSeq: queuedTarget.seq, rightSeq: other.seq };
+    }
     void qc.cancelQueries({ queryKey: key, exact: true });
     qc.setQueryData<Read>(key, (now) => {
       if (!now) return now;
@@ -1560,6 +1772,18 @@ function Conversation({
           ...now,
           liveActivity: null,
           messages: now.messages.map((m) => (m.id === body.messageId ? { ...m, interrupt: true, interruptAfterSeq: turn.now?.seq ?? null } : m)),
+        };
+      }
+      if (body.action === "reorder") {
+        const queued = turnOf(now.messages, now.liveActivity?.replyToId).queued.filter((m) => m.fromType === "human");
+        const idx = queued.findIndex((m) => m.id === body.messageId);
+        const swapIdx = body.direction === "up" ? idx - 1 : idx + 1;
+        const queuedTarget = queued[idx];
+        const other = queued[swapIdx];
+        if (!queuedTarget || !other) return now;
+        return {
+          ...now,
+          messages: now.messages.map((m) => (m.id === queuedTarget.id ? { ...m, seq: other.seq } : m.id === other.id ? { ...m, seq: queuedTarget.seq } : m)),
         };
       }
       return now;
@@ -1577,7 +1801,17 @@ function Conversation({
           }
           void qc.invalidateQueries({ queryKey: key, exact: true });
         },
-        onError: () => void qc.invalidateQueries({ queryKey: key, exact: true }),
+        onError: (err) => {
+          if (isQueueAlreadyProcessing(err) && target) {
+            noteQueueAlreadyProcessing(chat.id, target);
+            return;
+          }
+          if (undo) {
+            const edit = undo;
+            qc.setQueryData<Read>(key, (now) => undoQueueEdit(now, edit));
+          }
+          void qc.invalidateQueries({ queryKey: key, exact: true });
+        },
       },
     );
   };
@@ -1621,7 +1855,9 @@ function Conversation({
   const catalogLimit = agent ? modelContextLimit(previewModel, agent.tuning) : null;
   const storedLimitMatches = !activeChat?.model || !chatModel || activeChat.model === chatModel || activeChat.model === set.model;
   const previewContextLimit = chatPreviewContextLimit(activeChat?.contextLimit, storedLimitMatches, activeChat?.contextTokens, catalogLimit, modelContextLimit(previewModel));
-  const compactWarn = activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
+  const occupancy = activeChat?.contextTokens;
+  const occupancyOverWindow = occupancy != null && previewContextLimit != null && occupancy > previewContextLimit;
+  const compactWarn = !occupancyOverWindow && activeChat?.autoCompact?.nearThreshold ? activeChat.autoCompact : null;
   const triggerCompact = () => {
     if (!chat || waiting || say.isPending || agent?.kind !== "codex") return;
     say.mutate({ path: `/chats/${chat.id}/messages`, body: { body: CHAT_COMPACT } });
@@ -1643,6 +1879,7 @@ function Conversation({
     pages: linkedPages,
     chats: mentionableChats,
     files: tree.data?.files ?? NO_FILES,
+    skills: installedSkills,
     commands: slashCommands,
     body,
     setBody: (next) => setBody(() => next),
@@ -1755,9 +1992,14 @@ function Conversation({
     requestAnimationFrame(() => box.current?.focus());
   };
   const recall = async (m: AgentMessageInfo, active = false) => {
-    if (!chat || recallingIds.current.has(m.id)) return;
+    if (!chat || recallingIds.current.has(m.id) || m.id.startsWith("opt-")) return;
+    if (!active && !queuedMessageStillWaiting(serverMessages, m.id, liveReplyToId)) {
+      noteQueueAlreadyProcessing(chat.id, m);
+      return;
+    }
     recallingIds.current.add(m.id);
     const key = ["agents", spaceId, "chat", chat.id] as const;
+    const before = qc.getQueryData<Read>(key);
     void qc.cancelQueries({ queryKey: key, exact: true });
     const remove = (now?: Read) => {
       if (!now) return now;
@@ -1767,16 +2009,27 @@ function Conversation({
     };
     qc.setQueryData<Read>(key, remove);
     const restored = parseComposedQuotes(m.body);
-    if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
-    refillDraft(draftName, restored.body, m.files);
-    requestAnimationFrame(() => box.current?.focus());
+    if (active) {
+      if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
+      refillDraft(draftName, restored.body, m.files);
+      requestAnimationFrame(() => box.current?.focus());
+    }
     try {
       await queueAct.mutateAsync({ path: `/chats/${chat.id}/${active ? "recall" : "queue"}`, body: active ? { messageId: m.id } : { action: "remove", messageId: m.id } });
       await qc.cancelQueries({ queryKey: key, exact: true });
       qc.setQueryData<Read>(key, remove);
-    } catch {
-      // Reconcile from the server instead of overwriting newer replies with a stale snapshot.
-      void qc.invalidateQueries({ queryKey: key, exact: true });
+      if (!active) {
+        if (restored.quotes.length) setQuotes((prev) => [...prev, ...restored.quotes]);
+        refillDraft(draftName, restored.body, m.files);
+        requestAnimationFrame(() => box.current?.focus());
+      }
+    } catch (err) {
+      if (!active && isQueueAlreadyProcessing(err)) {
+        noteQueueAlreadyProcessing(chat.id, m);
+      } else {
+        qc.setQueryData<Read>(key, (now) => undoQueueEdit(now, { action: "remove", message: m, liveActivity: before?.liveActivity }));
+        void qc.invalidateQueries({ queryKey: key, exact: true });
+      }
     } finally {
       recallingIds.current.delete(m.id);
     }
@@ -1804,6 +2057,15 @@ function Conversation({
     const observer = new ResizeObserver(() => {
       const previous = height;
       height = el.clientHeight;
+      if (height && !previous) {
+        // Shown again after a panel covered it: the browser has forgotten where it was.
+        programmaticScrollRef.current = true;
+        el.scrollTop = atBottomRef.current ? el.scrollHeight : lastTopRef.current;
+        requestAnimationFrame(() => {
+          programmaticScrollRef.current = false;
+        });
+        return;
+      }
       if (!height || !previous || previous === height || window.innerWidth >= 768) return;
       const top = chatScrollPosition(el, previous, atBottomRef.current);
       if (Math.abs(top - el.scrollTop) > 1) el.scrollTop = top;
@@ -1839,7 +2101,7 @@ function Conversation({
         programmaticScrollRef.current = false;
       });
     }
-  }, [last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length]);
+  }, [last?.id, waiting, shown, paneShown, read.data?.liveActivity?.tools.length, optimistic.length]);
 
   const loadOlder = useCallback(async () => {
     if (!chat || !hasMoreOlder || nextBeforeSeq == null || loadingOlderRef.current) return;
@@ -1870,7 +2132,6 @@ function Conversation({
     }
   }, [chat, hasMoreOlder, nextBeforeSeq, spaceId]);
   const outputs = useMemo(() => read.data?.outputs ?? chatOutputs(rawServerMessages, convTasks, chat?.id), [read.data?.outputs, rawServerMessages, convTasks, chat?.id]);
-  const outputPanel = chat && <ChatOutputs key={chat.id} chatId={chat.id} items={outputs} />;
 
   useEffect(() => {
     const el = scroller.current;
@@ -1961,7 +2222,7 @@ function Conversation({
 
   return (
     <FilePreviewProvider onOpenFile={openFilePreview}>
-      <section className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
+      <section ref={root} className="flex min-w-0 flex-1 flex-col bg-card" data-conversation={chat?.id ?? NEW}>
         <div className={`${HEAD} ${mobileHeader.compact ? "max-md:hidden" : ""}`}>
           {listCollapsed && (
             <IconButton
@@ -2130,24 +2391,47 @@ function Conversation({
         )}
         {showTasksMobile && (
           <div className="min-h-0 flex-1 @5xl:hidden">
-            <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref("closed")} />
+            <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref("closed")} />
           </div>
         )}
         <div className={`relative flex min-h-0 flex-1 flex-col ${memory || showTasksMobile ? "@max-5xl:hidden" : ""}`}>
           <ChatExportNotice feedback={exportFeedback} onDismiss={() => setExportFeedback(null)} />
+          {chat && (unfinishedTasks.length > 0 || outputs.length > 0) && (
+            <div key={chat.id} className="flex max-h-48 shrink-0 flex-wrap content-start items-start gap-2 overflow-y-auto border-b border-line px-3 py-2" data-chat-floating-list="">
+              {unfinishedTasks.length > 0 && (
+                <details className="group min-w-0 flex-1 basis-48 overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-overlay="">
+                  <summary className="flex h-10 cursor-pointer list-none items-center gap-2 px-3 text-xs font-medium hover:bg-fill">
+                    <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
+                    <span className="min-w-0 flex-1 truncate">{t("agents.chat.tasksUnfinished")}</span>
+                    <span className="shrink-0 text-dim tabular-nums">{unfinishedTasks.length}</span>
+                    <ChevronRight size={16} className="shrink-0 text-dim transition-transform group-open:rotate-90 motion-reduce:transition-none" aria-hidden />
+                  </summary>
+                  <ChatTaskRows tasks={unfinishedTasks} className="max-h-32 border-t border-line" />
+                </details>
+              )}
+              {outputs.length > 0 && (
+                <div className="min-w-0 flex-1 basis-48">
+                  <ChatOutputs chatId={chat.id} items={outputs} />
+                </div>
+              )}
+            </div>
+          )}
           <div
             ref={scroller}
             data-chat-scroller=""
             onScroll={(e) => {
               const el = e.currentTarget;
+              // Hidden under a panel: not a place anyone scrolled to.
+              if (!el.clientHeight) return;
               const top = chatScrollPosition(el);
+              lastTopRef.current = top;
               updateBottomDistance(el.scrollHeight - top - el.clientHeight);
               if (selection) setSelection(null);
               reportScroll(top, {
                 programmatic: programmaticScrollRef.current,
                 scrollHeight: el.scrollHeight,
                 clientHeight: el.clientHeight,
-                upThreshold: 24,
+                upThreshold: 96,
               });
               if (!programmaticScrollRef.current && el.scrollTop <= 120 && hasMoreOlder && !loadingOlderRef.current) {
                 void loadOlder();
@@ -2210,7 +2494,7 @@ function Conversation({
                         onQuote={canEdit ? handleQuoteStable : undefined}
                         onReferenceToChat={chat && mayEdit && !opt ? handleReferenceStable : undefined}
                         referenceTargets={referenceTargetChats}
-                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" ? () => handleRecallStable(m) : undefined}
+                        onRecallProcessing={canEdit && !opt && chat && humanState?.status === "processing" && !recallLocked.has(m.id) ? () => handleRecallStable(m) : undefined}
                         busy={say.isPending || queueAct.isPending}
                         humanState={chat?.readOnly ? undefined : humanState}
                         quotaBlocked={m === answered && Boolean(answeringAgent && quotaOut(answeringAgent.quota))}
@@ -2267,13 +2551,15 @@ function Conversation({
                           ) : quotaOut(answeringAgent.quota) ? (
                             <>
                               <ChatQuotaNotice agent={answeringAgent} />
-                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={answered.createdAt} />}
+                              {liveTools.length > 0 && <ChatProcessLog tools={liveTools} active={false} since={answered.createdAt} talks={openTalks} renderTalks={renderTalks} />}
                             </>
                           ) : (
                             answeringAgent.status !== "offline" && (
                               <ChatProcessLog
                                 tools={liveTools}
                                 active
+                                talks={openTalks}
+                                renderTalks={renderTalks}
                                 since={answered.createdAt}
                                 claimed={answeringAgent.runningTaskIds.includes(answered.threadId)}
                                 queuedBehind={queuedBehind}
@@ -2282,7 +2568,7 @@ function Conversation({
                               />
                             )
                           )}
-                          <AgentTalks talks={mergedTalks[answered.threadId.slice("chat:".length)] ?? NO_TALKS} />
+                          {(handingOver || (quotaOut(answeringAgent.quota) ? !liveTools.length : answeringAgent.status === "offline")) && <AgentTalks talks={openTalks} />}
                         </li>
                       )}
                     </Fragment>
@@ -2339,7 +2625,7 @@ function Conversation({
                   </div>
                 )}
                 <ComposerErrorBar
-                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueAct.error}
+                  error={approval.error ?? say.error ?? act.error ?? tuneAct.error ?? queueNotice ?? queueAct.error}
                   className={compactWarn ? "mb-12" : ""}
                   onDismiss={() => {
                     approval.reset();
@@ -2347,11 +2633,12 @@ function Conversation({
                     act.reset();
                     tuneAct.reset();
                     queueAct.reset();
+                    setQueueNotice(null);
                   }}
                 />
-                {chat && serverQueued.length > 0 && (
+                {chat && queued.filter((m) => m.fromType === "human").length > 0 && (
                   <PendingQueueBar
-                    items={serverQueued}
+                    items={queued.filter((m) => m.fromType === "human")}
                     busy={queueAct.isPending}
                     room={AGENT_MAX_FILES - files.items.length}
                     onRecall={(m) => void recall(m)}
@@ -2492,7 +2779,7 @@ function Conversation({
       )}
       {showTasksDesktop && (
         <aside className="flex w-80 shrink-0 flex-col border-l border-line bg-card @max-5xl:hidden" data-chat-tasks-panel="">
-          <ChatTasksPanel outputs={outputPanel} tasks={convTasks} onClose={() => setTasksPref("closed")} />
+          <ChatTasksPanel tasks={convTasks} onClose={() => setTasksPref("closed")} />
         </aside>
       )}
       {canEdit && (annotating || selection) && (
@@ -2890,7 +3177,7 @@ function Summary({ text }: { text: string }) {
   );
 }
 
-/** Visible pending message queue above the composer: take back to edit, withdraw, or promote to immediate send. */
+/** Visible pending message queue above the composer: take back to edit, reorder, withdraw, or promote to immediate send. */
 export function PendingQueueBar({
   items,
   busy,
@@ -2915,43 +3202,64 @@ export function PendingQueueBar({
         </span>
       </div>
       <ul className="ag-scroll max-h-16 divide-y divide-line overflow-y-auto overscroll-contain">
-        {items.map((m, idx) => (
-          <li key={m.id} className="flex h-8 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
-            <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
-            <span className="min-w-0 flex-1 truncate text-ink" title={queuePreviewText(m.body, 200) || m.body}>
-              {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
-            </span>
-            <div className="flex shrink-0 items-center gap-0.5">
-              <IconButton
-                label={t("agents.chat.queue.edit")}
-                disabled={busy || m.files.length > room}
-                onClick={() => onRecall(m)}
-                className="size-6 rounded-md disabled:opacity-40"
-                data-queue-edit={m.id}
-              >
-                <Pencil size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.promote")}
-                disabled={busy}
-                onClick={() => onAction({ action: "promote", messageId: m.id })}
-                className="size-6 rounded-md text-accent hover:text-accent disabled:opacity-40"
-                data-queue-promote={m.id}
-              >
-                <Zap size={13} />
-              </IconButton>
-              <IconButton
-                label={t("agents.chat.queue.remove")}
-                disabled={busy}
-                onClick={() => onAction({ action: "remove", messageId: m.id })}
-                className="size-6 rounded-md hover:text-bad disabled:opacity-40"
-                data-queue-remove={m.id}
-              >
-                <Trash2 size={13} />
-              </IconButton>
-            </div>
-          </li>
-        ))}
+        {items.map((m, idx) => {
+          const pending = m.id.startsWith("opt-");
+          return (
+            <li key={m.id} className="flex h-8 items-center gap-2 px-3 text-xs" data-chat-queue-item={m.id}>
+              <span className="w-5 shrink-0 font-mono text-dim tabular-nums">#{idx + 1}</span>
+              <span className="min-w-0 flex-1 truncate text-ink" title={queuePreviewText(m.body, 200) || m.body}>
+                {queuePreviewText(m.body, 80) || m.files[0]?.name || t("agents.files.add")}
+              </span>
+              <div className="flex shrink-0 items-center gap-0.5">
+                <IconButton
+                  label={t("agents.chat.queue.up")}
+                  disabled={busy || pending || idx === 0}
+                  onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "up" })}
+                  className="size-6 rounded-md disabled:opacity-40"
+                  data-queue-up={m.id}
+                >
+                  <ChevronUp size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.down")}
+                  disabled={busy || pending || idx === items.length - 1}
+                  onClick={() => onAction({ action: "reorder", messageId: m.id, direction: "down" })}
+                  className="size-6 rounded-md disabled:opacity-40"
+                  data-queue-down={m.id}
+                >
+                  <ChevronDown size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.edit")}
+                  disabled={busy || pending || m.files.length > room}
+                  onClick={() => onRecall(m)}
+                  className="size-6 rounded-md disabled:opacity-40"
+                  data-queue-edit={m.id}
+                >
+                  <Pencil size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.promote")}
+                  disabled={busy || pending}
+                  onClick={() => onAction({ action: "promote", messageId: m.id })}
+                  className="size-6 rounded-md text-accent hover:text-accent disabled:opacity-40"
+                  data-queue-promote={m.id}
+                >
+                  <Zap size={13} />
+                </IconButton>
+                <IconButton
+                  label={t("agents.chat.queue.remove")}
+                  disabled={busy || pending}
+                  onClick={() => onAction({ action: "remove", messageId: m.id })}
+                  className="size-6 rounded-md hover:text-bad disabled:opacity-40"
+                  data-queue-remove={m.id}
+                >
+                  <Trash2 size={13} />
+                </IconButton>
+              </div>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );
@@ -3050,6 +3358,8 @@ export function ChatQuotaNotice({ agent }: { agent: Pick<AgentInfo, "name" | "qu
     </div>
   );
 }
+
+const renderTalks = (talks: AgentChatTalkInfo[]) => <AgentTalks talks={talks} />;
 
 /** What the agent discussed with others for an answer: a line or two each, all that was said once opened. */
 export function AgentTalks({ talks }: { talks: AgentChatTalkInfo[] }) {
@@ -3312,8 +3622,7 @@ export const Said = memo(function Said({
             </button>
           )}
         </div>
-        {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} /> : null}
-        <AgentTalks talks={talks} />
+        {m.activity?.length ? <ChatProcessLog tools={m.activity} active={false} talks={talks} renderTalks={renderTalks} /> : <AgentTalks talks={talks} />}
         <div ref={bodyRef} data-chat-message-body="" data-sender={m.senderName}>
           <RichText text={markdown} files={m.files} className="text-sm" />
         </div>
@@ -3485,17 +3794,6 @@ export const Said = memo(function Said({
           {onReferenceToChat && m.body.trim() && (
             <ReferenceToChatButton messageId={m.id} targets={referenceTargets ?? []} onPick={onReferenceToChat} compact />
           )}
-          {onEdit && onAgain && (
-            <IconButton
-              label={t("agents.chat.edit")}
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => onEdit(true)}
-              className="size-8 rounded-lg"
-              data-chat-edit-open=""
-            >
-              <Pencil size={16} />
-            </IconButton>
-          )}
           {onAgain && (
             <IconButton label={t("agents.chat.retry")} disabled={busy} onClick={() => onAgain(m.body)} className="size-8 rounded-lg" data-chat-retry="">
               <RotateCcw size={16} />
@@ -3528,12 +3826,8 @@ export const Said = memo(function Said({
   Boolean(a.onRetryOptimistic) === Boolean(b.onRetryOptimistic) &&
   Boolean(a.onRefillOptimistic) === Boolean(b.onRefillOptimistic));
 
-/** Collapsible right-side panel showing live status & progress of all tasks dispatched from this conversation. */
-function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode; tasks: AgentTaskInfo[]; onClose: () => void }) {
+function ChatTaskRows({ tasks, className }: { tasks: AgentTaskInfo[]; className: string }) {
   const { openTask, allAgents } = useAgentSpace();
-  const { open, done } = splitChatTasks(tasks);
-  const [showDone, setShowDone] = useState(false);
-  /** One conversation task row: title, holder, and progress, fixed height so the overlay can show 3–4 items. */
   const row = (x: AgentTaskInfo) => {
     const who = allAgents.find((a) => a.id === (x.assigneeAgentId ?? x.assigneeAgentIds[0]));
     const reportedAt = lastSign(x);
@@ -3549,7 +3843,7 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
             <span className="min-w-0 flex-1 truncate text-sm font-medium text-ink" title={x.title}>
               {x.title}
             </span>
-            <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
+            <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className={`${TASK_STATUS_COL} text-xs`} />
           </div>
           <div className="flex w-full min-w-0 items-center gap-2 text-xs text-dim">
             {who && (
@@ -3572,48 +3866,31 @@ function ChatTasksPanel({ tasks, onClose, outputs }: { outputs: React.ReactNode;
     );
   };
   return (
+    <ul className={`ag-scroll min-h-0 divide-y divide-line overflow-y-auto overscroll-contain ${className}`} data-chat-tasks-list="">
+      {tasks.map(row)}
+    </ul>
+  );
+}
+
+/** Complete task list for the current conversation. */
+function ChatTasksPanel({ tasks, onClose }: { tasks: AgentTaskInfo[]; onClose: () => void }) {
+  return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={HEAD}>
         <ListTodo size={16} className="shrink-0 text-dim" aria-hidden />
         <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{t("agents.chat.tasksPanel")}</h2>
-        <span className="shrink-0 text-xs text-dim tabular-nums">{open.length}</span>
+        <span className="shrink-0 text-xs text-dim tabular-nums">{tasks.length}</span>
         <IconButton label={t("agents.chat.tasksCollapse")} onClick={onClose} className="size-8 rounded-lg" data-chat-tasks-close="">
           <PanelRightClose size={16} />
         </IconButton>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden p-2">
+      <div className="flex min-h-0 flex-1 flex-col p-2">
         {tasks.length === 0 ? (
           <p className="px-4 py-6 text-center text-xs text-dim">{t("agents.chat.tasksEmpty")}</p>
         ) : (
-          <>
-            {open.length > 0 && (
-              <ul className="ag-scroll max-h-64 min-h-0 overflow-y-auto overscroll-contain rounded-xl border border-line bg-card" data-chat-tasks-list="" data-chat-tasks-open={open.length}>
-                {open.map(row)}
-              </ul>
-            )}
-            {done.length > 0 && (
-              <div className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-line bg-card" data-chat-tasks-done={done.length}>
-                <button
-                  type="button"
-                  aria-expanded={showDone}
-                  onClick={() => setShowDone(!showDone)}
-                  className="flex h-10 shrink-0 items-center gap-2 px-3 text-xs font-medium outline-none hover:bg-fill focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-accent"
-                >
-                  <span className="min-w-0 flex-1 truncate text-left">{t("agents.status.done")}</span>
-                  <span className="shrink-0 text-dim tabular-nums">{done.length}</span>
-                  <ChevronRight size={16} className={`shrink-0 text-dim transition-transform motion-reduce:transition-none ${showDone ? "rotate-90" : ""}`} aria-hidden />
-                </button>
-                {showDone && (
-                  <ul className="ag-scroll max-h-48 min-h-0 overflow-y-auto overscroll-contain border-t border-line" data-chat-tasks-done-list="">
-                    {done.map(row)}
-                  </ul>
-                )}
-              </div>
-            )}
-          </>
+          <ChatTaskRows tasks={tasks} className="rounded-xl border border-line bg-card" />
         )}
       </div>
-      {outputs}
     </div>
   );
 }
@@ -3668,7 +3945,7 @@ function Made({ tasks }: { tasks: AgentTaskInfo[] }) {
                   {x.dispatchNote && <span className="min-w-0 flex-1 truncate">{x.dispatchNote}</span>}
                 </span>
               </span>
-              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className="shrink-0 text-xs" />
+              <StatusText status={x.status} reviewing={isReviewing(x, allAgents)} className={`${TASK_STATUS_COL} text-xs`} />
             </button>
           </li>
         );

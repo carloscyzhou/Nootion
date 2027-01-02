@@ -90,7 +90,10 @@ describe("what a run is and uses", () => {
     expect(await taskOf(task.id)).toMatchObject({ status: "in_progress", ran: { model: "claude-opus-5-6", effort: "high", saves: false } });
     const tools = async (q = "") => (await admin.get(url(`/tasks/${task.id}/tools${q}`))).json().tools;
     await expect.poll(() => tools(), { timeout: 5000 }).toMatchObject([{ output: long.slice(-1400), truncated: true }]);
-    expect(await tools("?id=t1")).toMatchObject([{ id: "t1", output: long }]);
+    const listed = (await tools()) as AgentToolUse[];
+    const stored = listed.find((item) => item.id === "t1" || item.id?.startsWith("t1-"));
+    expect(stored).toBeTruthy();
+    expect(await tools(`?id=${stored!.id}`)).toMatchObject([{ id: stored!.id, output: long }]);
     end();
     // Each counted once.
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
@@ -203,7 +206,7 @@ describe("how far a task is", () => {
     await expect.poll(async () => (await taskOf(task.id)).status, { timeout: 8000 }).toBe("in_review");
     const tools = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
     expect(tools).toHaveLength(3);
-    expect(tools.find((x) => x.id === "2")).toMatchObject({ name: "Bash", ok: false, ms: 9, output: "TOKEN=[REDACTED] failed" });
+    expect(tools.find((x) => x.id === "2" || x.id?.startsWith("2-"))).toMatchObject({ name: "Bash", ok: false, ms: 9, output: "TOKEN=[REDACTED] failed" });
     const events = await eventsOf(`&taskId=${task.id}`);
     expect(events.map((e) => e.eventType).reverse()).toEqual(["task_created", "task_claimed", "task_progress", "task_activity", "task_activity", "task_submitted"]);
     // The log is only added to: each entry has what is new since the one before, and the rest comes at the end.
@@ -222,6 +225,33 @@ describe("how far a task is", () => {
     expect(await worker.on(task.id, "activity", seen)).toEqual({ ok: true });
     // A clock that is ahead doesn't hide a halt.
     expect(new Date((await taskOf(task.id)).activity!.at).getTime()).toBeLessThanOrEqual(Date.now());
+  });
+
+  it("keeps thought and tool order when a later update is replayed", async () => {
+    const worker = await globalAgent("worker");
+    const task = await newTask(worker.id);
+    await worker.on(task.id, "claim");
+    const t0 = "2026-12-31T01:00:00.000Z";
+    const t1 = "2026-12-31T01:00:08.000Z";
+    const row = (id: string, name: string, what: string, status: "running" | "success", output?: string) => ({
+      id, at: t0, name, what, status, ...(output ? { output } : {}),
+    });
+    expect(await worker.on(task.id, "activity", {
+      at: t0,
+      toolCalls: 2,
+      filesChanged: null,
+      tools: [row("said-1", "Thinking", "进度A", "success", "进度A"), row("tool-a", "Read", "a.ts", "running"), row("said-2", "Thinking", "进度", "success", "进度"), row("tool-b", "Read", "b.ts", "running")],
+    })).toEqual({ ok: true });
+    expect(await worker.on(task.id, "activity", {
+      at: t1,
+      toolCalls: 0,
+      filesChanged: null,
+      tools: [row("tool-a", "Read", "a.ts", "success", "a"), { ...row("said-2", "Thinking", "进度B", "success", "进度B"), at: t1 }, row("tool-b", "Read", "b.ts", "success", "b")],
+    })).toEqual({ ok: true });
+    const listed = (await admin.get(url(`/tasks/${task.id}/tools`))).json().tools as AgentToolUse[];
+    expect(listed.map((item) => item.id)).toEqual(["said-1", "tool-a", "said-2", "tool-b"]);
+    expect(listed.find((item) => item.id === "said-2")).toMatchObject({ output: "进度B" });
+    expect(listed.find((item) => item.id === "tool-a")?.at).toBe(t0);
   });
 
   it("upserts running -> success/error tool records in-place with duration, hierarchy, truncation, and redaction", async () => {
@@ -263,9 +293,9 @@ describe("how far a task is", () => {
     expect(tools).toHaveLength(2);
     expect(finalChild.activity?.toolCalls).toBe(2);
 
-    const first = tools.find((t) => t.id === "call_01")!;
+    const first = tools.find((t) => t.id === "call_01" || t.id?.startsWith("call_01-"))!;
     expect(first).toMatchObject({
-      id: "call_01",
+      id: first.id,
       name: "Bash",
       what: "Run auth check",
       status: "success",
@@ -287,7 +317,7 @@ describe("how far a task is", () => {
     expect(first.output).not.toContain("supersecret");
     expect(first.output!.length).toBeLessThanOrEqual(2000);
 
-    const second = tools.find((t) => t.id === "call_02")!;
+    const second = tools.find((t) => t.id === "call_02" || t.id?.startsWith("call_02-"))!;
     expect(second.status).toBe("interrupted");
     expect(second.statusReason).toBe("process_ended");
     expect(second.outputState).toBe("uncollected");

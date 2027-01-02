@@ -26,7 +26,7 @@ export function Popover({
   className?: string;
 }) {
   // Never wider than a phone screen.
-  const width = Math.min(wanted, window.innerWidth - 16);
+  const width = Math.min(wanted, (window.visualViewport?.width ?? window.innerWidth) - 16);
   const ref = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number; side: PopoverSide } | null>(null);
   const side = useRef<PopoverSide | undefined>(undefined);
@@ -37,14 +37,23 @@ export function Popover({
     const place = () => {
       const r = anchor.getBoundingClientRect();
       const height = ref.current?.offsetHeight ?? 200;
-      const placed = popoverPlacement(r, height, window.innerHeight, side.current);
+      const view = window.visualViewport;
+      const viewTop = view?.offsetTop ?? 0;
+      const viewHeight = view?.height ?? window.innerHeight;
+      const viewLeft = view?.offsetLeft ?? 0;
+      const viewWidth = view?.width ?? window.innerWidth;
+      const placed = popoverPlacement(r, height, viewHeight, side.current, viewTop);
       side.current = placed.side;
       setPos((p) => {
-        const left = Math.max(POPOVER_MARGIN, Math.min(r.left, window.innerWidth - width - POPOVER_MARGIN));
+        const left = Math.max(viewLeft + POPOVER_MARGIN, Math.min(r.left, viewLeft + viewWidth - width - POPOVER_MARGIN));
         return p && p.left === left && p.top === placed.top && p.side === placed.side ? p : { left, top: placed.top, side: placed.side };
       });
     };
     place();
+    const view = window.visualViewport;
+    view?.addEventListener("resize", place);
+    view?.addEventListener("scroll", place);
+    window.addEventListener("resize", place);
     // The anchor can grow while the panel is open (an equation drawn as it is typed): the panel follows it.
     // The panel itself changes height too (a list filtered as it is typed, results that arrive): opened above,
     // it moves so its bottom edge stays against the anchor.
@@ -52,7 +61,12 @@ export function Popover({
     const observer = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
     if (anchor instanceof Element) observer?.observe(anchor);
     if (ref.current) observer?.observe(ref.current);
-    return () => observer?.disconnect();
+    return () => {
+      observer?.disconnect();
+      view?.removeEventListener("resize", place);
+      view?.removeEventListener("scroll", place);
+      window.removeEventListener("resize", place);
+    };
   }, [anchor, width]);
 
   useEffect(() => {

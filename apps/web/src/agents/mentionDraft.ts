@@ -1,6 +1,6 @@
 import { parseChatMentionHref, parseTaskMentionHref } from "@nootion/shared";
 
-const STRUCTURED_MENTION = /(?<!!)\[([^[\]\r\n]+)\]\((\/page\/[\w-]+|\/agents\?[^()\r\n\s]+)\)/g;
+const STRUCTURED_MENTION = /(?<!!)\[([^[\]\r\n]+)\]\((\/page\/[\w-]+|\/skills\/[\w-]+|\/agents\?[^()\r\n\s]+)\)/g;
 
 /** Keep page and conversation identity in the message, even when two have the same title. */
 export function mentionDraft(body: string, agents: readonly { name: string }[] = []) {
@@ -10,6 +10,7 @@ export function mentionDraft(body: string, agents: readonly { name: string }[] =
   for (const match of body.matchAll(STRUCTURED_MENTION)) {
     const href = match[2]!;
     if (href.startsWith("/agents?") && !parseChatMentionHref(href) && !parseTaskMentionHref(href)) continue;
+    if (href.startsWith("/skills/") && !/^\/skills\/[\w-]+$/.test(href)) continue;
     value += body.slice(last, match.index);
     const start = value.length;
     value += "@" + match[1];

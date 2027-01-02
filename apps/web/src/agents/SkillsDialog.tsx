@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { LoaderCircle, Package, Plus, Sparkles, Trash2, Upload } from "lucide-react";
+import { LoaderCircle, Package, Plus, Search, Sparkles, Trash2, Upload } from "lucide-react";
 import {
   MAX_SKILL_INSTRUCTIONS_CHARS,
+  skillMatchesQuery,
   t,
   type CreateSkillInput,
   type SkillInfo,
@@ -18,6 +19,14 @@ import { Pane, PaneBody, PaneFoot, Section, Side } from "./Split";
 
 const KEY = ["skills"];
 const ADD = "add";
+
+/** Installed skills of the signed-in person, for the skills dialog and `@` picker. */
+export function useInstalledSkills() {
+  return useQuery({
+    queryKey: KEY,
+    queryFn: () => api<SkillsResponse>("/skills"),
+  });
+}
 
 const TEMPLATES: { name: string; description: string; tags: string[]; instructions: string }[] = [
   {
@@ -98,13 +107,12 @@ function parseMarkdownSkill(filename: string, raw: string): { name: string; desc
 /** Reusable platform skills that all of a user's agents can discover and invoke via MCP. */
 export function SkillsDialog({ onClose }: { onClose: () => void }) {
   const qc = useQueryClient();
-  const list = useQuery({
-    queryKey: KEY,
-    queryFn: () => api<SkillsResponse>("/skills"),
-  });
+  const list = useInstalledSkills();
   const skills = list.data?.skills ?? [];
   const [picked, setPicked] = useState<string | null>(null);
-  const chosen = picked === ADD ? undefined : (skills.find((s) => s.id === picked) ?? skills[0]);
+  const [query, setQuery] = useState("");
+  const shown = skills.filter((s) => skillMatchesQuery(s, query));
+  const chosen = picked === ADD ? undefined : (shown.find((s) => s.id === picked) ?? shown[0] ?? (query ? undefined : skills[0]));
   const put = ({ skill }: SkillResponse) =>
     qc.setQueryData<SkillsResponse>(KEY, (old) => {
       const rest = old?.skills ?? [];
@@ -115,8 +123,20 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
     <Modal title={t("skills.title")} onClose={onClose} flush>
       <div className="flex min-h-0 flex-1 flex-col max-md:overflow-y-auto md:flex-row" data-skills>
         <Side title={t("skills.title")}>
+          <label className="relative block">
+            <Search size={16} className="pointer-events-none absolute top-1/2 left-3 -translate-y-1/2 text-dim" aria-hidden />
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder={t("skills.search")}
+              aria-label={t("skills.search")}
+              className={`${inputClass} h-10 py-0 pl-9`}
+              data-skills-search
+            />
+          </label>
           <div className="space-y-0.5 md:min-h-0 md:overflow-y-auto">
-            {skills.map((s) => (
+            {shown.map((s) => (
               <button
                 key={s.id}
                 type="button"
@@ -134,7 +154,7 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
                 </span>
               </button>
             ))}
-            {skills.length > 0 && (
+            {skills.length > 0 && !query && (
               <button
                 type="button"
                 onClick={() => setPicked(ADD)}
@@ -150,13 +170,15 @@ export function SkillsDialog({ onClose }: { onClose: () => void }) {
             )}
           </div>
           {!skills.length && <p className="text-[14px] leading-relaxed text-dim">{t("skills.what")}</p>}
+          {!!skills.length && !shown.length && <p className="text-sm leading-relaxed text-dim">{t("skills.searchEmpty")}</p>}
         </Side>
         <Pane onClose={onClose}>
           <ErrorText error={list.error} />
           {chosen ? (
             <SkillEditor key={chosen.id} skill={chosen} onChange={put} onRemoved={() => setPicked(null)} />
           ) : (
-            list.data && (
+            list.data &&
+            !query && (
               <CreateSkill
                 onCreated={(made) => {
                   put(made);

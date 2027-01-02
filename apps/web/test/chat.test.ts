@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { chatAddressOf, evaluateChatAutoCompact, lastTools, unanswered, type AgentChatInfo, type AgentChatTalkInfo, type AgentInfo, type AgentMessageInfo, type AgentProject, type AgentTaskInfo, type AgentToolUse } from "@nootion/shared";
 import {
   AgentTalks,
+  reconcileChatWindow,
   applyChatTune,
   chatPreviewContextLimit,
   buildChatSlashCommands,
@@ -29,6 +30,10 @@ import {
   mergeOptimisticMessages,
   messageStates,
   parseReceipt,
+  queuedMessageStillWaiting,
+  isQueueAlreadyProcessing,
+  markQueuedMessageProcessing,
+  undoQueueEdit,
   resolveChatAgent,
   Said,
   handoffQuoteFromHere,
@@ -40,6 +45,7 @@ import {
 import { keep, takeKept } from "../src/lib/kept";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { ApiError } from "../src/lib/api";
 import { Avatar } from "../src/components/Avatar";
 import { copyText } from "../src/lib/browser";
 import { CodeContentView, isMarkdownPath, MarkdownPreviewView, quoteOf } from "../src/agents/FileViewer";
@@ -52,7 +58,7 @@ import { AgentMark, agentDoing, agentState, ArchivedProjectBanner, CopyMarkdownB
 import { AgentCascadeMenu, defaultOf } from "../src/agents/ModelPicker";
 import { RichText } from "../src/agents/RichText";
 import { ComposerErrorBar } from "../src/agents/MessageBox";
-import { ChatProcessLog, burstsForSteps, groupProcessBursts, groupProcessSegments, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
+import { ChatProcessLog, burstsForSteps, groupProcessBursts, groupProcessSegments, placeTalks, scrollDeltaToClearBottom, withoutAsides } from "../src/agents/ToolLog";
 
 const message = (id: string, seq: number, more: Partial<AgentMessageInfo> = {}) => ({ id, seq, fromType: "human", kind: "message", replyToId: null, ...more }) as AgentMessageInfo;
 const answer = (id: string, seq: number, replyToId: string) => message(id, seq, { fromType: "agent", replyToId });
@@ -143,6 +149,56 @@ describe("a conversation", () => {
     expect(merged.messages.map((m) => m.id)).toEqual(["m1", "opt-3", "opt-4"]);
     expect(merged.optimisticById.get("opt-3")?.status).toBe("sending");
     expect(merged.optimisticById.get("opt-4")?.status).toBe("failed");
+
+    const first = message("q1", 1);
+    const second = message("q2", 2);
+    expect(queuedMessageStillWaiting([first, second], "q2")).toBe(true);
+    expect(queuedMessageStillWaiting([first, second, answer("r1", 3, "q1")], "q2")).toBe(false);
+
+    expect(isQueueAlreadyProcessing(new ApiError(409, "already_processing", "This message has started processing and cannot be recalled."))).toBe(true);
+    expect(isQueueAlreadyProcessing(new ApiError(409, "conflict", "busy"))).toBe(false);
+    expect(isQueueAlreadyProcessing(new ApiError(404, "not_found", "gone"))).toBe(false);
+    const kept = markQueuedMessageProcessing(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" },
+      },
+      second,
+    );
+    expect(kept?.messages.map((m) => m.id)).toEqual(["q1", "q2"]);
+    expect(kept?.liveActivity?.replyToId).toBe("q2");
+    expect(messageStates(kept!.messages, kept!.liveActivity?.replyToId).human.get("q2")).toMatchObject({ status: "processing" });
+
+    const later = message("q3", 3);
+    const undone = undoQueueEdit(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first, later],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [{ id: "t1", at: "2026-12-30T00:00:00.000Z", name: "Read", what: "ChatView.tsx", status: "running" }], replyToId: "q1" },
+      },
+      { action: "remove", message: second, liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" } },
+    );
+    expect(undone?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(undone?.liveActivity?.replyToId).toBe("q1");
+    expect(undone?.liveActivity?.tools).toHaveLength(1);
+
+    const promoted = message("q2", 2, { interrupt: true, interruptAfterSeq: 1, body: "server updated second", answeredAt: null });
+    const rolled = undoQueueEdit(
+      {
+        chat: { id: "c1", waiting: true } as AgentChatInfo,
+        messages: [first, promoted, later],
+        liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [{ id: "t2", at: "2026-12-30T00:00:00.000Z", name: "Read", what: "queue.ts", status: "running" }], replyToId: "q1" },
+      },
+      { action: "promote", message: second, interruptAfterSeq: 1, liveActivity: { at: "2026-12-30T00:00:00.000Z", tools: [], replyToId: "q1" } },
+    );
+    expect(rolled?.messages.find((m) => m.id === "q2")).toMatchObject({
+      body: "server updated second",
+      interrupt: second.interrupt,
+      interruptAfterSeq: second.interruptAfterSeq,
+    });
+    expect(rolled?.messages.map((m) => m.id)).toEqual(["q1", "q2", "q3"]);
+    expect(rolled?.liveActivity?.tools).toHaveLength(1);
   });
 
   it("counts the steps of the plan, never the tools, and keeps those folded", () => {
@@ -169,6 +225,14 @@ describe("a conversation", () => {
     expect(working).not.toContain("data-chat-progress");
     expect(working).toContain('data-chat-process-item="Bash"');
     expect(working).toContain('aria-expanded="false"');
+    const collapsedWorking = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [{ ...thought, id: "said-a" }, tool], active: true, defaultOpen: false }));
+    expect(collapsedWorking).toContain("data-chat-progress");
+    expect(collapsedWorking).toContain("Analyze bug");
+    expect(collapsedWorking).not.toContain("data-chat-process-list");
+    expect(live.split("data-chat-process-list")[1]).toContain("Analyze bug");
+    expect(live).not.toContain("data-chat-progress");
+    expect(live).toContain('data-chat-process-item="Bash"');
+    expect(live).toContain('aria-expanded="false"');
     expect(live).toContain("data-chat-thinking-prose");
     const thought2: AgentToolUse = { id: "th2", at: "2026-12-30T00:01:50.000Z", name: "Thinking", what: "Verify fix", status: "success", output: "Verify fix" };
     const expandedHtml = renderToStaticMarkup(createElement(ChatProcessLog, { tools: [thought, tool, thought2], active: false, defaultOpen: true }));
@@ -373,8 +437,8 @@ describe("three-tier sidebars & message quoting", () => {
     expect(readPaneCollapsed("nootion-agents-chats", false, storeOf({ "nootion-agents-chats-collapsed": "1" }))).toBe(true);
     expect(splitPaneKey("nootion-agents-rail", false)).toBe("nootion-agents-rail");
     expect(splitPaneKey("nootion-agents-rail", true)).toBe("nootion-agents-rail-split");
-    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1&task=board");
-    expect(buildAgentsPath({ project: "p1", task: "chat" })).toBe("/agents?project=p1");
+    expect(buildAgentsPath({ project: "p1", task: "board" })).toBe("/agents?project=p1");
+    expect(buildAgentsPath({ project: "p1", task: "chat" })).toBe("/agents?project=p1&task=chat");
     expect(buildAgentsPath({ space: "s1", project: "p1", task: "chat", chat: "c1" })).toBe("/agents?space=s1&project=p1&task=chat&chat=c1");
     expect(buildAgentsPath({})).toBe("/agents");
   });
@@ -699,6 +763,30 @@ it("shows what agents discussed for an answer as a closed card: who asked whom, 
   expect(shown([])).toBe("");
 });
 
+it("puts what was discussed between the tools before and after it, and under the line while that is closed", () => {
+  const use = (id: string, at: string) => ({ id, at, name: "Bash", what: id, status: "success" }) as AgentToolUse;
+  const talk = (threadId: string, createdAt: string) => ({ threadId, count: 1, first: message(threadId, 1, { createdAt }) }) as AgentChatTalkInfo;
+  const tools = [use("a", "2026-12-30T08:00:00Z"), use("b", "2026-12-30T08:02:00Z")];
+  const shape = (talks: AgentChatTalkInfo[]) => placeTalks(tools, talks).map((part) => ("talks" in part ? part.talks.map((x) => x.threadId) : part.tools.map((x) => x.id)).join());
+  expect(shape([talk("m", "2026-12-30T08:01:00Z")])).toEqual(["a", "m", "b"]);
+  expect(shape([talk("n", "2026-12-30T08:03:00Z"), talk("m", "2026-12-30T08:02:30Z")])).toEqual(["a,b", "m,n"]);
+  expect(shape([])).toEqual(["a,b"]);
+  const html = (open: boolean) =>
+    renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: open, talks: [talk("m", "2026-12-30T08:01:00Z")], renderTalks: () => createElement("i", null, "TALK") }));
+  expect(html(true).split("TALK")).toHaveLength(2);
+  expect(html(true).split("TALK")[1]).toContain("data-chat-process-item");
+  expect(html(false).split("TALK")).toHaveLength(2);
+});
+
+it("keeps what is discussed in the turn still open when the conversation is read again, and lets it go once answered", () => {
+  const asked = message("h", 1);
+  const open = [{ threadId: "t", count: 1, first: message("t", 2) }] as AgentChatTalkInfo[];
+  const now = { messages: [asked], tasks: {}, talks: { chat: open }, oldestSeq: 1, latestSeq: 1 };
+  expect(reconcileChatWindow(now, now).talks).toEqual({ chat: open });
+  const answered = { messages: [asked, message("r", 3)], tasks: {}, talks: { r: open }, oldestSeq: 1, latestSeq: 3 };
+  expect(reconcileChatWindow(now, answered).talks).toEqual({ r: open });
+});
+
 it("renders AgentCascadeMenu with mobile step navigation, dual 5h/7d quota, and drill-down controls alongside desktop columns", () => {
   const future = new Date(Date.now() + 3_600_000).toISOString();
   const agent = {
@@ -778,6 +866,63 @@ it("drops asides already shown in the process from the answer", () => {
   expect(withoutAsides("答案", null)).toBe("答案");
 });
 
+it("keeps each consecutive reply's thinking and tools on that reply after reload", () => {
+  const space = {
+    spaceId: "s1",
+    allAgents: [{ id: "a1", name: "claude", kind: "claude-code", status: "online", scope: "global", paused: false, quota: null, runningTaskIds: [], tasksAtOnce: 2 }],
+    tasks: [],
+    openTask: () => {},
+  } as unknown as AgentSpace;
+  const at = "2026-12-30T00:00:00.000Z";
+  const thought = (id: string, output: string): AgentToolUse => ({ id, at, name: "Thinking", what: output, output, status: "success" });
+  const tool = (id: string, what: string): AgentToolUse => ({ id, at, name: "Read", what, status: "success" });
+  const first = message("r1", 2, {
+    fromType: "agent",
+    fromAgentId: "a1",
+    senderName: "claude",
+    replyToId: "q1",
+    body: "did first",
+    files: [],
+    createdAt: at,
+    activity: [thought("said-1", "先看第一条"), tool("t1", "first.ts")],
+  });
+  const second = message("r2", 4, {
+    fromType: "agent",
+    fromAgentId: "a1",
+    senderName: "claude",
+    replyToId: "q2",
+    body: "did second",
+    files: [],
+    createdAt: at,
+    activity: [thought("said-2", "再看第二条"), tool("t2", "second.ts")],
+  });
+  const htmlOf = (reply: AgentMessageInfo) =>
+    renderToStaticMarkup(
+      createElement(AgentSpaceProvider, {
+        value: space,
+        children: createElement(Said, { message: reply, tasks: [], talks: [], editing: false, onEdit: () => {}, busy: false }),
+      }),
+    );
+  const openOf = (reply: AgentMessageInfo) =>
+    renderToStaticMarkup(createElement(ChatProcessLog, { tools: reply.activity ?? [], active: false, defaultOpen: true }));
+  const firstHtml = htmlOf(first);
+  const secondHtml = htmlOf(second);
+  expect(firstHtml).toContain("data-chat-process");
+  expect(firstHtml).toContain("1 thought(s)");
+  expect(secondHtml).toContain("data-chat-process");
+  expect(secondHtml).toContain("1 thought(s)");
+  const firstOpen = openOf(first);
+  const secondOpen = openOf(second);
+  expect(firstOpen).toContain("先看第一条");
+  expect(firstOpen).toContain("first.ts");
+  expect(firstOpen).not.toContain("再看第二条");
+  expect(firstOpen).not.toContain("second.ts");
+  expect(secondOpen).toContain("再看第二条");
+  expect(secondOpen).toContain("second.ts");
+  expect(secondOpen).not.toContain("先看第一条");
+  expect(secondOpen).not.toContain("first.ts");
+});
+
 it("shows thinking then folded tool records one after another, with thoughts outside", () => {
   const at = "2026-12-30T00:00:00.000Z";
   const tool = (id: string): AgentToolUse => ({ id, at, name: "run_command", what: id, status: "success" });
@@ -793,9 +938,11 @@ it("shows thinking then folded tool records one after another, with thoughts out
   expect(live).not.toContain("data-chat-doing");
   expect(live).not.toContain("data-chat-progress");
   const collapsed = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: false }));
-  expect(collapsed).toContain("data-chat-doing");
-  expect(collapsed).not.toContain("再核对测试");
+  expect(collapsed).toContain("data-chat-progress");
+  expect(collapsed).toContain("再核对测试");
   expect(collapsed).not.toContain("先看仓库");
+  expect(collapsed).not.toContain("data-chat-process-list");
+  expect(collapsed).not.toContain("data-chat-doing");
   const commentary = renderToStaticMarkup(createElement(ChatProcessLog, { tools: tools.slice(0, -1), active: true, defaultOpen: false }));
   expect(commentary).toContain("data-chat-progress");
   expect(commentary).toContain("再核对测试");
@@ -832,7 +979,16 @@ it("keeps the step checklist free of an expand arrow", () => {
   const live = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true }));
   expect(live).toContain("再核对测试");
   expect(live).toContain("先看仓库");
+  expect(live).not.toContain("data-chat-progress");
   expect(live).toContain("data-step-list");
+  const collapsed = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: false }));
+  expect(collapsed).toContain("再核对测试");
+  expect(collapsed).not.toContain("先看仓库");
+  expect(collapsed).toContain("data-chat-progress");
+  const liveOpen = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: true, defaultOpen: true }));
+  expect(liveOpen).toContain("先看仓库");
+  expect(liveOpen).toContain("再核对测试");
+  expect(liveOpen).not.toContain("data-chat-progress");
   expect(live).not.toContain("data-step-interactions-toggle");
   expect(live).not.toContain("data-step-interactions=");
   const opened = renderToStaticMarkup(createElement(ChatProcessLog, { tools, active: false, defaultOpen: true }));
@@ -900,7 +1056,7 @@ it("says a waiting chat is queued when the agent is busy elsewhere", () => {
   expect(html).not.toContain("Awaiting confirmation");
 });
 
-it("keeps the pending queue short, without reorder, and says the waiting messages go together", () => {
+it("keeps the pending queue short, with reorder, and says the waiting messages go together", () => {
   const items = [
     message("q1", 2, { body: "first waiting", files: [] }),
     message("q2", 3, { body: "second waiting", files: [] }),
@@ -918,8 +1074,8 @@ it("keeps the pending queue short, without reorder, and says the waiting message
   expect(html).toContain("data-chat-queue-together");
   expect(html).toContain("Sent together after this turn");
   expect(html).toContain("max-h-16");
-  expect(html).not.toContain("data-queue-up");
-  expect(html).not.toContain("data-queue-down");
+  expect(html).toContain("data-queue-up");
+  expect(html).toContain("data-queue-down");
   expect(html).toContain("data-queue-promote");
   expect(html).toContain("first waiting");
   const quoted = renderToStaticMarkup(
@@ -1046,13 +1202,12 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(ring).toContain('aria-expanded="false"');
     expect(ring).not.toContain('type="range"');
     expect(ring).not.toContain("data-context-compact-button");
-    expect(render(ChatContextRing, true, 101000, 100000)).toContain("101%");
+    expect(render(ChatContextRing, true, 101000, 100000)).toBe("");
+    expect(render(ChatContextRing, true, 101000, 100000)).not.toContain("101%");
     expect(render(ChatContextRing, true, 100, null)).toBe("");
     expect(render(ChatContextRing, true, 0, 100000)).toContain("0%");
     const pending = render(ChatContextRing, true, null, 100000);
-    expect(pending).toContain("–");
-    expect(pending).not.toContain("%");
-    expect(pending).toContain("h-7");
+    expect(pending).toBe("");
     const panel = render(ChatContextPopoverBody, true, 46000, 100000);
     expect(panel).toContain('value="75"');
     expect(panel).toContain("data-context-compact-button");
@@ -1062,13 +1217,13 @@ describe("reply markdown copy, sidebar owner avatar, and global avatar hover tit
     expect(unsupportedRing).toContain("46%");
     expect(unsupportedRing).toContain("h-7");
     const unsupportedPending = render(ChatContextRing, false, null, 100000);
-    expect(unsupportedPending).toContain("–");
+    expect(unsupportedPending).toBe("");
     expect(render(ChatContextRing, false, 100, null)).toBe("");
     const unsupported = render(ChatContextPopoverBody, false, 100, 100000);
     expect(unsupported).not.toContain('type="range"');
     expect(unsupported).not.toContain("data-context-compact-button");
     expect(unsupported).toMatch(/100[,.]?000/);
-    expect(render(ChatContextRing, false, null, 200000)).toContain("<circle");
+    expect(render(ChatContextRing, false, null, 200000)).toBe("");
   });
 
   it("recalculates auto-compact when switching modes", () => {
@@ -1296,8 +1451,7 @@ describe("historical conversation per-message reference action", () => {
       }),
     );
     expect(editableHtml).toContain("data-chat-retry");
-    // A sent message can be edited and run again (bug cc26f69a): the pencil opens the editor.
-    expect(editableHtml).toContain("data-chat-edit-open");
+    expect(editableHtml).not.toContain("data-chat-edit-open");
     expect(agentHtml).toContain("Quote from here");
   });
 

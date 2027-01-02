@@ -106,6 +106,8 @@ export function cloneRepository(
 ): string {
   const baseDir = currentWorkDir(home, dataDir);
   fs.mkdirSync(baseDir, { recursive: true });
+  // The working directory may already be this repository's checkout. Do not join the repo name again.
+  if (repositoryMatches(baseDir, info.cloneUrl)) return path.resolve(baseDir);
   const safeName = info.repo.replace(/[^A-Za-z0-9._-]/g, "_") || "repo";
   const safeOwner = info.owner.replace(/[^A-Za-z0-9._-]/g, "_") || "owner";
   let target = path.join(baseDir, safeName);
@@ -646,12 +648,40 @@ export function migrateWorkDir(home: string, nextDir: string, dataDir?: string, 
   return { from, to, bytes };
 }
 
+/** The top of a checkout (a worktree has a `.git` file). Read on every heartbeat, so no git is started. */
+const isCheckout = (dir: string) => fs.existsSync(path.join(dir, ".git"));
+
+/** As many as the server takes: one more and it would refuse the whole heartbeat. */
+const MAX_CHECKOUTS = 50;
+
+/**
+ * Git checkouts of a working directory: the directory itself when it is a checkout,
+ * otherwise each immediate child that is a checkout.
+ * @param workDir Working directory to inspect.
+ * @returns Absolute checkout paths, sorted, at most 50.
+ */
+export function checkoutDirsOf(workDir: string): string[] {
+  const resolved = path.resolve(workDir);
+  if (isCheckout(resolved)) return [resolved];
+  try {
+    return fs
+      .readdirSync(resolved, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && !entry.name.startsWith(".") && isCheckout(path.join(resolved, entry.name)))
+      .map((entry) => path.resolve(resolved, entry.name))
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, MAX_CHECKOUTS);
+  } catch {
+    return [];
+  }
+}
+
 /** Returns the current sanitized workspace directory configuration and validation status for this runner. */
 export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWorkspaceConfig {
   const workDir = savedWorkDir(home, dataDir);
   const fallback = defaultCloneRoot(home, dataDir);
   const shown = workDir || fallback;
   const check = inspectWorkDir(shown, home, dataDir);
+  const checkoutDirs = checkoutDirsOf(shown);
   return {
     chatRoot: chatWorkspaceRoot(home, dataDir),
     cloneRoot: shown,
@@ -660,6 +690,8 @@ export function currentWorkspaceConfig(home: string, dataDir?: string): RunnerWo
     defaultDirExists: Boolean(check.exists && check.isDirectory),
     defaultDirWritable: Boolean(check.writable),
     defaultDirIsGit: Boolean(check.isGitRepo),
+    checkoutDir: checkoutDirs.length === 1 ? checkoutDirs[0]! : null,
+    checkoutDirs,
     reposDirExists: Boolean(check.exists && check.isDirectory),
     reposDirWritable: Boolean(check.writable),
     sizeBytes: currentWorkBytes(home, dataDir),
@@ -761,6 +793,18 @@ export function explicitSpaceProject(home: string, spaceId: string, dataDir?: st
   return check(dataDir) ?? (fallbackDataDir && fallbackDataDir !== dataDir ? check(fallbackDataDir) : null);
 }
 
+/** Whether `dir` is a checkout whose remote matches `cloneUrl`. */
+function repositoryMatches(dir: string, cloneUrl: string): boolean {
+  const wanted = repositoryKey(cloneUrl);
+  if (!wanted || !isCheckout(dir)) return false;
+  try {
+    const remotes = execFileSync("git", ["remote", "-v"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+    return remotes.split("\n").some((line) => repositoryKey(line.split(/\s+/)[1] ?? "") === wanted);
+  } catch {
+    return false;
+  }
+}
+
 /** The git repository a folder is in, if any. */
 export function repositoryOf(dir: string): string | null {
   try {
@@ -801,6 +845,7 @@ export function repositoryFinder(home: string, also: string[] = [], dataDir?: st
     }
     if (!known.has(key) && Date.now() - lookedAt > 10 * 60_000) {
       if (reposDir && fs.existsSync(reposDir)) {
+        add(reposDir);
         for (const dir of findRepositories(reposDir, 200)) add(dir);
       }
       for (const dir of findRepositories(scanRoot, 200)) add(dir);

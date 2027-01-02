@@ -25,9 +25,51 @@ describe("DESIGN.md", () => {
     for (const [what, found] of FORBIDDEN) expect(read(file).match(found)?.[0], what).toBeUndefined();
   });
 
+  it("keeps the client update reminder compact, overlayed, and safe on a phone", () => {
+    const banner = read("components/UpdateNotice.tsx");
+    expect(banner).toContain("data-client-update-banner");
+    expect(banner).toContain("h-10");
+    expect(banner).toContain("min-w-0");
+    expect(banner).toContain("truncate");
+    expect(banner).toContain("env(safe-area-inset-top)");
+    expect(banner).toContain("createPortal");
+    expect(banner).toContain("update.clientRefreshWarn");
+    expect(banner).toContain("data-client-update-refresh");
+  });
+
   it("Motion moves as the style sheet does", () => {
     const css = read("index.css");
     for (const [name, seconds] of Object.entries(DURATION)) expect(css).toContain(`--nt-dur-${name}: ${Math.round(seconds * 1000)}ms;`);
     expect(css).toContain(`--nt-ease-out: cubic-bezier(${EASE_OUT.join(", ")});`);
+  });
+
+  it("keeps collaboration messages off the process, and one expandable round list", () => {
+    const pane = read("agents/TaskCollabPane.tsx");
+    const view = read("agents/TaskView.tsx");
+    expect(pane).not.toContain("data-collab-process");
+    expect(pane).not.toContain("hideLatestProcess");
+    expect(view).toContain('data="rounds"');
+    expect(view.split('data="rounds"').length).toBe(2);
+    expect(view).toContain("toolsForRound");
+  });
+
+  it("keeps remaining task-list status columns reserved, and no longer lists estimated quota tasks", () => {
+    const quota = read("agents/QuotaView.tsx");
+    expect(quota).not.toContain("data-quota-tasks");
+    expect(quota).not.toContain("agents.quota.panel.overBudget");
+    expect(quota).not.toContain("agents.quota.panel.estimated");
+    expect(quota).toContain('data-left-cell');
+    expect(quota).toContain("w-40 shrink-0");
+    expect(quota).toContain('data-today-cell');
+    expect(quota).toContain("w-56 shrink-0");
+
+    const chat = read("agents/ChatView.tsx");
+    expect(chat).toContain('data-chat-task-row');
+    expect(chat).toContain("min-w-0 flex-1 truncate");
+    expect(chat).toContain("TASK_STATUS_COL");
+    expect(chat.match(/TASK_STATUS_COL/g)?.length).toBeGreaterThanOrEqual(2);
+
+    const parts = read("agents/parts.tsx");
+    expect(parts).toContain('export const TASK_STATUS_COL = "w-24 shrink-0 truncate text-right"');
   });
 });

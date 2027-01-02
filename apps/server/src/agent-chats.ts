@@ -7,12 +7,14 @@ import {
   CHAT_MENTION_DEFAULT_TURNS,
   CHAT_MENTION_MAX_MESSAGES,
   CHAT_MENTION_MAX_TURNS,
+  CHAT_COMPACT,
   CHAT_STALLED_MS,
   CHAT_WAKEUP_PREFIX,
   CHAT_WORK,
   LOW,
   dispatch,
   evaluateChatAutoCompact,
+  measuredContextTokens,
   extractReferencedChats,
   isBuiltInCli,
   isKnownKind,
@@ -61,6 +63,7 @@ import type { z } from "zod";
 import type { agentChatInput, agentChatMessageInput, agentChatSummaryInput, agentChatUpdateInput } from "@nootion/shared";
 import type { AgentCaller } from "./agents.js";
 import { agentFilesOf } from "./agent-files.js";
+import { requestedSkillsOf } from "./skills.js";
 import { usageList } from "./agent-usage.js";
 import { agentChatArchives, agentTaskChats, agentChats, agentIdentities, agentMessages, agentProjects, agents, agentTasks, pages, users } from "./db/schema.js";
 import { HttpError } from "./http.js";
@@ -343,6 +346,21 @@ export function chatTurns(messages: TurnMessage[], openKey: string): { key: stri
   return turns;
 }
 
+/**
+ * Messages answered in this turn, same range as the runner's `takenTogether`.
+ * An interrupt is answered alone; a wakeup or `/compact` is a turn of its own; consecutive human messages stay together.
+ *
+ * @param waiting Pending messages, oldest first.
+ * @returns The messages this turn actually answers.
+ */
+function answeredTogether<T extends { id: string; fromType: string; body: string; interrupt?: boolean | null }>(waiting: T[]): T[] {
+  const jumped = [...waiting].reverse().find((m) => m.interrupt);
+  if (jumped) return [jumped];
+  const alone = (m: T) => m.fromType !== "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX) || m.body.trim() === CHAT_COMPACT;
+  const end = waiting.findIndex(alone);
+  return end < 0 ? waiting : waiting.slice(0, Math.max(end, 1));
+}
+
 /** What a conversation is called until its agent finds a better name: its first sentence. */
 export function firstTitle(body: string): string {
   const clean = body
@@ -492,6 +510,7 @@ export function createAgentChats(app: FastifyInstance) {
         fromAgentId: agentMessages.fromAgentId,
         toAgentId: agentMessages.toAgentId,
         mentions: agentMessages.mentions,
+        readBy: agentMessages.readBy,
         kind: agentMessages.kind,
         replyToId: agentMessages.replyToId,
         interrupt: agentMessages.interrupt,
@@ -514,7 +533,10 @@ export function createAgentChats(app: FastifyInstance) {
       return (ident?.runningTaskIds ?? []).includes(`${CHAT_WORK}${chat.id}`);
     });
     if (!force && stillRunning) return;
-    for (const m of stranded) db.update(agentMessages).set({ toAgentId: chat.agentId }).where(eq(agentMessages.id, m.id)).run();
+    for (const m of stranded) {
+      // The next agent may already have read this as a mention. Clear that so the inbox delivers it again.
+      db.update(agentMessages).set({ toAgentId: chat.agentId, readBy: m.readBy.filter((id) => id !== chat.agentId) }).where(eq(agentMessages.id, m.id)).run();
+    }
     app.liveEvents?.notifyAgentsChanged(chat.spaceId);
   }
 
@@ -634,13 +656,18 @@ export function createAgentChats(app: FastifyInstance) {
     const stats = unsummarizedStatsOf(row.id, row.summarizedSeq);
     const compactCfg = normalizeChatAutoCompactConfig(row);
     const effectiveLimit = row.contextLimit ?? resolveModelContextLimit(row.agentId, row.model);
+    const occupancy = measuredContextTokens(row.contextTokens, effectiveLimit);
+    /** A stored count above the window is a leftover cumulative total. Drop it so a later read cannot revive the percent. */
+    if (occupancy === null && typeof row.contextTokens === "number" && typeof effectiveLimit === "number" && row.contextTokens > effectiveLimit) {
+      db.update(agentChats).set({ contextTokens: null }).where(eq(agentChats.id, row.id)).run();
+    }
     const autoCompact = evaluateChatAutoCompact({
       mode: compactCfg.autoCompactMode,
       customThreshold: compactCfg.autoCompactThreshold,
       customUnit: compactCfg.autoCompactUnit,
       chars: stats.chars,
       messageCount: stats.messageCount,
-      contextTokens: row.contextTokens ?? null,
+      contextTokens: occupancy,
       contextLimit: effectiveLimit,
     });
     return {
@@ -652,7 +679,7 @@ export function createAgentChats(app: FastifyInstance) {
       waiting: isWaiting,
       runningTasksCount,
       tokensUsed,
-      contextTokens: row.contextTokens ?? null,
+      contextTokens: occupancy,
       contextLimit: effectiveLimit,
       autoCompact,
       liveStatus: latestTool ? (latestTool.what || latestTool.name) : null,
@@ -722,6 +749,7 @@ export function createAgentChats(app: FastifyInstance) {
     const stats = unsummarizedStatsOf(chat.id, chat.summarizedSeq);
     const compactCfg = normalizeChatAutoCompactConfig(chat);
     const effectiveLimit = chat.contextLimit ?? resolveModelContextLimit(chat.agentId, chat.model);
+    const occupancy = measuredContextTokens(chat.contextTokens, effectiveLimit);
     return {
       id: chat.id,
       spaceId: chat.spaceId,
@@ -736,7 +764,7 @@ export function createAgentChats(app: FastifyInstance) {
       summary: clean(chat.summary),
       summarizedSeq: chat.summarizedSeq,
       ...compactCfg,
-      contextTokens: chat.contextTokens ?? null,
+      contextTokens: occupancy,
       contextLimit: effectiveLimit,
       autoCompact: evaluateChatAutoCompact({
         mode: compactCfg.autoCompactMode,
@@ -744,7 +772,7 @@ export function createAgentChats(app: FastifyInstance) {
         customUnit: compactCfg.autoCompactUnit,
         chars: stats.chars,
         messageCount: stats.messageCount,
-        contextTokens: chat.contextTokens ?? null,
+        contextTokens: occupancy,
         contextLimit: effectiveLimit,
       }),
       archived,
@@ -1697,7 +1725,18 @@ export function createAgentChats(app: FastifyInstance) {
       const runningTasksCount = allTasks.filter((x) => x.status === "claimed" || x.status === "in_progress").length;
       const info = toInfo(chat, runningTasksCount);
       const threadRows = db
-        .select({ fromType: agentMessages.fromType, kind: agentMessages.kind, body: agentMessages.body, fileIds: agentMessages.fileIds, threadId: agentMessages.threadId })
+        .select({
+          id: agentMessages.id,
+          seq: agentMessages.seq,
+          fromType: agentMessages.fromType,
+          fromAgentId: agentMessages.fromAgentId,
+          toAgentId: agentMessages.toAgentId,
+          replyToId: agentMessages.replyToId,
+          kind: agentMessages.kind,
+          body: agentMessages.body,
+          fileIds: agentMessages.fileIds,
+          threadId: agentMessages.threadId,
+        })
         .from(agentMessages)
         .where(eq(agentMessages.threadId, threadOf(id)))
         .orderBy(asc(agentMessages.seq))
@@ -1707,6 +1746,9 @@ export function createAgentChats(app: FastifyInstance) {
         allTasks,
         id,
       );
+      // Told apart over the whole conversation: what a page of older ones ends with was answered after it, and isn't what is open now.
+      const onPage = new Set([...messages.map((m) => m.id), ...(opts?.beforeSeq === undefined ? [id] : [])]);
+      const turns = chatTurns(threadRows, id).filter((turn) => onPage.has(turn.key));
       return {
         chat: info,
         usageBy: usageList(chat.usageBy, agentNames),
@@ -1714,7 +1756,7 @@ export function createAgentChats(app: FastifyInstance) {
         tasks,
         allTasks,
         outputs,
-        talks: collab.talksDuring(spaceId, chat.projectId, chatTurns(messages, id), viewer),
+        talks: collab.talksDuring(spaceId, chat.projectId, turns, viewer),
         liveActivity: info.waiting ? (liveActivity.get(id) ?? null) : null,
         hasMore: page.hasMore,
         oldestSeq: page.oldestSeq,
@@ -1923,7 +1965,10 @@ export function createAgentChats(app: FastifyInstance) {
 
       db.transaction(() => {
         transferReviews(chat, next.id);
-        db.update(agentMessages).set({ toAgentId: next.id }).where(inArray(agentMessages.id, open.map((m) => m.id))).run();
+        for (const m of open) {
+          // The next agent may already have read this mention. Clear that so its inbox delivers the turn again.
+          db.update(agentMessages).set({ toAgentId: next.id, readBy: m.readBy.filter((id) => id !== next.id) }).where(eq(agentMessages.id, m.id)).run();
+        }
         db.update(agentChats)
           .set({
             agentId: next.id,
@@ -2065,6 +2110,9 @@ export function createAgentChats(app: FastifyInstance) {
         });
       const refShared = refItems.some((item) => item.row.ownerUserId !== chat.ownerUserId) ? sharedNames(spaceId, chat.ownerUserId) : null;
       const referencedChats = refItems.map((item) => buildReferencedChat(item.row, item.ref, chat.ownerUserId, names, refShared));
+      const answeredNow = pending.length ? answeredTogether(pending) : visible.filter((m) => m.fromType === "human").slice(-1);
+      const turnTexts = answeredNow.map((m) => m.body);
+      const requestedSkills = requestedSkillsOf(app.skills, chat.ownerUserId, turnTexts);
       return {
         chat: toInfo(chat),
         recentQuestions,
@@ -2084,6 +2132,7 @@ export function createAgentChats(app: FastifyInstance) {
           body: turn.now?.interrupt && hidden.has(m.id) ? "" : m.body,
         })),
         ...(referencedChats.length ? { referencedChats } : {}),
+        ...(requestedSkills.length ? { requestedSkills } : {}),
         memory: app.memory
           .notesFor({ spaceId, projectId: chat.projectId, userId: chat.ownerUserId, text: `${chat.title}\n${visible.at(-1)?.body ?? ""}` })
           .map(({ kind, title, body }) => ({ kind, title, body })),
@@ -2167,6 +2216,7 @@ export function createAgentChats(app: FastifyInstance) {
       const open = unanswered(db.select().from(agentMessages).where(eq(agentMessages.threadId, threadOf(id))).orderBy(asc(agentMessages.seq)).all()).filter((m) => m.seq <= asked.seq);
       const together = open.slice(open.reduce((at, m, i) => (m.interrupt ? i : at), 0));
       const fileIds = [...new Set([...together, asked].flatMap((m) => m.fileIds))].slice(0, AGENT_MAX_FILES);
+      const filesFor = (wanted?: string[]) => (wanted ? fileIds.filter((file) => wanted.includes(file)) : fileIds);
       const team = teamOf(caller.userId, spaceId).filter((a) => !a.paused);
       const owner = db.select({ name: users.name, locale: users.locale }).from(users).where(eq(users.id, chat.ownerUserId)).get()!;
       const locale = owner.locale as Locale;
@@ -2200,7 +2250,7 @@ export function createAgentChats(app: FastifyInstance) {
                 model: chosen.model,
                 effort: chosen.effort,
                 dependsOn: task.after.map((n) => tasks[n - 1]!.id),
-                fileIds,
+                fileIds: filesFor(task.files),
                 relatedPageIds: [],
                 requiredCapabilities: [],
                 maxAttempts: 3,
@@ -2272,7 +2322,7 @@ export function createAgentChats(app: FastifyInstance) {
                 ...((next?.id ?? latest.assigneeAgentId) ? { toAgentId: next?.id ?? latest.assigneeAgentId! } : {}),
                 kind: "message",
                 body: upd.message.trim(),
-                fileIds,
+                fileIds: filesFor(upd.files),
                 mentions: [],
                 syncToPage: false,
                 idempotencyKey: `chat-steer-${asked.id}-${idx}`,
@@ -2370,6 +2420,7 @@ export function createAgentChats(app: FastifyInstance) {
             ...clean,
             name: clean.name || cur.name,
             what: clean.what || cur.what,
+            at: cur.at,
             startedAt: cur.startedAt ?? clean.startedAt ?? cur.at,
           };
           if (
@@ -2495,10 +2546,7 @@ export function createAgentChats(app: FastifyInstance) {
         const live = liveActivity.get(chat.id);
         const liveMatches = Boolean(live && (!live.replyToId || open.some((m) => m.id === live.replyToId)));
         const liveProgressMs = liveMatches && live?.progressAt ? Date.parse(live.progressAt) : 0;
-        const liveBeatMs = liveMatches && live?.heartbeatAt ? Date.parse(live.heartbeatAt) : 0;
         const lastProgressMs = Math.max(active.createdAt.getTime(), Number.isFinite(liveProgressMs) ? liveProgressMs : 0);
-        /** Hidden thinking still heartbeats, so a live CLI is not treated as stalled. */
-        if (Number.isFinite(liveBeatMs) && nowMs - liveBeatMs < CHAT_STALLED_MS) continue;
         if (nowMs - lastProgressMs < CHAT_STALLED_MS) {
           const prev = unresponsiveState.get(chat.id);
           if (prev && prev.replyToId === active.id && Date.parse(prev.info.lastProgressAt) < lastProgressMs) {
@@ -2597,7 +2645,14 @@ export function createAgentChats(app: FastifyInstance) {
       const live = liveActivity.get(id);
       const queued = chatTurnOf(all, live?.replyToId).queued.filter((m) => m.fromType === "human");
       const idx = queued.findIndex((m) => m.id === input.messageId);
-      if (idx < 0) throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
+      if (idx < 0) {
+        const turn = chatTurnOf(all, live?.replyToId);
+        const inActiveTurn = unanswered(all).some((m) => m.id === input.messageId && m.fromType === "human") && !turn.queued.some((m) => m.id === input.messageId);
+        if (inActiveTurn) {
+          throw new HttpError(409, "already_processing", "This message has started processing and cannot be recalled.");
+        }
+        throw new HttpError(404, "not_found", "This message is no longer waiting in the queue.");
+      }
       const target = queued[idx]!;
       if (input.action === "remove") {
         db.update(agentMessages).set({ threadId: oldThreadOf(id) }).where(eq(agentMessages.id, target.id)).run();

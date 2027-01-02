@@ -174,7 +174,7 @@ const CLIS: Record<AgentCliKind, Cli> = {
     models: { args: ["debug", "models"], read: codexModels },
     // Full access: agents must commit and push, and workspace-write makes .git read-only and cuts the network. See docs/SANDBOX.md.
     work: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--json", "--sandbox", "danger-full-access", prompt] }),
-    resume: (prompt, dir, sessionId) => ({ args: ["exec", "resume", "--cd", dir, "--json", "--sandbox", "danger-full-access", sessionId, prompt] }),
+    resume: (prompt, dir, sessionId) => ({ args: ["exec", "--cd", dir, "--sandbox", "danger-full-access", "resume", "--json", sessionId, prompt] }),
     answer: (prompt, dir) => ({ args: ["exec", "--cd", dir, "--json", "--skip-git-repo-check", "--sandbox", "read-only", prompt] }),
   },
   "claude-code": {

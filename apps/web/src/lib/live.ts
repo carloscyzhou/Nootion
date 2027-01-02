@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient, type Query, type QueryClient } from "@tanstack/react-query";
 import { keepLive } from "./liveStream";
 import { keys } from "./queries";
 
@@ -13,12 +13,35 @@ type LiveEvent =
 const FROM_GIT = ["chat-files", "workspace-tree", "workspace-files", "workspace-file"];
 const GIT_EVERY_MS = 15_000;
 
+const agentQueries = (spaceId: string) => ({
+  queryKey: ["agents", spaceId],
+  predicate: ({ queryKey, state }: Query) =>
+    !queryKey.some((k) => FROM_GIT.includes(k as string)) || Date.now() - state.dataUpdatedAt > GIT_EVERY_MS,
+});
+
 /** Something changed among a space's agents, as it does every second while one works: files are looked at again only now and then. */
-export const refreshAgents = (qc: QueryClient, spaceId: string) =>
-  qc.invalidateQueries({
-    queryKey: ["agents", spaceId],
-    predicate: ({ queryKey, state }) => !queryKey.some((k) => FROM_GIT.includes(k as string)) || Date.now() - state.dataUpdatedAt > GIT_EVERY_MS,
-  });
+export const refreshAgents = (qc: QueryClient, spaceId: string) => qc.invalidateQueries(agentQueries(spaceId));
+
+/** Being asked for already when the news came: asked once more after that answer. */
+const askAgain = new WeakSet<Query>();
+
+/**
+ * The same, for news from the server. They can come faster than it answers: asking anew each time would drop every
+ * answer on its way, and nothing new would show until the agents rest.
+ */
+export function followAgents(qc: QueryClient, spaceId: string) {
+  for (const query of qc.getQueryCache().findAll(agentQueries(spaceId))) {
+    const ask = () => qc.invalidateQueries({ queryKey: query.queryKey, exact: true }, { cancelRefetch: false });
+    if (query.state.fetchStatus !== "fetching") void ask();
+    else if (!askAgain.has(query)) {
+      askAgain.add(query);
+      void ask().finally(() => {
+        askAgain.delete(query);
+        void ask();
+      });
+    }
+  }
+}
 
 /**
  * Listens to the server for changes made elsewhere (a page added by someone or by an agent, a new title, a new
@@ -35,7 +58,7 @@ export function useLiveEvents(signedIn: boolean) {
       onEvent(data) {
         const event = JSON.parse(data) as LiveEvent;
         if (event.type === "pages") void refreshTree(event.workspaceId);
-        else if (event.type === "agents") void refreshAgents(qc, event.workspaceId);
+        else if (event.type === "agents") followAgents(qc, event.workspaceId);
         // Its title, icon, cover, cells or lock changed: seen at once where it is open. Null: many pages at a time.
         else if (event.type === "page")
           void (event.pageId
