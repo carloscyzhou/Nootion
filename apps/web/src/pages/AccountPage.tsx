@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -43,6 +43,14 @@ import { api, ApiError } from "../lib/api";
 import { useSession } from "../lib/session";
 import { getTheme, setTheme, useColorTheme, type ThemeChoice } from "../lib/theme";
 import { setTabsEnabled, useTabs } from "../lib/tabs";
+import {
+  DEFAULT_VOICE_HOTKEY,
+  formatVoiceHotkey,
+  getVoiceHotkey,
+  hotkeyFromKeyboardEvent,
+  setVoiceHotkey,
+  type VoiceHotkey,
+} from "../lib/useVoiceInput";
 import { useDailyNotes } from "../components/Journal";
 import { useLocalGraph } from "../lib/localGraph";
 import { pickFiles } from "../editor/upload";
@@ -840,7 +848,79 @@ function ThemeSection() {
         <span className="mt-0.5 block text-xs text-neutral-500">{t("account.pagePropertiesHelp")}</span>
         <PagePropertiesChoice labelledBy="page-properties-label" className="mt-2" />
       </div>
+      <VoiceHotkeySetting />
     </Section>
+  );
+}
+
+function VoiceHotkeySetting() {
+  const [hotkey, setHotkeyState] = useState<VoiceHotkey | null>(() => getVoiceHotkey());
+  const [recording, setRecording] = useState(false);
+
+  useEffect(() => {
+    if (!recording) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecording(false);
+        return;
+      }
+      const next = hotkeyFromKeyboardEvent(e);
+      if (!next) return;
+      setVoiceHotkey(next);
+      setHotkeyState(next);
+      setRecording(false);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [recording]);
+
+  return (
+    <div className="mt-4 text-sm" data-voice-hotkey-setting>
+      <span>{t("asr.start")}</span>
+      <span className="mt-0.5 block text-xs text-dim">
+        {recording ? "按下组合键（如 ⌥+V / Ctrl+Shift+Space / F8），Esc 取消" : "按住热键即可开始语音输入，松开结束"}
+      </span>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          onClick={() => setRecording((r) => !r)}
+          className={`h-8 rounded-lg border px-3 text-xs font-medium whitespace-nowrap transition-colors ${
+            recording
+              ? "border-accent bg-accent text-white"
+              : "border-line bg-card text-ink hover:bg-fill"
+          }`}
+          data-voice-hotkey-record
+        >
+          {recording ? "请按下新热键…" : formatVoiceHotkey(hotkey)}
+        </button>
+        <button
+          type="button"
+          onClick={() => {
+            setRecording(false);
+            setVoiceHotkey(DEFAULT_VOICE_HOTKEY);
+            setHotkeyState(DEFAULT_VOICE_HOTKEY);
+          }}
+          className="h-8 rounded-lg border border-line px-2.5 text-xs text-dim whitespace-nowrap hover:bg-fill hover:text-ink"
+        >
+          重置默认
+        </button>
+        {hotkey && (
+          <button
+            type="button"
+            onClick={() => {
+              setRecording(false);
+              setVoiceHotkey(null);
+              setHotkeyState(null);
+            }}
+            className="h-8 rounded-lg border border-line px-2.5 text-xs text-dim whitespace-nowrap hover:bg-fill hover:text-ink"
+          >
+            禁用
+          </button>
+        )}
+      </div>
+    </div>
   );
 }
 

@@ -422,6 +422,112 @@ export function useVoiceInput(opts: UseVoiceInputOptions) {
   };
 }
 
+export interface VoiceHotkey {
+  code: string;
+  alt?: boolean;
+  ctrl?: boolean;
+  meta?: boolean;
+  shift?: boolean;
+}
+
+const VOICE_HOTKEY_STORAGE_KEY = "nootion:voice-hotkey";
+export const DEFAULT_VOICE_HOTKEY: VoiceHotkey = { code: "Space", alt: true };
+
+const MODIFIER_CODES = new Set([
+  "AltLeft",
+  "AltRight",
+  "ControlLeft",
+  "ControlRight",
+  "MetaLeft",
+  "MetaRight",
+  "ShiftLeft",
+  "ShiftRight",
+]);
+
+export function getVoiceHotkey(): VoiceHotkey | null {
+  if (typeof window === "undefined") return DEFAULT_VOICE_HOTKEY;
+  try {
+    const raw = window.localStorage.getItem(VOICE_HOTKEY_STORAGE_KEY);
+    if (raw === null) return DEFAULT_VOICE_HOTKEY;
+    if (raw === "off" || raw === "") return null;
+    const parsed = JSON.parse(raw) as Partial<VoiceHotkey>;
+    if (typeof parsed?.code === "string" && parsed.code.length > 0) {
+      return {
+        code: parsed.code,
+        alt: Boolean(parsed.alt),
+        ctrl: Boolean(parsed.ctrl),
+        meta: Boolean(parsed.meta),
+        shift: Boolean(parsed.shift),
+      };
+    }
+  } catch {
+    // Fall back to default.
+  }
+  return DEFAULT_VOICE_HOTKEY;
+}
+
+export function setVoiceHotkey(hotkey: VoiceHotkey | null): void {
+  if (typeof window === "undefined") return;
+  try {
+    if (hotkey === null) window.localStorage.setItem(VOICE_HOTKEY_STORAGE_KEY, "off");
+    else window.localStorage.setItem(VOICE_HOTKEY_STORAGE_KEY, JSON.stringify(hotkey));
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+export function hotkeyFromKeyboardEvent(e: KeyboardEvent): VoiceHotkey | null {
+  if (MODIFIER_CODES.has(e.code)) return null;
+  // Require either a modifier or a function key (F1-F24) so normal typing is never hijacked.
+  const isFnKey = /^F([1-9]|1\d|2[0-4])$/.test(e.code);
+  if (!isFnKey && !e.altKey && !e.ctrlKey && !e.metaKey) return null;
+  return {
+    code: e.code,
+    alt: e.altKey,
+    ctrl: e.ctrlKey,
+    meta: e.metaKey,
+    shift: e.shiftKey,
+  };
+}
+
+export function formatVoiceHotkey(hotkey: VoiceHotkey | null): string {
+  if (!hotkey) return "—";
+  const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+  const parts: string[] = [];
+  if (hotkey.ctrl) parts.push(isMac ? "⌃" : "Ctrl");
+  if (hotkey.alt) parts.push(isMac ? "⌥" : "Alt");
+  if (hotkey.shift) parts.push(isMac ? "⇧" : "Shift");
+  if (hotkey.meta) parts.push(isMac ? "⌘" : "Win");
+  const keyLabel = hotkey.code.startsWith("Key")
+    ? hotkey.code.slice(3)
+    : hotkey.code.startsWith("Digit")
+      ? hotkey.code.slice(5)
+      : hotkey.code === "Space"
+        ? "Space"
+        : hotkey.code;
+  parts.push(keyLabel);
+  return isMac ? parts.join(" ") : parts.join("+");
+}
+
+function matchesVoiceHotkey(e: KeyboardEvent, hk: VoiceHotkey): boolean {
+  return (
+    e.code === hk.code &&
+    Boolean(e.altKey) === Boolean(hk.alt) &&
+    Boolean(e.ctrlKey) === Boolean(hk.ctrl) &&
+    Boolean(e.metaKey) === Boolean(hk.meta) &&
+    Boolean(e.shiftKey) === Boolean(hk.shift)
+  );
+}
+
+function isHotkeyRelease(e: KeyboardEvent, hk: VoiceHotkey): boolean {
+  if (e.code === hk.code) return true;
+  if (hk.alt && (e.key === "Alt" || e.code === "AltLeft" || e.code === "AltRight")) return true;
+  if (hk.ctrl && (e.key === "Control" || e.code === "ControlLeft" || e.code === "ControlRight")) return true;
+  if (hk.meta && (e.key === "Meta" || e.code === "MetaLeft" || e.code === "MetaRight")) return true;
+  if (hk.shift && (e.key === "Shift" || e.code === "ShiftLeft" || e.code === "ShiftRight")) return true;
+  return false;
+}
+
 export interface VoiceShortcutTarget {
   priority: number;
   isAvailable: () => boolean;
@@ -432,6 +538,7 @@ export interface VoiceShortcutTarget {
 
 const shortcutTargets = new Map<string, VoiceShortcutTarget>();
 let activeShortcutId: string | null = null;
+let activeHotkey: VoiceHotkey | null = null;
 let shortcutInstalled = false;
 
 function pickShortcutTarget(): [string, VoiceShortcutTarget] | null {
@@ -457,23 +564,26 @@ function ensureShortcutListener() {
     if (!activeShortcutId) return;
     const target = shortcutTargets.get(activeShortcutId);
     activeShortcutId = null;
+    activeHotkey = null;
     target?.stop();
   };
 
   window.addEventListener(
     "keydown",
     (e) => {
-      if (!e.altKey || e.code !== "Space" || e.ctrlKey || e.metaKey) return;
       if (activeShortcutId) {
-        e.preventDefault();
+        if (activeHotkey && e.code === activeHotkey.code) e.preventDefault();
         return;
       }
       if (e.repeat) return;
+      const hk = getVoiceHotkey();
+      if (!hk || !matchesVoiceHotkey(e, hk)) return;
       const picked = pickShortcutTarget();
       if (!picked) return;
       e.preventDefault();
       e.stopPropagation();
       activeShortcutId = picked[0];
+      activeHotkey = hk;
       picked[1].start();
     },
     true,
@@ -482,8 +592,8 @@ function ensureShortcutListener() {
   window.addEventListener(
     "keyup",
     (e) => {
-      if (!activeShortcutId) return;
-      if (e.code === "Space" || e.key === "Alt") stopActive();
+      if (!activeShortcutId || !activeHotkey) return;
+      if (isHotkeyRelease(e, activeHotkey)) stopActive();
     },
     true,
   );

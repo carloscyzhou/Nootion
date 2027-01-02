@@ -73,6 +73,25 @@ export function MoreMenu({
   const [place, setPlace] = useState<{ left: number; top: number } | null>(null);
   const wrap = useRef<HTMLSpanElement>(null);
   const popup = useRef<HTMLDivElement>(null);
+  const closeTimer = useRef<number | null>(null);
+  const cancelClose = () => {
+    if (closeTimer.current !== null) {
+      window.clearTimeout(closeTimer.current);
+      closeTimer.current = null;
+    }
+  };
+  const openOnHover = () => {
+    cancelClose();
+    setOpen(true);
+  };
+  const closeOnLeave = () => {
+    cancelClose();
+    closeTimer.current = window.setTimeout(() => {
+      closeTimer.current = null;
+      setOpen(false);
+    }, 150);
+  };
+  useEffect(() => cancelClose, []);
   // Where the pop-up sits is measured once open: it lives in a portal on the body (a scrolling sidebar must
   // not clip it), so its position is computed from the trigger's place on the window.
   useLayoutEffect(() => {
@@ -160,7 +179,9 @@ export function MoreMenu({
         aria-label={label}
         title={label}
         data-more-trigger
-        onClick={() => setOpen((o) => !o)}
+        onClick={() => (cancelClose(), setOpen((o) => !o))}
+        onMouseEnter={openOnHover}
+        onMouseLeave={closeOnLeave}
         className={buttonClass}
       >
         {icon ?? label}
@@ -180,6 +201,8 @@ export function MoreMenu({
             role="menu"
             aria-label={label}
             data-more-popup
+            onMouseEnter={cancelClose}
+            onMouseLeave={closeOnLeave}
             style={place ? { left: place.left, top: place.top } : undefined}
             className="nt-pop fixed z-50 min-w-44 rounded-lg border border-line bg-card p-1"
           >

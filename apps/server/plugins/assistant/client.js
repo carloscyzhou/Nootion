@@ -3335,7 +3335,6 @@ export async function activate(nootion) {
             draft.trim() &&
               !command &&
               h("button", { type: "button", className: "ai-icon-btn", title: T.saveInbox, "aria-label": T.saveInbox, "data-save-inbox": "", onClick: () => void saveToInbox(draft) }, icon("inbox", 16)),
-            h(ReplyLanguage),
             h("span", { style: { flex: 1 } }),
             h(ModelSelect),
             asrEnabled &&
