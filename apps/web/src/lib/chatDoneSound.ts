@@ -8,50 +8,84 @@ import {
   type PublicUser,
 } from "@nootion/shared";
 
-const PRESET_TONES: Record<ChatDoneSoundPreset, { freq: number; dur: number; type: OscillatorType }> = {
-  chime: { freq: 880, dur: 0.18, type: "sine" },
-  drop: { freq: 620, dur: 0.14, type: "triangle" },
-  bell: { freq: 784, dur: 0.28, type: "sine" },
-  ping: { freq: 1320, dur: 0.09, type: "sine" },
+type ToneNote = { freq: number; start: number; dur: number; amp: number; wave: "sine" | "triangle" };
+
+const PRESET_NOTES: Record<ChatDoneSoundPreset, ToneNote[]> = {
+  chime: [
+    { freq: 880, start: 0, dur: 0.22, amp: 0.42, wave: "sine" },
+    { freq: 1320, start: 0.07, dur: 0.24, amp: 0.32, wave: "sine" },
+  ],
+  drop: [
+    { freq: 620, start: 0, dur: 0.16, amp: 0.45, wave: "triangle" },
+    { freq: 930, start: 0.04, dur: 0.12, amp: 0.25, wave: "sine" },
+  ],
+  bell: [
+    { freq: 784, start: 0, dur: 0.32, amp: 0.42, wave: "sine" },
+    { freq: 1175, start: 0.06, dur: 0.32, amp: 0.3, wave: "sine" },
+  ],
+  ping: [{ freq: 1320, start: 0, dur: 0.14, amp: 0.45, wave: "sine" }],
 };
 
-let ctx: AudioContext | null = null;
+const SAMPLE_RATE = 22050;
+const presetUrls = new Map<ChatDoneSoundPreset, string>();
 
-function audioContext(): AudioContext {
-  ctx ??= new AudioContext();
-  return ctx;
+/** Synthesizes a short 16-bit mono PCM WAV data URL so playback uses the media channel (works even under iOS silent switch). */
+function presetWavUrl(preset: ChatDoneSoundPreset): string {
+  const cached = presetUrls.get(preset);
+  if (cached) return cached;
+  const notes = PRESET_NOTES[preset];
+  const totalSec = Math.max(...notes.map((n) => n.start + n.dur)) + 0.02;
+  const samples = Math.ceil(totalSec * SAMPLE_RATE);
+  const dataBytes = samples * 2;
+  const buf = new ArrayBuffer(44 + dataBytes);
+  const view = new DataView(buf);
+  const str = (offset: number, s: string) => {
+    for (let i = 0; i < s.length; i++) view.setUint8(offset + i, s.charCodeAt(i));
+  };
+  str(0, "RIFF");
+  view.setUint32(4, 36 + dataBytes, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true);
+  view.setUint16(22, 1, true);
+  view.setUint32(24, SAMPLE_RATE, true);
+  view.setUint32(28, SAMPLE_RATE * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  str(36, "data");
+  view.setUint32(40, dataBytes, true);
+
+  for (let i = 0; i < samples; i++) {
+    const time = i / SAMPLE_RATE;
+    let sum = 0;
+    for (const note of notes) {
+      const dt = time - note.start;
+      if (dt < 0 || dt > note.dur) continue;
+      const attack = Math.min(1, dt / 0.008);
+      const decay = Math.exp((-4.5 * dt) / note.dur);
+      const phase = 2 * Math.PI * note.freq * dt;
+      const raw = note.wave === "triangle" ? (2 / Math.PI) * Math.asin(Math.sin(phase)) : Math.sin(phase);
+      sum += raw * note.amp * attack * decay;
+    }
+    const clamped = Math.max(-1, Math.min(1, sum));
+    view.setInt16(44 + i * 2, Math.round(clamped * 32767), true);
+  }
+
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]!);
+  const url = `data:audio/wav;base64,${btoa(bin)}`;
+  presetUrls.set(preset, url);
+  return url;
 }
 
-/** Plays a built-in tone. Autoplay refusal is swallowed. */
+/** Plays a built-in tone via HTMLAudioElement (media channel, reliable on iOS & desktop). Autoplay refusal is swallowed. */
 export async function playChatDonePreset(preset: ChatDoneSoundPreset): Promise<void> {
   try {
-    const ac = audioContext();
-    if (ac.state === "suspended") await ac.resume();
-    const tone = PRESET_TONES[preset];
-    const osc = ac.createOscillator();
-    const gain = ac.createGain();
-    osc.type = tone.type;
-    osc.frequency.value = tone.freq;
-    gain.gain.setValueAtTime(0.0001, ac.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.12, ac.currentTime + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + tone.dur);
-    osc.connect(gain);
-    gain.connect(ac.destination);
-    osc.start();
-    osc.stop(ac.currentTime + tone.dur + 0.02);
-    if (preset === "chime" || preset === "bell") {
-      const osc2 = ac.createOscillator();
-      const gain2 = ac.createGain();
-      osc2.type = "sine";
-      osc2.frequency.value = preset === "chime" ? 1320 : 1175;
-      gain2.gain.setValueAtTime(0.0001, ac.currentTime + 0.06);
-      gain2.gain.exponentialRampToValueAtTime(0.08, ac.currentTime + 0.08);
-      gain2.gain.exponentialRampToValueAtTime(0.0001, ac.currentTime + tone.dur + 0.08);
-      osc2.connect(gain2);
-      gain2.connect(ac.destination);
-      osc2.start(ac.currentTime + 0.06);
-      osc2.stop(ac.currentTime + tone.dur + 0.1);
-    }
+    const audio = new Audio(presetWavUrl(preset));
+    audio.volume = 1;
+    await audio.play();
   } catch (err) {
     if (!isAutoplayBlock(err)) throw err;
   }
@@ -61,6 +95,7 @@ export async function playChatDonePreset(preset: ChatDoneSoundPreset): Promise<v
 export async function playChatDoneCustom(url: string): Promise<void> {
   try {
     const audio = new Audio(url);
+    audio.volume = 1;
     await audio.play();
   } catch (err) {
     if (!isAutoplayBlock(err)) throw err;

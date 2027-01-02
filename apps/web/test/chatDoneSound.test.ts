@@ -20,6 +20,25 @@ describe("chat done sound playback", () => {
     vi.unstubAllGlobals();
   });
 
+  it("plays built-in presets via HTMLAudioElement WAV data URL", async () => {
+    let playedSrc = "";
+    const play = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      "Audio",
+      class {
+        volume = 1;
+        play = play;
+        constructor(src: string) {
+          playedSrc = src;
+        }
+      },
+    );
+    await expect(playChatDoneSound({ chatDoneSound: "chime", chatDoneSoundUrl: null })).resolves.toBeUndefined();
+    expect(play).toHaveBeenCalled();
+    expect(playedSrc.startsWith("data:audio/wav;base64,")).toBe(true);
+    vi.unstubAllGlobals();
+  });
+
   it("does nothing when the sound is off", async () => {
     await expect(playChatDoneSound({ chatDoneSound: "none", chatDoneSoundUrl: null })).resolves.toBeUndefined();
   });
