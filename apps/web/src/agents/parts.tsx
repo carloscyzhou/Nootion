@@ -546,13 +546,20 @@ export function QuotaRing({ showEmpty, ...props }: QuotaRingProps) {
     return <span className="shrink-0 text-xs whitespace-nowrap text-dim" data-quota-empty>{t("agents.quota.noData")}</span>;
   if (pools.length < 2) return <PoolRing {...props} />;
   return (
-    <span className="flex shrink-0 flex-col gap-0.5" data-quota-pools={pools.length}>
+    <span
+      className="inline-grid shrink-0 gap-1 rounded-lg border border-line bg-canvas/60 px-2 py-1"
+      data-quota-pools={pools.length}
+    >
       {pools.map((pool) => {
         const label = pool || t("agents.quota.allModels");
         return (
-          <span key={pool} className="flex h-5 items-center justify-between gap-2 text-xs whitespace-nowrap text-dim" data-quota-pool={pool}>
-            <span className="max-w-28 truncate" title={label}>{label}</span>
-            {quotaRingWindows(props.plan, props.quota, props.kind, undefined, pool).entries.length ? <PoolRing {...props} pool={pool} /> : "–"}
+          <span
+            key={pool}
+            className="grid h-5 grid-cols-[minmax(0,1fr)_auto] items-center gap-x-2.5 text-xs whitespace-nowrap text-dim"
+            data-quota-pool={pool}
+          >
+            <span className="max-w-24 truncate font-medium text-dim" title={label}>{label}</span>
+            {quotaRingWindows(props.plan, props.quota, props.kind, undefined, pool).entries.length ? <PoolRing {...props} pool={pool} /> : <span className="text-right">–</span>}
           </span>
         );
       })}

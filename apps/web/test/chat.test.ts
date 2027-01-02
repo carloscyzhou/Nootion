@@ -69,6 +69,8 @@ describe("a conversation", () => {
     expect(inTurn([a, b, answer("ra", 3, "a"), c]).map((m) => m.id)).toEqual(["a", "ra", "b", "c"]);
     const switchNotice = message("sw-1", 3, { fromType: "system", kind: "status_update" });
     expect(inTurn([a, switchNotice, answer("ra", 4, "a")]).map((m) => m.id)).toEqual(["a", "sw-1", "ra"]);
+    // When a handoff happens after a queued message, the current turn's reply stays right after its own question.
+    expect(inTurn([a, b, switchNotice, answer("ra", 4, "a"), answer("rb", 5, "b")]).map((m) => m.id)).toEqual(["a", "ra", "b", "sw-1", "rb"]);
     expect(turnOf([a, b, answer("ra", 3, "a"), c])).toEqual({ now: b, queued: [c] });
     expect(turnOf([a, b, message("d", 5, { interrupt: true })]).now?.id).toBe("d");
     expect(turnOf([a, b, message("d", 5, { interrupt: true, interruptAfterSeq: 1 })])).toEqual({ now: message("d", 5, { interrupt: true, interruptAfterSeq: 1 }), queued: [b] });

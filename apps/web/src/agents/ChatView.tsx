@@ -518,11 +518,13 @@ export function mergeOptimisticMessages(
  */
 export function inTurn(messages: AgentMessageInfo[]): AgentMessageInfo[] {
   const seqOf = new Map(messages.filter((m) => m.fromType === "human" || m.id.startsWith(CHAT_WAKEUP_PREFIX)).map((m) => [m.id, m.seq]));
+  const askedSeqs = [...seqOf.values()].sort((a, b) => a - b);
   const switchSeqs = messages.filter(isSwitchNotice).map((m) => m.seq);
   const place = (m: AgentMessageInfo) => {
     if (m.fromType === "agent" && !isReceipt(m) && m.replyToId) {
       const asked = seqOf.get(m.replyToId) ?? m.seq;
-      const intervening = switchSeqs.filter((seq) => seq > asked && seq < m.seq);
+      const nextAsked = askedSeqs.find((seq) => seq > asked) ?? Infinity;
+      const intervening = switchSeqs.filter((seq) => seq > asked && seq < m.seq && seq < nextAsked);
       return intervening.length ? Math.max(...intervening) : asked;
     }
     return m.seq;
@@ -1610,7 +1612,10 @@ function Conversation({
     else next.delete("project");
     return next;
   });
-  const switchAfterAnswered = answered ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq).at(-1) : undefined;
+  const firstQueuedSeq = queued.length ? Math.min(...queued.map((item) => item.seq)) : Infinity;
+  const switchAfterAnswered = answered
+    ? messages.filter((item) => isSwitchNotice(item) && item.seq > answered.seq && item.seq < firstQueuedSeq).at(-1)
+    : undefined;
   const liveAnchorId = switchAfterAnswered?.id ?? answered?.id;
   const handingOver = Boolean(answered && switchAfterAnswered && answeringAgent && !liveReplyToId && !quotaOut(answeringAgent.quota));
   const states = messageStates(messages, liveReplyToId);
@@ -3499,12 +3504,12 @@ export const Said = memo(function Said({
     if (isSwitchNotice(m)) {
       return (
         <li className="flex items-center gap-3 py-1 text-xs text-dim" data-chat-switch={m.id}>
-          <span className="h-px flex-1 bg-line" aria-hidden />
-          <span className="min-w-0 truncate" title={m.body}>
-            {m.body}
+          <span className="h-px min-w-4 flex-1 bg-line" aria-hidden />
+          <span className="min-w-0 text-center leading-5 [overflow-wrap:anywhere]">
+            <span>{m.body}</span>
+            <Ago at={m.createdAt} className="ml-2 inline-block whitespace-nowrap" />
           </span>
-          <Ago at={m.createdAt} className="shrink-0" />
-          <span className="h-px flex-1 bg-line" aria-hidden />
+          <span className="h-px min-w-4 flex-1 bg-line" aria-hidden />
         </li>
       );
     }
