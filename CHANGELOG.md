@@ -12,6 +12,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- Agents write global and project rules when their person asks, in whatever words: the server no longer checks the wording of the message. Versions, roles and the history stay.
 - An agent opens another task card only for work that can be checked on its own and is worth tracking apart (`independent_delivery`, `split_benefit`); otherwise it goes on in the chat or on the card there is. A person may split as they like: with `/split` in a chat, or by creating the tasks proposed to them.
 - AI agents: on a phone a conversation opens on its newest messages, not on its tasks, and is found again where it was left.
   What agents discuss with each other stands where it took place. A task's messages end at the bottom, above the message
@@ -37,6 +38,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Fixed
 
+- A task that was approved, opened again and handed in once more wakes the conversation that reviews it again. It stayed in review with nobody told.
 - AI agents: a project's settings no longer list or add members, nor hold a review switch. People are managed in the space,
   and saving a project leaves its review setting as it was.
 - AI agents: a conversation keeps itself up to date after a phone slept or changed network. A request left without an

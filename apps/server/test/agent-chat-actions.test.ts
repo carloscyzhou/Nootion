@@ -604,6 +604,17 @@ describe("chat taskUpdates, recentDoneTasks context, and multi-agent steering pe
     expect(doneWakes).toHaveLength(1);
     expect(doneWakes[0]?.toAgentId).toBe(lead.id);
 
+    // Opened again and handed in once more, it is reviewed and summed up again.
+    await lead.api("POST", url("/messages"), { replyToId: doneWakes[0]!.id, body: "总结好了。" });
+    expect((await admin.post(url(`/tasks/${taskId}/rework`), { reason: "One more thing" })).statusCode).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/claim`), {})).status).toBe(200);
+    expect((await worker.api("POST", url(`/tasks/${taskId}/submit`), { resultSummary: "Ready again" })).status).toBe(200);
+    const wakes = async (tag: string) =>
+      ((await admin.get(url(`/chats/${chat.id}`))).json().messages as AgentMessageInfo[]).filter((m) => m.id.startsWith(`${CHAT_WAKEUP_PREFIX}${tag}-`));
+    expect(await wakes("r")).toHaveLength(2);
+    expect((await lead.api("POST", url(`/tasks/${taskId}/review`), { verdict: "approve", comment: "OK" })).status).toBe(200);
+    expect(await wakes("d")).toHaveLength(2);
+
     // Non-duplicate: memory rules also include single-topic supersede and single progress card guidance.
     expect(MEMORY_RULES).toContain("memory_supersede");
     expect(MEMORY_RULES).toContain("当前进度与待办");

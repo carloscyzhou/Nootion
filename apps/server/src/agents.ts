@@ -1321,7 +1321,9 @@ export function createAgentCollaboration(app: FastifyInstance) {
       .get()?.chat;
     if (!chat) return null;
 
-    const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : status === "in_review" ? chatId : "");
+    // Opened again after it was done, a task starts to count its attempts anew: the round tells its news from the old.
+    const again = (task.currentRound ?? 1) > 1 ? `:round${task.currentRound}` : "";
+    const reasonKey = opts.reasonKey ?? (status === "blocked" ? blockReasonKey(task.blockedReason ?? "") : status === "in_review" ? `${chatId}${again}` : status === "done" ? again : "");
     const wakeId = chatWakeupId(task.id, status, task.attemptCount, reasonKey);
     const rcptId = chatReceiptId(task.id, status, task.attemptCount, reasonKey);
     if (db.select({ id: agentMessages.id }).from(agentMessages).where(inArray(agentMessages.id, [wakeId, rcptId])).get()) return null;
@@ -1338,6 +1340,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
             : status === "recovered"
               ? 0
               : 1;
+    const lastApproved = task.rounds?.filter((r) => r.reviewDecision === "approve").at(-1)?.finishedAt;
     const priorWakeups =
       status === "done" || status === "recovered" || status === "cancelled"
         ? 0
@@ -1350,7 +1353,7 @@ export function createAgentCollaboration(app: FastifyInstance) {
           : db
               .select({ id: agentMessages.id })
               .from(agentMessages)
-              .where(and(eq(agentMessages.threadId, origin.threadId), like(agentMessages.id, `${chatWakeupTaskPrefix(task.id, status)}%`)))
+              .where(and(eq(agentMessages.threadId, origin.threadId), like(agentMessages.id, `${chatWakeupTaskPrefix(task.id, status)}%`), lastApproved ? gt(agentMessages.createdAt, new Date(lastApproved)) : undefined))
               .all().length;
     const selfCancelled = status === "cancelled" && Boolean(opts.actorAgentId && targetAgent && opts.actorAgentId === targetAgent.id);
     const limitReached = canWake && maxWakeups > 0 && priorWakeups >= maxWakeups;

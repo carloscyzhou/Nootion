@@ -276,7 +276,6 @@ export const agentRulesUpdateInput = z
     expectedVersion: z.number().int().min(1).optional(),
     reason: z.string().trim().max(500).default(""),
     source: agentRuleSourceSchema.optional(),
-    userConfirmed: z.boolean().optional(),
   })
   .superRefine((v, ctx) => {
     if (v.scope === "project" && !v.projectId) {
@@ -313,7 +312,6 @@ export const agentRulesRestoreInput = z
     expectedVersion: z.number().int().min(1).optional(),
     reason: z.string().trim().max(500).default(""),
     source: agentRuleSourceSchema.optional(),
-    userConfirmed: z.boolean().optional(),
   })
   .superRefine((v, ctx) => {
     if (v.scope === "project" && !v.projectId) {

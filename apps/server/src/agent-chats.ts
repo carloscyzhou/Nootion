@@ -109,7 +109,7 @@ export function chatWakeupTaskPrefix(taskId: string, status: ChatReceiptStatus):
 export function chatWakeupId(taskId: string, status: ChatReceiptStatus, attemptCount: number, reasonKey = ""): string {
   const key =
     status === "done"
-      ? `${taskId}:done`
+      ? `${taskId}:done${reasonKey}`
       : status === "in_review"
         ? `${taskId}:in_review:${attemptCount}:${reasonKey}`
         : status === "cancelled"
@@ -126,7 +126,7 @@ export function chatWakeupId(taskId: string, status: ChatReceiptStatus, attemptC
 export function chatReceiptId(taskId: string, status: ChatReceiptStatus, attemptCount: number, reasonKey = ""): string {
   const key =
     status === "done"
-      ? `${taskId}:done`
+      ? `${taskId}:done${reasonKey}`
       : status === "in_review"
         ? `${taskId}:in_review:${attemptCount}:${reasonKey}`
         : status === "cancelled"
