@@ -134,28 +134,29 @@ export function ArchivedChatsPage({
   const [opened, setOpened] = useState<Set<string>>(() => new Set());
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const known = useRef(new Set<string>());
 
   const visible = useMemo(() => filterArchivedChats(chats, query), [chats, query]);
   const groups = useMemo(
-    () => groupArchivedChats(visible, (id) => spaces.find((s) => s.spaceId === id)?.name ?? id, spaces.length > 1),
+    () => groupArchivedChats(visible, (id) => spaces.find((s) => s.spaceId === id)?.name ?? id, false),
     [visible, spaces],
   );
+  const groupKeys = groups.map((g) => g.key).join("\n");
+  const chatIds = chats.map((c) => c.id).join("\n");
 
   useEffect(() => {
+    const validGroups = new Set(groupKeys ? groupKeys.split("\n") : []);
     setOpened((was) => {
-      const next = new Set(was);
-      for (const g of groups) if (!known.current.has(g.key)) next.add(g.key);
-      known.current = new Set(groups.map((g) => g.key));
-      for (const key of [...next]) if (!groups.some((g) => g.key === key)) next.delete(key);
-      return next;
+      if (was.size === 0) return was;
+      const next = new Set([...was].filter((key) => validGroups.has(key)));
+      return next.size === was.size ? was : next;
     });
-    const live = new Set(chats.map((c) => c.id));
+    const live = new Set(chatIds ? chatIds.split("\n") : []);
     setSelected((was) => {
+      if (was.size === 0) return was;
       const next = new Set([...was].filter((id) => live.has(id)));
       return next.size === was.size ? was : next;
     });
-  }, [groups, chats]);
+  }, [groupKeys, chatIds]);
 
 
   const rows = flattenArchivedRows(groups, opened);
